@@ -1,5 +1,8 @@
 //! The terminal state machine.
 
+mod row;
+mod scrollback;
+
 use crate::{Cell, Key, Mods, Size};
 
 /// How the cursor is drawn.
