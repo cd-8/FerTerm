@@ -1118,8 +1118,13 @@ mod tests {
     #[test]
     fn all_output_arrives_before_the_end() {
         with_each_close(|close| {
-            let count = "for /l %i in (1,1,3000) do @echo line%i";
-            let (_pty, reader) = spawn_closing(close, &shell("cmd.exe", &["/c", count]));
+            // Far more than the buffers on the way hold, from a child that
+            // exits the moment it has printed it. It is printed in one go: a
+            // line at a time is a round trip to the console host each, and on
+            // a busy machine three thousand of those take longer than a test
+            // may.
+            let helper = "print_lines_when_run_as_a_child";
+            let (_pty, reader) = spawn_closing(close, &this_binary_running(helper, &["3000"]));
             let output = read_to_end(reader);
             assert!(output.contains("line1\r"), "the first line is missing");
             assert!(output.contains("line3000"), "the last line is missing");
@@ -1819,6 +1824,17 @@ mod tests {
     fn print_arguments_when_run_as_a_child() {
         for arg in child_arguments().unwrap_or_default() {
             println!("<{arg}>");
+        }
+    }
+
+    /// Not a test of its own: run as a PTY child, it prints as many numbered
+    /// lines as its argument says, all of them at once.
+    #[test]
+    fn print_lines_when_run_as_a_child() {
+        if let Some(args) = child_arguments() {
+            let count: u32 = args[0].parse().unwrap();
+            let lines: String = (1..=count).map(|line| format!("line{line}\n")).collect();
+            print!("{lines}");
         }
     }
 
