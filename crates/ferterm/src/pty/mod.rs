@@ -32,10 +32,13 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 mod windows;
-// Until `app` uses them, nothing outside this module does.
+#[cfg(windows)]
+pub use windows::Pty;
+// What `Pty::spawn` returns next to the `Pty`. Its user moves it to a thread
+// and reads it, which takes no mention of its name.
 #[cfg(windows)]
 #[allow(unused_imports)]
-pub use windows::{Pty, PtyReader};
+pub use windows::PtyReader;
 
 #[cfg(not(windows))]
 compile_error!(
