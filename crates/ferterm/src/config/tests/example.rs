@@ -61,6 +61,41 @@ fn comment_above(lines: &[&str], index: usize) -> String {
     words.join(" ")
 }
 
+/// The comment that follows the value of `entry` on its line. A `#` within
+/// the value, as every colour has, starts none.
+fn comment_beside<'a>(text: &'a str, entry: &Entry) -> &'a str {
+    let after_value = text[entry.item.at.end..].lines().next().unwrap_or("");
+    let comment = after_value.split_once('#');
+    comment.map_or("", |(_, comment)| comment.trim())
+}
+
+/// The two ways the test below finds a comment, tried on a text where it is
+/// plain which key has one: a check that cannot fail checks nothing.
+#[test]
+fn the_comment_of_a_key_is_found_above_it_or_after_its_value() {
+    let text = "# About a,\n#   on two lines.\na = \"#1\"\nb = \"#2\"  # Beside b.\n\
+                c = \"#3\"\n\n# Apart.\n\nd = 4\n";
+    let root = document::parse(text).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let found: Vec<(String, &str)> = root
+        .0
+        .iter()
+        .map(|entry| {
+            let line = document::position(text, entry.key_at).0 - 1;
+            (comment_above(&lines, line), comment_beside(text, entry))
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("About a, on two lines.".to_owned(), ""),
+            (String::new(), "Beside b."),
+            (String::new(), ""),
+            (String::new(), ""),
+        ]
+    );
+}
+
 /// Every key has a comment that says what it is, and what the key takes is
 /// in the words the warnings use: either above the key, or once above its
 /// table for all the keys in it. A limit changed in the code and not in
@@ -84,11 +119,8 @@ fn the_example_file_says_what_every_key_takes() {
             continue;
         }
         let above = comment_above(&lines, line);
-        let beside = lines[line]
-            .split_once('#')
-            .map_or("", |(_, comment)| comment);
         assert!(
-            !above.is_empty() || !beside.trim().is_empty(),
+            !above.is_empty() || !comment_beside(EXAMPLE, entry).is_empty(),
             "`{name}` has no comment"
         );
 
