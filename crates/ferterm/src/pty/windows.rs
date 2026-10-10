@@ -6,12 +6,24 @@
 //!   belong to the console host, the process Windows runs behind every
 //!   pseudoconsole.
 //! - The output pipe does not end when the child exits, only when the
-//!   pseudoconsole is closed. Each session therefore has a watcher thread that
-//!   waits for the child and then closes the pseudoconsole; that is what gives
-//!   the reader its end of stream.
-//! - Closing a pseudoconsole can block until its pending output has been
-//!   consumed. It is only ever done on the watcher thread, never on the
-//!   caller's.
+//!   pseudoconsole has been closed and the console host has gone away. Each
+//!   session therefore has a watcher thread that waits for the child and then
+//!   closes the pseudoconsole; that is what gives the reader its end of stream.
+//!
+//! Dropping a `Pty` whose child is still running has to end the session from
+//! this side, which takes three steps. Each of them can wait on the other two,
+//! so each runs on a thread of its own and none of them on the caller's:
+//!
+//! - Closing the pseudoconsole, which tells the child to exit. On some Windows
+//!   versions the call does not return until the console host has exited, and
+//!   the host does not exit before the child is gone and the output it still
+//!   holds has been consumed.
+//! - Consuming that output. A child blocked on output nobody reads never learns
+//!   that its console was closed. This step is skipped if the reader is already
+//!   gone, because then the pipe breaks and nothing can block on it.
+//! - Stopping the child by force if it has not exited after a grace period. A
+//!   child that was still starting when its console closed can miss the message
+//!   altogether.
 
 use std::env;
 use std::ffi::{OsStr, OsString, c_void};
@@ -46,6 +58,9 @@ use super::Shell;
 /// seconds to react to its console closing.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
+/// The exit code given to a child that had to be stopped by force.
+const FORCED_EXIT_CODE: u32 = 1;
+
 /// The controlling half of a pseudo-terminal session: writes the child's input,
 /// resizes the terminal and, when dropped, ends the session.
 ///
@@ -54,13 +69,17 @@ const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// while the child is not consuming its input and the buffer in between is
 /// full. Once the child has exited, writes fail.
 ///
-/// Dropping a `Pty` never blocks. If the child is still running it is told to
-/// close, as if its console window had been closed, and is stopped by force if
-/// it has not exited a few seconds later. The [`PtyReader`] then reaches its
-/// end.
+/// Dropping a `Pty` never blocks, whether or not anyone is reading the
+/// [`PtyReader`]. If the child is still running it is told to close, as if its
+/// console window had been closed, and is stopped by force if it has not exited
+/// a few seconds later. The reader then reaches its end; output it had not read
+/// by the time of the drop may be lost.
 pub struct Pty {
     /// Write end of the pipe the console host reads the child's input from.
     input: Handle,
+    /// The reader's end of the output pipe, kept so that `drop` can consume
+    /// output the reader does not.
+    output: Arc<Handle>,
     session: Arc<Session>,
 }
 
@@ -75,10 +94,11 @@ pub struct Pty {
 /// child's exit.
 ///
 /// Output that is not read is not discarded: the child blocks once the buffer in
-/// between is full.
+/// between is full. Dropping the reader does not change that, and does not end
+/// the session; dropping the [`Pty`] does.
 pub struct PtyReader {
     /// Read end of the pipe the console host writes the child's output to.
-    output: Handle,
+    output: Arc<Handle>,
 }
 
 impl Pty {
@@ -120,8 +140,8 @@ impl Pty {
         });
         let watcher = Arc::clone(&session);
         let watching = thread::Builder::new()
-            .name("pty-exit-watcher".into())
-            .spawn(move || watcher.end_when_child_exits_or_pty_is_dropped());
+            .name("pty-watch".into())
+            .spawn(move || watcher.watch());
         if let Err(err) = watching {
             // Without the watcher nothing would ever end this session. Undo the
             // spawn; dropping `session` closes the console on this thread, with
@@ -131,14 +151,14 @@ impl Pty {
             return Err(err);
         }
 
+        let output = Arc::new(output_read);
         Ok((
             Pty {
                 input: input_write,
+                output: Arc::clone(&output),
                 session,
             },
-            PtyReader {
-                output: output_read,
-            },
+            PtyReader { output },
         ))
     }
 
@@ -167,9 +187,22 @@ impl Write for Pty {
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        // Wakes the watcher thread, which closes the console. Nothing here waits
+        // Wakes the watcher thread, which ends the session. Nothing here waits
         // for that to happen.
         self.session.dropped.signal();
+
+        // Whoever holds the reader may not be reading, so the output that is in
+        // the way of ending the session is consumed from here, until the stream
+        // ends. If the reader is gone there is no need: this is then the last
+        // handle to the pipe, and closing it breaks the pipe.
+        if Arc::strong_count(&self.output) > 1 {
+            let output = Arc::clone(&self.output);
+            // Should the thread not start, the session still ends as soon as the
+            // reader is read or dropped.
+            let _ = thread::Builder::new()
+                .name("pty-drain".into())
+                .spawn(move || output.discard_until_end());
+        }
     }
 }
 
@@ -195,20 +228,39 @@ impl Session {
         self.console.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The watcher thread's whole job.
-    fn end_when_child_exits_or_pty_is_dropped(&self) {
-        wait_for_either(&self.process, &self.dropped);
-
-        // The lock is released before the console is closed: closing may take a
-        // while and `resize` must not wait behind it.
+    /// Closes the console unless that has been done already. This can block
+    /// until the child is gone and its remaining output has been consumed.
+    fn close_console(&self) {
+        // The lock is released before the console is closed, so that `resize`
+        // never waits behind a slow close.
         let console = self.console().take();
         drop(console);
+    }
 
-        // If the child was still running, closing its console has just told it to
-        // exit. Make sure that it does.
-        if !self.process.wait(CLOSE_GRACE) {
-            self.process.terminate();
+    /// The watcher thread's whole job: ends the session when the child exits or
+    /// the `Pty` is dropped, whichever happens first.
+    fn watch(self: &Arc<Self>) {
+        wait_for_either(&self.process, &self.dropped);
+
+        if !self.process.has_exited() {
+            // The `Pty` was dropped under a running child. Closing the console
+            // tells the child to exit, but it happens on another thread: this one
+            // has to stay free to stop a child that does not react.
+            let closer = Arc::clone(self);
+            let closing = thread::Builder::new()
+                .name("pty-close".into())
+                .spawn(move || closer.close_console());
+            // If that thread did not start, the console is closed below instead,
+            // where the call may not return while the child lives. The child then
+            // cannot be given time to exit by itself.
+            if closing.is_err() || !self.process.wait(CLOSE_GRACE) {
+                self.process.terminate();
+            }
         }
+
+        // The child is gone. If the console is still open, closing it is what
+        // ends the output; nothing else depends on this thread, so it may block.
+        self.close_console();
     }
 }
 
@@ -248,10 +300,15 @@ impl Handle {
         unsafe { WaitForSingleObject(self.0, millis) == WAIT_OBJECT_0 }
     }
 
+    /// Whether a process has exited.
+    fn has_exited(&self) -> bool {
+        self.wait(Duration::ZERO)
+    }
+
     /// Stops a process at once. Does nothing if it has already exited.
     fn terminate(&self) {
         // SAFETY: the handle is a valid process for as long as `self` lives.
-        unsafe { TerminateProcess(self.0, 1) };
+        unsafe { TerminateProcess(self.0, FORCED_EXIT_CODE) };
     }
 
     /// Reads from a pipe, blocking until there is data. `Ok(0)` means the stream
@@ -287,6 +344,12 @@ impl Handle {
                 return Ok(read as usize);
             }
         }
+    }
+
+    /// Reads a pipe to the end of the stream and throws the data away.
+    fn discard_until_end(&self) {
+        let mut scratch = [0; 4096];
+        while matches!(self.read(&mut scratch), Ok(1..)) {}
     }
 
     /// Writes to a pipe, blocking while it is full. Returns how much of `buf`
@@ -618,7 +681,13 @@ fn invalid_input(message: &'static str) -> io::Error {
 mod tests {
     use super::*;
     use std::fs;
+    use std::process;
     use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Instant;
+
+    use windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT;
+    use windows_sys::Win32::System::Console::FreeConsole;
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 
     /// Longer than any step of a test should take, even on a busy machine.
     const TIMEOUT: Duration = Duration::from_secs(30);
@@ -708,6 +777,158 @@ mod tests {
         });
     }
 
+    /// Reads output until `text` shows up in it, which proves the child has got
+    /// that far.
+    fn read_until(mut reader: PtyReader, text: &'static str) -> PtyReader {
+        within_timeout("waiting for output", move || {
+            let mut output = Vec::new();
+            let mut buf = [0; 1024];
+            while !String::from_utf8_lossy(&output).contains(text) {
+                let len = reader.read(&mut buf).unwrap();
+                assert!(len > 0, "the output ended before {text:?} appeared");
+                output.extend_from_slice(&buf[..len]);
+            }
+            reader
+        })
+    }
+
+    /// Starts an interactive `cmd` and waits until it is taking input.
+    fn spawn_idle() -> (Pty, PtyReader) {
+        let (mut pty, reader) = spawn(&shell("cmd.exe", &[]));
+        pty.write_all(b"echo rea^dy\r\n").unwrap();
+        (pty, read_until(reader, "ready"))
+    }
+
+    /// Starts a child that prints without end and waits until it has begun.
+    /// Unless its output is read it soon blocks, with every buffer on the way
+    /// full.
+    fn spawn_flood() -> (Pty, PtyReader) {
+        let forever = "for /l %i in () do @echo flooding the terminal";
+        let (pty, reader) = spawn(&shell("cmd.exe", &["/c", forever]));
+        (pty, read_until(reader, "flooding"))
+    }
+
+    /// Gives a flooding child the time to fill the buffers and block.
+    fn let_output_pile_up() {
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    /// The exit code of a console program that was ended by closing its console,
+    /// as opposed to `FORCED_EXIT_CODE`.
+    const CLOSED_WITH_CONSOLE: u32 = STATUS_CONTROL_C_EXIT as u32;
+
+    /// Drops `pty`, whose child is running. The drop must return promptly and
+    /// the child must go away. Returns the child's exit code.
+    fn drop_and_wait_for_the_child(pty: Pty) -> u32 {
+        let session = Arc::clone(&pty.session);
+        assert!(
+            !session.process.has_exited(),
+            "the child exited before the drop"
+        );
+
+        let elapsed = within_timeout("dropping the Pty", move || {
+            let start = Instant::now();
+            drop(pty);
+            start.elapsed()
+        });
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the drop took {elapsed:?}"
+        );
+
+        within_timeout("waiting for the child", move || {
+            assert!(
+                session.process.wait(TIMEOUT / 2),
+                "the child is still running"
+            );
+            let mut code = 0;
+            // SAFETY: the handle is a valid process and `code` is valid for writes.
+            assert_ne!(
+                unsafe { GetExitCodeProcess(session.process.0, &mut code) },
+                0
+            );
+            code
+        })
+    }
+
+    #[test]
+    fn dropping_the_pty_closes_an_idle_child_and_ends_its_output() {
+        let (pty, reader) = spawn_idle();
+        assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+        read_to_end(reader);
+    }
+
+    #[test]
+    fn dropping_the_pty_closes_a_child_whose_output_is_being_read() {
+        let (pty, reader) = spawn_flood();
+        let (done, output) = mpsc::channel();
+        thread::spawn(move || done.send(read_to_end(reader)));
+        assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+        output
+            .recv_timeout(TIMEOUT)
+            .expect("the output did not end");
+    }
+
+    #[test]
+    fn dropping_the_pty_closes_a_child_blocked_on_output_nobody_reads() {
+        let (pty, reader) = spawn_flood();
+        let_output_pile_up();
+        // A child that could not be told to close would be stopped by force and
+        // exit with a different code.
+        assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+        // The reader was there all along without reading. All that is left for it
+        // is the end of the stream.
+        read_to_end(reader);
+    }
+
+    #[test]
+    fn dropping_the_pty_closes_a_child_whose_reader_is_gone() {
+        let (pty, reader) = spawn_flood();
+        let_output_pile_up();
+        drop(reader);
+        assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+    }
+
+    #[test]
+    fn dropping_the_pty_right_after_spawning_ends_the_child() {
+        // A child that is still starting may be closed with its console, fail to
+        // start without one, or miss the close and be stopped by force. Whichever
+        // it is, it must not survive.
+        for _ in 0..5 {
+            let (pty, reader) = spawn(&shell("cmd.exe", &[]));
+            drop_and_wait_for_the_child(pty);
+            read_to_end(reader);
+        }
+    }
+
+    #[test]
+    fn dropping_the_pty_stops_a_child_that_does_not_react_by_force() {
+        let detached = env::temp_dir().join(format!("ferterm-pty-{}-detached", process::id()));
+        let _ = fs::remove_file(&detached);
+        let helper = "detach_from_the_console_when_run_as_a_child";
+        let (pty, _reader) = spawn(&this_binary_running(helper, &[detached.to_str().unwrap()]));
+
+        let appeared = detached.clone();
+        within_timeout("waiting for the child to detach", move || {
+            while !appeared.exists() {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        assert_eq!(drop_and_wait_for_the_child(pty), FORCED_EXIT_CODE);
+        fs::remove_file(detached).unwrap();
+    }
+
+    #[test]
+    fn dropping_the_pty_after_the_child_has_exited_is_harmless() {
+        let (pty, reader) = spawn(&shell("cmd.exe", &["/c", "echo", "hello"]));
+        let session = Arc::clone(&pty.session);
+        assert!(within_timeout("waiting for the child", move || {
+            session.process.wait(TIMEOUT / 2)
+        }));
+        within_timeout("dropping the Pty", move || drop(pty));
+        read_to_end(reader);
+    }
+
     #[test]
     fn child_starts_in_the_given_directory() {
         let dir = PathBuf::from(env::var_os("SystemRoot").unwrap());
@@ -739,26 +960,55 @@ mod tests {
         assert_eq!(result.err().unwrap().kind(), io::ErrorKind::NotFound);
     }
 
-    /// Marks where the arguments under test begin in a re-run of this binary.
-    const CHILD_ARGUMENTS: &str = "ferterm-pty-child-arguments";
+    /// Precedes the arguments meant for a helper when this test binary is re-run
+    /// as a PTY child.
+    const CHILD_MARKER: &str = "ferterm-pty-child";
 
-    /// Not a test of its own: when `arguments_reach_the_child_unchanged` re-runs
-    /// this test binary as a PTY child, this prints the arguments it was given.
+    /// The arguments after `CHILD_MARKER`, if this process is such a re-run.
+    fn child_arguments() -> Option<Vec<String>> {
+        let mut args = env::args().skip_while(|arg| arg != CHILD_MARKER);
+        args.next().map(|_| args.collect())
+    }
+
+    /// A command that re-runs this test binary so that only the test `helper`
+    /// runs, with `args` for it to find.
+    fn this_binary_running(helper: &str, args: &[&str]) -> Shell {
+        assert!(
+            child_arguments().is_none(),
+            "a PTY child must not start children of its own"
+        );
+        // The test harness takes loose arguments as test filters. With `--exact`
+        // only the first one names a test, and the rest are simply carried along.
+        let tests = module_path!().split_once("::").unwrap().1;
+        let helper = format!("{tests}::{helper}");
+        let mut all = vec![helper.as_str(), "--exact", "--nocapture", CHILD_MARKER];
+        all.extend(args);
+        shell(env::current_exe().unwrap().to_str().unwrap(), &all)
+    }
+
+    /// Not a test of its own: run as a PTY child, it prints its arguments.
     #[test]
     fn print_arguments_when_run_as_a_child() {
-        let args: Vec<String> = env::args().collect();
-        if let Some(marker) = args.iter().position(|arg| arg == CHILD_ARGUMENTS) {
-            for arg in &args[marker + 1..] {
-                println!("<{arg}>");
-            }
+        for arg in child_arguments().unwrap_or_default() {
+            println!("<{arg}>");
+        }
+    }
+
+    /// Not a test of its own: run as a PTY child, it leaves its console, creates
+    /// the file named by its argument to say so, and then stays alive. Closing
+    /// the console no longer reaches it.
+    #[test]
+    fn detach_from_the_console_when_run_as_a_child() {
+        if let Some(args) = child_arguments() {
+            // SAFETY: the call has no preconditions.
+            unsafe { FreeConsole() };
+            fs::write(&args[0], b"").unwrap();
+            thread::sleep(TIMEOUT * 4);
         }
     }
 
     #[test]
     fn arguments_reach_the_child_unchanged() {
-        if env::args().any(|arg| arg == CHILD_ARGUMENTS) {
-            return;
-        }
         let tricky = [
             "two words",
             r#"say "hi" twice"#,
@@ -767,15 +1017,8 @@ mod tests {
             r#"back\\"slash"#,
             "plain",
         ];
-
-        // The test harness takes loose arguments as test filters. With `--exact`
-        // only the first one names a test, and the rest are simply carried along.
-        let tests = module_path!().split_once("::").unwrap().1;
-        let helper = format!("{tests}::print_arguments_when_run_as_a_child");
-        let mut args = vec![helper.as_str(), "--exact", "--nocapture", CHILD_ARGUMENTS];
-        args.extend(tricky);
-        let exe = env::current_exe().unwrap();
-        let (_pty, reader) = spawn(&shell(exe.to_str().unwrap(), &args));
+        let helper = "print_arguments_when_run_as_a_child";
+        let (_pty, reader) = spawn(&this_binary_running(helper, &tricky));
 
         let output = read_to_end(reader);
         for arg in tricky {
