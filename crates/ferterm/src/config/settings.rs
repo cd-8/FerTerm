@@ -197,12 +197,16 @@ mod tests {
         assert_eq!(colors.foreground, [0xCC, 0xCC, 0xCC]);
         assert_eq!(colors.background, [0x0C, 0x0C, 0x0C]);
         assert_eq!(colors.cursor, [0xFF, 0xFF, 0xFF]);
-        assert_eq!(colors.ansi[0], colors.background);
-        assert_eq!(colors.ansi[1], [0xC5, 0x0F, 0x1F]);
-        assert_eq!(colors.ansi[7], colors.foreground);
-        assert_eq!(colors.ansi[15], [0xF2, 0xF2, 0xF2]);
+        let ansi = [
+            0x0C0C0C, 0xC50F1F, 0x13A10E, 0xC19C00, 0x0037DA, 0x881798, 0x3A96DD, 0xCCCCCC,
+            0x767676, 0xE74856, 0x16C60C, 0xF9F1A5, 0x3B78FF, 0xB4009E, 0x61D6D6, 0xF2F2F2,
+        ];
+        for (index, rgb) in ansi.into_iter().enumerate() {
+            let [_, red, green, blue] = u32::to_be_bytes(rgb);
+            assert_eq!(colors.ansi[index], [red, green, blue], "colour {index}");
+        }
         assert_eq!(colors.selection, [0x2C, 0x54, 0xA4]);
-        assert_eq!(colors.search_match, colors.ansi[3]);
+        assert_eq!(colors.search_match, [0xC1, 0x9C, 0x00]);
         assert_eq!(colors.current_match, [0xFF, 0x9E, 0x3B]);
         assert_eq!(colors.strip, [0x1A, 0x1A, 0x1A]);
         assert_eq!(colors.strip_text, [0xA6, 0xA6, 0xA6]);
