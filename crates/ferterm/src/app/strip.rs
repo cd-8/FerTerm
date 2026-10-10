@@ -347,9 +347,13 @@ impl Strip {
                 canvas.fill(left, 0, width, metrics.marker, self.theme.accent);
             }
             // The label is as far from the edges of its tab as the title is
-            // from the edge of the window.
+            // from the edge of the window. Many tabs are too narrow for
+            // any of it.
             let room = width.saturating_sub(2 * metrics.title_inset);
             let cols = (room / cell_width).min(u16::MAX.into()) as u16;
+            let Some(top) = top.filter(|_| cols > 0) else {
+                continue;
+            };
             let label = self.line.start(&self.tabs[index], cols);
             let colored = |cell: &Cell| Cell {
                 fg: color(ink),
@@ -358,10 +362,8 @@ impl Strip {
             };
             self.cells.clear();
             self.cells.extend(label.iter().map(colored));
-            if let Some(top) = top {
-                let left = left.saturating_add_unsigned(metrics.title_inset);
-                self.text.draw_cells(canvas, left, top, &self.cells);
-            }
+            let left = left.saturating_add_unsigned(metrics.title_inset);
+            self.text.draw_cells(canvas, left, top, &self.cells);
         }
 
         // A line where two tabs meet that both look like the strip itself.
