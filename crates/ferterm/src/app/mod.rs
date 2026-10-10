@@ -57,19 +57,21 @@ mod tabs;
 mod window;
 
 use std::ffi::OsString;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use ferterm_core::Size;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, KeyEvent, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
 
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
-use self::panes::Spawn;
+use self::panes::{FIRST_PANE, Spawn};
 use self::session::{DEFAULT_FONT_PX, Session};
 use self::window::{Request, View};
 use crate::command::Command;
@@ -111,30 +113,127 @@ struct Wake(PaneId);
 /// run.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let shell = args::shell(args).map_err(|error| error.to_string())?;
-    let event_loop = EventLoop::<Wake>::with_user_event()
-        .build()
-        .map_err(|error| format!("cannot start the event loop: {error}"))?;
+    let waker = Waker::default();
+    // Before anything else, so that it has the whole time the window takes
+    // to open to start in.
+    let first = FirstShell::start(shell.clone(), waker.clone());
     let mut app = App {
         shell,
-        waker: event_loop.create_proxy(),
+        waker,
+        first,
         ui: None,
         failure: None,
     };
-    let ran = event_loop.run_app(&mut app);
-
-    if let Some(Ui { session, view, .. }) = app.ui {
-        // The window is hidden by now. Only the shells are left to wait
-        // for, which would go on running if the process exited first:
-        // those of the panes still open, and those of panes closed a
-        // moment ago.
-        drop(view);
-        if !session.close(CLOSE_TIMEOUT) {
-            eprintln!("ferterm: a shell did not exit in time and may still be running");
+    let ran = match EventLoop::<Wake>::with_user_event().build() {
+        Ok(event_loop) => {
+            let proxy = event_loop.create_proxy();
+            app.waker.connect(move |pane| {
+                // Fails only once the event loop is gone, when nobody is
+                // left to wake.
+                let _ = proxy.send_event(Wake(pane));
+            });
+            let ran = event_loop.run_app(&mut app);
+            ran.map_err(|error| format!("the event loop failed: {error}"))
         }
+        Err(error) => Err(format!("cannot start the event loop: {error}")),
+    };
+
+    // Only the shells are left to wait for, which would go on running if
+    // the process exited first: the first one, if it never got a window to
+    // show it, and otherwise those of the panes still open and of panes
+    // closed a moment ago. The window is hidden by now.
+    let mut gone = true;
+    if let Some(first) = app.first {
+        gone &= first.abandon(CLOSE_TIMEOUT);
+    }
+    if let Some(Ui { session, view, .. }) = app.ui {
+        drop(view);
+        gone &= session.close(CLOSE_TIMEOUT);
+    }
+    if !gone {
+        eprintln!("ferterm: a shell did not exit in time and may still be running");
     }
     match app.failure {
         Some(message) => Err(message),
-        None => ran.map_err(|error| format!("the event loop failed: {error}")),
+        None => ran,
+    }
+}
+
+/// The way from a pane's reader thread to the event loop, which can be had
+/// before there is an event loop: the first shell is started that early.
+/// All of its copies lead to the same place.
+///
+/// A wake that comes before the event loop does is not kept. Whoever takes
+/// on a pane that was started so early looks at it once without being
+/// woken, which is all a wake would have asked for.
+#[derive(Clone, Default)]
+struct Waker(Arc<Mutex<Option<Wakes>>>);
+
+/// What a wake does once there is an event loop: it is given the pane to
+/// wake the loop for.
+type Wakes = Box<dyn Fn(PaneId) + Send>;
+
+impl Waker {
+    /// From here on, every wake calls `wake`, on the thread that asks for
+    /// it. `wake` must not block.
+    fn connect(&self, wake: impl Fn(PaneId) + Send + 'static) {
+        if let Ok(mut to) = self.0.lock() {
+            *to = Some(Box::new(wake));
+        }
+    }
+
+    /// Says that `pane` has output to apply or that its shell has exited.
+    fn wake(&self, pane: PaneId) {
+        if let Ok(to) = self.0.lock()
+            && let Some(wake) = to.as_ref()
+        {
+            wake(pane);
+        }
+    }
+}
+
+/// The shell of the first pane, starting on a thread of its own since
+/// before there was a window.
+///
+/// A shell takes about as long to start as a window takes to open, and
+/// neither needs the other for it, so the two are done side by side. The
+/// shell is started for the grid a new window is sized for, and is given
+/// the grid of the window there turns out to be when it is taken on.
+struct FirstShell(JoinHandle<Result<Pane, String>>);
+
+impl FirstShell {
+    /// Starts `shell` for the pane that [`FIRST_PANE`] names. `None` if
+    /// there is no thread to be had for it: the shell is then started when
+    /// its pane is asked for, like any other.
+    fn start(shell: Shell, waker: Waker) -> Option<FirstShell> {
+        let start = move || start_shell(FIRST_PANE, &shell, INITIAL_GRID, waker);
+        let thread = thread::Builder::new().name("first-shell".into());
+        thread.spawn(start).ok().map(FirstShell)
+    }
+
+    /// Waits for the shell to have started and returns its pane, with a
+    /// terminal of `size` cells.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if the shell could not be started.
+    /// Nothing is left running then.
+    fn take(self, size: Size) -> Result<Pane, String> {
+        let started = self.0.join();
+        let mut pane = started.map_err(|_| "cannot start the shell".to_owned())??;
+        pane.resize(size);
+        Ok(pane)
+    }
+
+    /// Ends the shell, for when there is to be no pane for it after all,
+    /// and waits until it is gone. Returns false if that took longer than
+    /// `timeout`.
+    fn abandon(self, timeout: Duration) -> bool {
+        match self.0.join() {
+            Ok(Ok(pane)) => pane.end().wait(timeout),
+            // It never ran.
+            _ => true,
+        }
     }
 }
 
@@ -142,7 +241,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
 /// up, then the running program.
 struct App {
     shell: Shell,
-    waker: EventLoopProxy<Wake>,
+    waker: Waker,
+    /// The first shell, until a session takes it on.
+    first: Option<FirstShell>,
     /// `None` until the event loop has started, and for good if starting
     /// failed.
     ui: Option<Ui>,
@@ -155,7 +256,7 @@ impl ApplicationHandler<Wake> for App {
         if self.ui.is_some() || self.failure.is_some() {
             return;
         }
-        match Ui::start(event_loop, &self.shell, self.waker.clone()) {
+        match Ui::start(event_loop, &self.shell, &self.waker, &mut self.first) {
             Ok(ui) => self.ui = Some(ui),
             Err(message) => {
                 self.failure = Some(message);
@@ -184,24 +285,34 @@ impl ApplicationHandler<Wake> for App {
 }
 
 /// What starts the shell of every pane: `shell`, with a reader thread that
-/// wakes the event loop through `waker`.
+/// wakes the event loop through `waker`. The first pane to be asked for is
+/// given the shell that `first` has been starting, if there is one.
 ///
 /// Every shell starts in the directory the program was started in. A split
 /// does not start where the shell beside it is: a terminal learns of that
 /// directory only from a shell that reports it, and nothing here reads such
 /// reports yet.
-fn spawner(shell: Shell, waker: EventLoopProxy<Wake>) -> Spawn {
-    Box::new(move |id, size| {
-        let waker = waker.clone();
-        let wake = move |pane| {
-            // Fails only once the event loop is gone, when nobody is left to
-            // wake.
-            let _ = waker.send_event(Wake(pane));
-        };
-        Pane::spawn(id, &shell, size, wake).map_err(|error| {
-            let program = shell.program.to_string_lossy();
-            format!("cannot start {program}: {error}")
-        })
+fn spawner(shell: Shell, waker: Waker, mut first: Option<FirstShell>) -> Spawn {
+    Box::new(move |id, size| match first.take() {
+        Some(first) => {
+            debug_assert_eq!(id, FIRST_PANE);
+            first.take(size)
+        }
+        None => start_shell(id, &shell, size, waker.clone()),
+    })
+}
+
+/// Starts `shell` in a new pane with the given id and a terminal of `size`
+/// cells, whose reader thread wakes the event loop through `waker`.
+///
+/// # Errors
+///
+/// Returns a message for the user if the shell cannot be started. Nothing
+/// is left running then.
+fn start_shell(id: PaneId, shell: &Shell, size: Size, waker: Waker) -> Result<Pane, String> {
+    Pane::spawn(id, shell, size, move |pane| waker.wake(pane)).map_err(|error| {
+        let program = shell.program.to_string_lossy();
+        format!("cannot start {program}: {error}")
     })
 }
 
@@ -235,19 +346,33 @@ struct Ui {
 }
 
 impl Ui {
-    /// Opens the window and starts `shell` in its first pane, as it will be
-    /// started in every pane to come. The window comes first, so that
-    /// nothing is left running when there is no font or no display.
+    /// Opens the window, with the shell that `first` has been starting in
+    /// its first pane, or `shell` started now if there is none, and shows
+    /// it. `shell` is what every pane to come is started with.
+    ///
+    /// The window is shown only once its shell is known to have started,
+    /// and with its first picture.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no font or no window to
+    /// be had, or the shell could not be started. No window has been shown
+    /// then. A first shell that has started is left in `first` if it was
+    /// the window that failed, for the caller to end.
     fn start(
         event_loop: &ActiveEventLoop,
         shell: &Shell,
-        waker: EventLoopProxy<Wake>,
+        waker: &Waker,
+        first: &mut Option<FirstShell>,
     ) -> Result<Ui, String> {
         let mut view = View::open(event_loop, DEFAULT_FONT_PX, INITIAL_GRID)?;
-        let mut session = Session::new(view.grid_size(), spawner(shell.clone(), waker))?;
+        let spawn = spawner(shell.clone(), waker.clone(), first.take());
+        let mut session = Session::new(view.grid_size(), spawn)?;
+        // Whatever the first shell printed before there was an event loop
+        // to wake has asked for nothing, so it is looked for unasked.
+        session.woken(FIRST_PANE);
         view.set_title(session.title());
-        view.show();
-        Ok(Ui {
+        let mut ui = Ui {
             session,
             view,
             modifiers: ModifiersState::empty(),
@@ -255,8 +380,23 @@ impl Ui {
             // Until the system says that it is: a window can be opened
             // behind another.
             active: false,
-            redraw_wanted: true,
-        })
+            redraw_wanted: false,
+        };
+        // The first picture is put in the window as it comes on the screen,
+        // and not left for the system to ask for: until it is there, the
+        // window has nothing of its own to show.
+        ui.view.show();
+        ui.draw();
+        Ok(ui)
+    }
+
+    /// Draws the session in the window as both are now.
+    fn draw(&mut self) {
+        let (panes, separators) = self.session.scene(self.active);
+        self.view.draw(panes, separators);
+        // Whatever had changed is on the screen now.
+        self.session.take_changed();
+        self.redraw_wanted = false;
     }
 
     fn window_event(&mut self, event: WindowEvent) {
@@ -287,13 +427,7 @@ impl Ui {
                 self.view.set_scale(scale_factor);
                 self.fit_panes();
             }
-            WindowEvent::RedrawRequested => {
-                let (panes, separators) = self.session.scene(self.active);
-                self.view.draw(panes, separators);
-                // Whatever had changed is on the screen now.
-                self.session.take_changed();
-                self.redraw_wanted = false;
-            }
+            WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Focused(active) => self.active = active,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             // A synthetic press is winit's account of a key that was already
@@ -404,5 +538,101 @@ impl Ui {
         }
         let more = self.session.pump(SLICE);
         self.gather_until = (!more).then(|| Instant::now() + GATHER);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::pane::tests::{TIMEOUT, close, pump_until, rows, shell};
+    use super::*;
+
+    /// True once a row of `pane` is `text` and nothing else.
+    fn shows(pane: &Pane, text: &str) -> bool {
+        rows(pane).iter().any(|row| row == text)
+    }
+
+    #[test]
+    fn a_wake_goes_nowhere_until_there_is_somewhere_for_it_to_go() {
+        let waker = Waker::default();
+        let copy = waker.clone();
+        copy.wake(PaneId(3));
+
+        let (sender, wakes) = mpsc::channel();
+        waker.connect(move |pane| sender.send(pane).unwrap());
+        // The one from before is not kept, and a copy leads where the
+        // original does.
+        assert!(wakes.try_recv().is_err());
+        copy.wake(PaneId(4));
+        waker.wake(PaneId(5));
+        let woken: Vec<PaneId> = wakes.try_iter().collect();
+        assert_eq!(woken, [PaneId(4), PaneId(5)]);
+    }
+
+    #[test]
+    fn the_first_shell_is_under_way_before_anything_can_be_woken_for_it() {
+        let waker = Waker::default();
+        let program = shell("cmd.exe", &["/d", "/k", "echo early"]);
+        let first = FirstShell::start(program, waker.clone()).unwrap();
+        let size = Size::new(60, 10);
+        assert_ne!(size, INITIAL_GRID);
+        let mut pane = first.take(size).unwrap();
+        assert_eq!(pane.id(), FIRST_PANE);
+        assert_eq!(pane.terminal().size(), size);
+
+        // What it prints while nothing can be woken for it is found by
+        // looking unasked.
+        let deadline = Instant::now() + TIMEOUT;
+        while !shows(&pane, "early") {
+            assert!(Instant::now() < deadline, "timed out waiting for output");
+            thread::sleep(Duration::from_millis(5));
+            pane.pump(SLICE);
+        }
+
+        // From the moment there is something to wake, it is woken.
+        let (sender, wakes) = mpsc::channel();
+        waker.connect(move |pane| {
+            // The test may be over by the time the shell exits.
+            let _ = sender.send(pane);
+        });
+        pane.send_text("echo later\r");
+        pump_until(&mut pane, &wakes, "the answer", |pane| shows(pane, "later"));
+        close(pane);
+    }
+
+    #[test]
+    fn a_first_shell_that_cannot_be_started_says_why_and_leaves_nothing() {
+        let missing = shell("no-such-program-for-ferterm.exe", &[]);
+        let first = FirstShell::start(missing.clone(), Waker::default()).unwrap();
+        let why = first.take(Size::new(60, 10)).err().unwrap();
+        assert!(why.contains("no-such-program-for-ferterm.exe"), "{why}");
+
+        let first = FirstShell::start(missing, Waker::default()).unwrap();
+        assert!(first.abandon(TIMEOUT));
+    }
+
+    #[test]
+    fn a_first_shell_that_gets_no_pane_is_ended() {
+        let first = FirstShell::start(shell("cmd.exe", &[]), Waker::default()).unwrap();
+        assert!(first.abandon(TIMEOUT), "the shell outlived the start");
+    }
+
+    #[test]
+    fn the_first_pane_gets_the_shell_started_ahead_and_the_next_one_its_own() {
+        let waker = Waker::default();
+        let program = shell("cmd.exe", &[]);
+        let first = FirstShell::start(program.clone(), waker.clone());
+        assert!(first.is_some());
+        let mut spawn = spawner(program, waker, first);
+
+        let (size, other_size) = (Size::new(50, 5), Size::new(40, 4));
+        let pane = spawn(FIRST_PANE, size).unwrap();
+        let other = spawn(PaneId(1), other_size).unwrap();
+        assert_eq!((pane.id(), pane.terminal().size()), (FIRST_PANE, size));
+        assert_eq!(other.id(), PaneId(1));
+        assert_eq!(other.terminal().size(), other_size);
+        close(pane);
+        close(other);
     }
 }
