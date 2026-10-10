@@ -10,7 +10,7 @@ fn five_lines() -> Terminal {
 
 /// The text of the lines with the given numbers.
 fn texts(term: &Terminal, lines: Range<u64>) -> Vec<String> {
-    lines.map(|line| text_in(term.line(line))).collect()
+    lines.map(|line| text_in(&term.line(line))).collect()
 }
 
 /// True when the viewport ends where the lines held do.
@@ -180,7 +180,7 @@ fn a_line_that_is_not_held_reads_as_blank() {
     term.advance(b"abcdefghi");
     assert_eq!(term.lines(), 1..3);
     for line in [0, 3, 4, u64::MAX] {
-        assert_eq!(term.line(line), [Cell::default(); 3], "line {line}");
+        assert_eq!(*term.line(line), [Cell::default(); 3], "line {line}");
         assert!(!term.line_wrapped(line), "line {line}");
     }
 }

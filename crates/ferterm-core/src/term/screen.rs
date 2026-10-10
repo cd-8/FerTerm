@@ -14,16 +14,23 @@
 //! main page and its history are out of reach. Changing pages therefore makes
 //! every line leave, and the lines of the page that comes into use are
 //! numbered after them.
+//!
+//! A row of the viewport is read as cells that are lent. History has no
+//! cells to lend: it keeps its lines packed. So the lines of history that the
+//! viewport shows are kept as rows besides, for as long as it shows them.
+//! That is a screenful at most, and it is brought up to date whenever the
+//! viewport moves or history changes under it.
 
 use std::mem;
 use std::ops::Range;
 
+use super::line::Line;
 use super::row::Row;
 use super::scrollback::Scrollback;
 use crate::Cell;
 
 /// The two pages, scrollback, the viewport over them and the record of which
-/// viewport rows changed. All rows, wherever they are, are `cols` cells long.
+/// viewport rows changed. Every line, wherever it is, is `cols` cells long.
 pub(super) struct Screen {
     cols: usize,
     /// The page being drawn on, top to bottom. Never empty.
@@ -44,6 +51,11 @@ pub(super) struct Screen {
     page_top: u64,
     /// How many lines the viewport is moved back into history.
     offset: usize,
+    /// The lines of history that the viewport shows, as rows: its top rows,
+    /// `offset` of them or all it has, whichever is fewer.
+    on_show: Vec<Row>,
+    /// The number of the line that `on_show` starts with.
+    on_show_top: u64,
     /// One flag per viewport row.
     dirty: Vec<bool>,
     /// What is handed out in place of a line that is not there.
@@ -61,9 +73,11 @@ impl Screen {
             parked: vec![Row::new(cols); rows],
             on_alt: false,
             parked_cursor_row: 0,
-            history: Scrollback::new(scrollback),
+            history: Scrollback::new(scrollback, cols),
             page_top: 0,
             offset: 0,
+            on_show: Vec::new(),
+            on_show_top: 0,
             dirty: vec![true; rows],
             filler: Row::new(cols),
         }
@@ -114,9 +128,7 @@ impl Screen {
         self.page_top += count as u64;
         self.page.rotate_left(count);
         for row in &mut self.page[rows - count..] {
-            let mut spare = self.history.push(mem::take(row)).unwrap_or_default();
-            spare.reset(self.cols, blank);
-            *row = spare;
+            self.history.take(row, blank);
             // A viewport that is looking at history follows the lines it
             // shows, for as long as history has room to keep them.
             if self.offset > 0 && self.offset < self.history.len() {
@@ -127,6 +139,9 @@ impl Screen {
         }
         if view_moved {
             self.mark_all();
+        }
+        if self.offset > 0 {
+            self.show();
         }
     }
 
@@ -205,7 +220,8 @@ impl Screen {
 
         let main_shift = set_rows(main, rows, cols, main_cursor_row, &mut self.history);
         // A history that keeps nothing, for the page that has none.
-        let alt_shift = set_rows(alt, rows, cols, alt_cursor_row, &mut Scrollback::new(0));
+        let mut none = Scrollback::new(0, self.cols);
+        let alt_shift = set_rows(alt, rows, cols, alt_cursor_row, &mut none);
 
         if cols != self.cols {
             for row in main.iter_mut().chain(alt.iter_mut()) {
@@ -229,6 +245,10 @@ impl Screen {
                 .saturating_add_signed(-main_shift)
                 .min(self.history.len());
         }
+        // Lines went to history or came back from it, and all may have
+        // another width now.
+        self.on_show.clear();
+        self.show();
         self.dirty = vec![true; rows];
         [main_shift, alt_shift]
     }
@@ -243,8 +263,8 @@ impl Screen {
 
     /// The line with the given number; a blank line when it is not within
     /// reach.
-    pub fn line(&self, line: u64) -> &Row {
-        self.held(line).unwrap_or(&self.filler)
+    pub fn line(&self, line: u64) -> Line<'_> {
+        self.held(line).unwrap_or(Line::Row(&self.filler))
     }
 
     /// The number of the line on the top row of the viewport.
@@ -306,21 +326,56 @@ impl Screen {
 
     /// The line on a viewport row; a blank line for a row past the bottom.
     fn visible(&self, row: usize) -> &Row {
-        if row < self.page.len() {
-            self.line(self.viewport_top() + row as u64)
-        } else {
+        // The viewport is as tall as the page: lines of history at its top,
+        // and under them the rows of the page that still fit.
+        let in_history = || self.on_show.get(row);
+        let on_page = || self.page.get(row.checked_sub(self.offset)?);
+        if row >= self.page.len() {
             &self.filler
+        } else {
+            in_history().or_else(on_page).unwrap_or(&self.filler)
         }
     }
 
     /// The line with the given number, if it is within reach.
-    fn held(&self, line: u64) -> Option<&Row> {
+    fn held(&self, line: u64) -> Option<Line<'_>> {
         if let Some(row) = line.checked_sub(self.page_top) {
-            return self.page.get(usize::try_from(row).ok()?);
+            return self.page.get(usize::try_from(row).ok()?).map(Line::Row);
         }
         // How far above the page the line is, and so where in history.
         let above = usize::try_from(self.page_top - line).ok()?;
-        self.history.get(self.above_page().checked_sub(above)?)
+        let line = self.history.get(self.above_page().checked_sub(above)?)?;
+        Some(Line::Packed(line))
+    }
+
+    /// Makes `on_show` the lines of history that the viewport shows, after
+    /// the viewport moved or history changed.
+    ///
+    /// The rows it has for lines that are still in view are kept. That is
+    /// right because a line in history stays as it is, and its number with
+    /// it. A change of width is the exception: whoever makes one empties
+    /// `on_show` first.
+    fn show(&mut self) {
+        let top = self.viewport_top();
+        let count = self.offset.min(self.page.len());
+        // The rows held are for the lines from `on_show_top` on. Those that
+        // the viewport has left behind go. All of them go when it moved the
+        // other way, to older lines.
+        let behind = top.checked_sub(self.on_show_top);
+        let behind = behind.and_then(|lines| usize::try_from(lines).ok());
+        let behind = behind.unwrap_or(usize::MAX).min(self.on_show.len());
+        self.on_show.drain(..behind);
+        self.on_show.truncate(count);
+        self.on_show_top = top;
+
+        let first = self.history.len().saturating_sub(self.offset);
+        for index in first + self.on_show.len()..first + count {
+            let mut row = Row::default();
+            if let Some(line) = self.history.get(index) {
+                line.unpack(&mut row);
+            }
+            self.on_show.push(row);
+        }
     }
 
     /// How many lines of history lie above the page in use. History belongs
@@ -350,12 +405,14 @@ impl Screen {
         self.on_alt = !self.on_alt;
         self.page_top = next_line + self.above_page() as u64;
         self.offset = 0;
+        self.show();
         self.mark_all();
     }
 
     fn set_offset(&mut self, offset: usize) {
         if offset != self.offset {
             self.offset = offset;
+            self.show();
             self.mark_all();
         }
     }
@@ -385,7 +442,7 @@ fn set_rows(
     if rows < old_rows {
         let surplus = (cursor_row + 1).saturating_sub(rows).min(old_rows - rows);
         for row in page.drain(..surplus) {
-            history.push(row);
+            history.push(&row);
         }
         page.truncate(rows);
         -(surplus as isize)
@@ -598,6 +655,71 @@ mod tests {
         assert_eq!(view(&screen), "abc");
         for row in 0..5 {
             assert_eq!(screen.visible_row(row).len(), 4);
+        }
+    }
+
+    /// Checks that every viewport row is the line that its number names,
+    /// history being read here in its own way and not through the rows
+    /// that are kept for the viewport.
+    fn assert_rows_are_lines(screen: &Screen, what: &str) {
+        for row in 0..screen.rows() {
+            let line = screen.line(screen.viewport_top() + row as u64);
+            assert_eq!(screen.visible_row(row), &*line.cells(), "row {row}, {what}");
+            assert_eq!(
+                screen.visible_row_wrapped(row),
+                line.wrapped(),
+                "row {row}, {what}"
+            );
+        }
+        let below = screen.visible_row(screen.rows());
+        assert_eq!(below, vec![BLANK; screen.cols()], "{what}");
+    }
+
+    #[test]
+    fn the_viewport_shows_its_lines_whatever_moves_it_or_them() {
+        let mut seed = 5u64;
+        let mut below = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % bound
+        };
+        for limit in [0, 1, 4, 300] {
+            let mut screen = Screen::new(3, 4, limit);
+            for step in 0..3000 {
+                let (cols, rows) = (screen.cols(), screen.rows());
+                match below(20) {
+                    0..=9 => {
+                        // A line of text, some of it wrapped, scrolls in.
+                        let row = screen.row_mut(rows - 1);
+                        let ch = char::from(b'a' + below(26) as u8);
+                        row.put(below(cols), Cell { ch, ..BLANK });
+                        row.set_wrapped(below(5) == 0);
+                        screen.scroll_up(0, rows - 1, 1 + below(2), BLANK);
+                    }
+                    10 => screen.scroll_up(0, rows - 1, below(9), BLANK),
+                    11 => screen.scroll_up(below(rows), rows - 1, 1, BLANK),
+                    12..=14 => screen.scroll_viewport(below(9) as i32 - 4),
+                    15 => screen.scroll_viewport([i32::MAX, i32::MIN][below(2)]),
+                    16 => screen.scroll_to_bottom(),
+                    17 => {
+                        screen.resize(1 + below(5), 1 + below(6), below(rows));
+                    }
+                    18 => {
+                        if below(4) == 0 {
+                            screen.clear_history();
+                        }
+                    }
+                    _ => {
+                        if screen.on_alt() {
+                            screen.leave_alt();
+                        } else if below(3) == 0 {
+                            screen.enter_alt(below(rows));
+                        }
+                    }
+                }
+                assert_rows_are_lines(&screen, &format!("limit {limit}, step {step}"));
+            }
         }
     }
 

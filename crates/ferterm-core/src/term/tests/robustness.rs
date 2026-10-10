@@ -330,8 +330,195 @@ fn a_number_never_comes_to_mean_another_line() {
             for line in held.start..screen_top {
                 let cells = term.line(line);
                 let known = seen.entry(line).or_insert_with(|| cells.to_vec());
-                assert_eq!(known, cells, "line {line}, seed {seed}, step {step}");
+                assert_eq!(*known, *cells, "line {line}, seed {seed}, step {step}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_line_is_the_same_in_scrollback_as_it_was_on_the_screen() {
+    let mut scrolled_off = 0;
+    for seed in 0..30 {
+        let mut rng = Lcg(seed);
+        let size = random_small_size(&mut rng);
+        let mut term = Terminal::with_scrollback(size, rng.pick(&[1, 5, 40, 1000]));
+        // Fed a byte at a time. A byte that makes lines scroll off does
+        // nothing else to their cells, unless it is one that first ends a
+        // character on the cursor's row.
+        for (step, byte) in random_output(&mut rng, 3000).into_iter().enumerate() {
+            let before = term.lines();
+            let screen_top = before.end - u64::from(size.rows);
+            let cursor_line = screen_top + u64::from(term.cursor().row);
+            let on_screen: Vec<Vec<Cell>> = (screen_top..before.end)
+                .map(|line| term.line(line).into_owned())
+                .collect();
+
+            term.advance(&[byte]);
+
+            // The lines that were on the screen and are in scrollback now.
+            // Their numbers show it: none is ever used again.
+            let after = term.lines();
+            let now_above = after.end - u64::from(size.rows);
+            for line in screen_top.max(after.start)..now_above.min(before.end) {
+                if line != cursor_line {
+                    let cells = &on_screen[(line - screen_top) as usize];
+                    assert_eq!(*term.line(line), *cells, "seed {seed}, step {step}");
+                    scrolled_off += 1;
+                }
+            }
+        }
+    }
+    // The comparison above compared something.
+    assert!(scrolled_off > 1000, "{scrolled_off} lines scrolled off");
+}
+
+/// Appends something that prints and never goes back over what is printed:
+/// text of both widths in every kind of look, blank stretches, line breaks,
+/// tabs, and lines erased to their ends.
+///
+/// A row that scrolls into view takes on the background colour of the
+/// moment, which a row that was there from the start does not have. So a
+/// background colour is only used for what is sure not to make the screen
+/// scroll: a word that fits in the `room` that the cursor's row has left,
+/// and an erasure.
+fn random_print(rng: &mut Lcg, room: u16, out: &mut Vec<u8>) {
+    let background = rng.pick(&["44", "103", "48;5;17", "48;2;200;100;0"]);
+    match rng.below(20) {
+        0..=6 => {
+            for _ in 0..=rng.below(9) {
+                out.push(b'a' + rng.below(26) as u8);
+            }
+        }
+        7 => {
+            let (word, width) = rng.pick(&[("on", 2), ("世界", 4), ("a b", 3), (" ", 1)]);
+            if width <= room {
+                out.extend_from_slice(format!("\x1b[{background}m{word}\x1b[49m").as_bytes());
+            }
+        }
+        8..=9 => out.extend_from_slice(&b"        "[..=rng.below(8) as usize]),
+        10..=11 => {
+            let c = rng.pick(&['世', '界', 'é', '│', '😀']);
+            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+        12..=15 => {
+            let look = rng.pick(&[
+                "0",
+                "1",
+                "2;3",
+                "4",
+                "7",
+                "8;9",
+                "22;24",
+                "31",
+                "92",
+                "39",
+                "38;5;200",
+                "38;2;1;2;3",
+            ]);
+            out.extend_from_slice(format!("\x1b[{look}m").as_bytes());
+        }
+        16..=17 => out.extend_from_slice(b"\r\n"),
+        18 => out.extend_from_slice(b"\x1b[K"),
+        19 if rng.below(2) == 0 => {
+            out.extend_from_slice(format!("\x1b[{background}m\x1b[K\x1b[49m").as_bytes());
+        }
+        _ => out.push(b'\t'),
+    }
+}
+
+/// Checks that the lines `short` holds, of those numbered below `printed`,
+/// are the lines of the same numbers on `tall`: cell for cell, as text and
+/// to a search, and on the rows of a viewport moved over them.
+fn assert_same_lines(short: &mut Terminal, tall: &Terminal, printed: u64, rng: &mut Lcg) {
+    let held = short.lines();
+    assert!(held.start < printed && printed <= held.end, "{held:?}");
+    for line in held.start..printed {
+        assert_eq!(short.line(line), tall.line(line), "line {line}");
+        assert_eq!(
+            short.line_wrapped(line),
+            tall.line_wrapped(line),
+            "line {line}"
+        );
+    }
+
+    let point = |rng: &mut Lcg| {
+        let line = held.start + u64::from(rng.below((printed - held.start) as u32));
+        Point::new(line, rng.below(30) as u16)
+    };
+    let everything = Span {
+        start: Point::new(held.start, 0),
+        end: Point::new(printed - 1, u16::MAX),
+    };
+    let text = tall.text(everything);
+    assert_eq!(short.text(everything), text);
+    let chars: Vec<char> = text.chars().collect();
+    for _ in 0..20 {
+        let (start, end) = (point(rng), point(rng));
+        let span = Span { start, end };
+        assert_eq!(short.text(span), tall.text(span), "{span:?}");
+
+        // Something that is there, mostly, from any of these lines on.
+        let from = rng.below(chars.len().max(1) as u32) as usize;
+        let needle: String = chars.iter().skip(from).take(1 + from % 3).collect();
+        let lines = start.line.min(end.line)..start.line.max(end.line) + 1;
+        assert_eq!(
+            short.find(&needle, lines.clone()),
+            tall.find(&needle, lines.clone()),
+            "{needle:?} on {lines:?}"
+        );
+    }
+
+    for _ in 0..5 {
+        short.scroll_viewport(rng.below(400) as i32 - 200);
+        let top = short.viewport_top();
+        for row in 0..short.size().rows {
+            let line = top + u64::from(row);
+            if line < printed {
+                assert_eq!(short.row(row), &*tall.line(line), "line {line}");
+                assert_eq!(short.row_wrapped(row), tall.line_wrapped(line));
+            }
+        }
+    }
+    short.scroll_to_bottom();
+}
+
+#[test]
+fn what_scrolled_off_reads_as_it_does_on_a_screen_tall_enough_to_keep_it() {
+    // How many rows the tall screen has, and how many of them are printed
+    // on before and after its width changes.
+    const TALL: u16 = 240;
+    let filled = [150, 190, 220];
+
+    for seed in 0..24 {
+        let mut rng = Lcg(seed);
+        let cols = 2 + rng.below(22) as u16;
+        let rows = 1 + rng.below(5) as u16;
+        let scrollback = rng.pick(&[3, 40, 300, 10_000]);
+        // The same output for both, and nothing ever leaves the tall one.
+        let mut tall = Terminal::with_scrollback(Size::new(cols, TALL), 0);
+        let mut short = Terminal::with_scrollback(Size::new(cols, rows), scrollback);
+
+        // First at one width, then narrower, so that lines are cut, then
+        // wider than at first.
+        let widths = [cols, 1 + rng.below(u32::from(cols)) as u16, cols + 4];
+        for (width, until) in widths.into_iter().zip(filled) {
+            tall.resize(Size::new(width, TALL));
+            short.resize(Size::new(width, rows));
+            let printed = u64::from(tall.cursor().row) + 1;
+            assert_same_lines(&mut short, &tall, printed, &mut rng);
+
+            let mut output = Vec::new();
+            while tall.cursor().row < until {
+                output.clear();
+                let room = width - 1 - tall.cursor().col;
+                random_print(&mut rng, room, &mut output);
+                tall.advance(&output);
+                short.advance(&output);
+            }
+            assert_eq!(tall.lines(), 0..u64::from(TALL), "seed {seed}");
+            let printed = u64::from(tall.cursor().row) + 1;
+            assert_same_lines(&mut short, &tall, printed, &mut rng);
         }
     }
 }
@@ -342,8 +529,9 @@ fn text_from_cells(term: &Terminal) -> String {
     let held = term.lines();
     let mut text = String::new();
     for line in held.clone() {
-        let cells = term.line(line).iter();
+        let cells = term.line(line);
         let row: String = cells
+            .iter()
             .filter(|cell| !cell.attrs.contains(Attrs::WIDE_SPACER))
             .map(|cell| cell.ch)
             .collect();

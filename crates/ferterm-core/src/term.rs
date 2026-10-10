@@ -10,6 +10,8 @@
 //!   scrollback, the viewport, damage.
 //! - `row`: a line of cells, and how double-width characters stay whole.
 //! - `scrollback`: the bounded history.
+//! - `packed`: how a line of cells is kept small once it is in history.
+//! - `line`: a line read the same way whether it is a row or packed.
 //! - `sgr`, `charset`, `tabs`: the pen, the character sets, the tab stops.
 //! - `input`: what keys and pastes send to the child.
 //! - `text`: the text that the lines hold, read across lines.
@@ -18,6 +20,8 @@ mod charset;
 mod dispatch;
 mod emulator;
 mod input;
+mod line;
+mod packed;
 mod row;
 mod screen;
 mod scrollback;
@@ -28,6 +32,7 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::mem;
 use std::ops::Range;
 
@@ -216,8 +221,16 @@ impl Terminal {
     /// The cells of the line numbered `line`. Always exactly `size().cols`
     /// long. A line that is not held reads as blank.
     ///
-    /// Viewport row `row` shows line `viewport_top() + row`.
-    pub fn line(&self, line: u64) -> &[Cell] {
+    /// Viewport row `row` shows line `viewport_top() + row`: the cells of
+    /// that line are the cells of `row(row)`.
+    ///
+    /// The cells of a line on the live screen are lent. Scrollback does not
+    /// keep its lines as cells, so those of a line in scrollback are made
+    /// for the call and are the caller's own. That takes time and memory in
+    /// step with the width of the grid, every time: keep what is returned
+    /// for as long as the line is being read, and ask for no more lines than
+    /// are needed.
+    pub fn line(&self, line: u64) -> Cow<'_, [Cell]> {
         self.emulator.screen().line(line).cells()
     }
 
