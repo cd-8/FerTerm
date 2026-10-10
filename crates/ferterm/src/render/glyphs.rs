@@ -34,9 +34,9 @@ const MAX_CACHED_BYTES: usize = 4 << 20;
 const MAX_GLYPH_PIXELS: usize = 1 << 18;
 
 /// How far from the pen position, in pixels, a point of an outline can be.
-/// The coordinates a font file can hold do not go beyond half of this at the
-/// largest font size, so it is only numbers that are no coordinates at all
-/// that are brought within it.
+/// No font meant to be read has a point anywhere near as far out, even at
+/// the largest font size. The limit is there so that an outline is made of
+/// numbers that can be worked with, whatever its file holds.
 const REACH: f32 = (1 << 20) as f32;
 
 /// How far, in pixels, the straight lines a curve is drawn as may stray from
@@ -456,15 +456,14 @@ impl Outline {
             x: f32::NEG_INFINITY,
             y: f32::NEG_INFINITY,
         };
-        // Every contour is closed, so each of its points ends a line.
-        for &(_, to) in &self.lines {
+        for point in self.lines.iter().flat_map(|&(from, to)| [from, to]) {
             least = Point {
-                x: least.x.min(to.x),
-                y: least.y.min(to.y),
+                x: least.x.min(point.x),
+                y: least.y.min(point.y),
             };
             greatest = Point {
-                x: greatest.x.max(to.x),
-                y: greatest.y.max(to.y),
+                x: greatest.x.max(point.x),
+                y: greatest.y.max(point.y),
             };
         }
         let (left, top) = (least.x.floor(), least.y.floor());
