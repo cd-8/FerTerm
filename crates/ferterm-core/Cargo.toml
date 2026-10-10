@@ -1,0 +1,10 @@
+[package]
+name = "ferterm-core"
+description = "Terminal emulation with no I/O: bytes in, grid out"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bitflags = "2.13.2"
+unicode-width = "0.2.2"
+vte = "0.15.0"

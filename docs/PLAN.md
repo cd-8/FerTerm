@@ -80,7 +80,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 
 ## Milestones
 
-- [ ] **M0 Scaffold.** Workspace, the two crates, the shared types every module builds against.
+- [x] **M0 Scaffold.** Workspace, the two crates, the shared types every module builds against.
 - [ ] **M1 Building blocks**, built in parallel:
   - [ ] Core: `Terminal` with grid, cursor, colours, erase, scrolling, scrollback, alternate screen, resize, key encoding. Tested by feeding bytes and checking the grid.
   - [ ] PTY: spawn a shell under ConPTY, read, write, resize, notice exit.
