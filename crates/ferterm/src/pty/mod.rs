@@ -3,8 +3,9 @@
 //! [`Pty::spawn`] starts the child and returns the two halves of the session:
 //!
 //! - [`Pty`] stays with the thread that owns the terminal. It writes the child's
-//!   input and resizes the terminal. Dropping it ends the session, without
-//!   blocking.
+//!   input and resizes the terminal. A write never blocks and never fails:
+//!   input the child is slow to consume waits in memory, however much it is.
+//!   Dropping the `Pty` ends the session, without blocking.
 //! - [`PtyReader`] is the child's output. Reading blocks, so it is meant to be
 //!   moved to a thread of its own. A read of zero bytes means the child has
 //!   exited and all of its output has been read; there is no other exit signal.
