@@ -664,6 +664,147 @@ fn a_cursor_on_a_wide_character_is_two_cells_wide() {
     }
 }
 
+const HIGHLIGHTS: [HighlightKind; 3] = [
+    HighlightKind::Selection,
+    HighlightKind::Match,
+    HighlightKind::CurrentMatch,
+];
+
+/// A screen with `cells` drawn highlighted in the middle of its three rows,
+/// with a cell to spare on either side: at `cells_at(renderer, 1, 1, ..)`.
+fn highlighted(renderer: &mut Renderer, cells: &[Cell], kind: HighlightKind) -> Screen {
+    let (width, height) = renderer.cell_size();
+    let mut screen = Screen::new((cells.len() as u32 + 2) * width, 3 * height);
+    let (x, y) = (width as i32, height as i32);
+    renderer.draw_highlighted(&mut screen.canvas(), x, y, cells, kind);
+    screen
+}
+
+/// Whether more than half of `colors` are `color`.
+fn is_mostly(colors: &[Rgb], color: Rgb) -> bool {
+    colors.iter().filter(|&&pixel| pixel == color).count() > colors.len() / 2
+}
+
+#[test]
+fn selected_text_keeps_its_colour_on_a_tinted_background() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let tinted = BLUE.mix(renderer.theme().selection, SELECTION_AMOUNT);
+    assert_ne!(tinted, BLUE);
+
+    let selected = [colored('M', RED, BLUE)];
+    let screen = highlighted(&mut renderer, &selected, HighlightKind::Selection);
+    let colors = screen.colors(cell);
+    assert!(is_mostly(&colors, tinted), "the background is not tinted");
+    assert!(colors.contains(&RED), "the text lost its colour");
+    assert!(screen.is_untouched_outside(cell));
+}
+
+#[test]
+fn selection_leaves_dark_text_on_a_light_background_as_it_is() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let (foreground, background) = (renderer.theme().foreground, renderer.theme().background);
+    let tinted = foreground.mix(renderer.theme().selection, SELECTION_AMOUNT);
+    // Light enough still for the dark text on it.
+    assert!(tinted.contrast(background) > tinted.contrast(foreground));
+
+    let inverse = [with(letter('M'), Attrs::INVERSE)];
+    let screen = highlighted(&mut renderer, &inverse, HighlightKind::Selection);
+    let colors = screen.colors(cells_at(&renderer, 1, 1, 1));
+    assert!(is_mostly(&colors, tinted), "the background is not tinted");
+    assert!(colors.contains(&background), "the text is not dark");
+}
+
+#[test]
+fn a_match_is_repainted_in_its_colour_and_keeps_the_text_readable() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let theme = renderer.theme().clone();
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let kinds = [
+        (HighlightKind::Match, theme.search_match),
+        (HighlightKind::CurrentMatch, theme.current_match),
+    ];
+    for (kind, color) in kinds {
+        for found in [letter('M'), with(letter('M'), Attrs::INVERSE)] {
+            let screen = highlighted(&mut renderer, &[found], kind);
+            let colors = screen.colors(cell);
+            assert!(
+                is_mostly(&colors, color),
+                "{kind:?} is not mostly its colour"
+            );
+            // Both default colours are bright, against which the theme's
+            // dark background reads better than its light foreground.
+            assert!(
+                colors.contains(&theme.background),
+                "{kind:?}: the text is not dark"
+            );
+            assert!(screen.is_untouched_outside(cell));
+        }
+    }
+}
+
+#[test]
+fn highlighted_hidden_text_stays_hidden() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let hidden = [with(colored('M', RED, BLUE), Attrs::HIDDEN)];
+    for kind in HIGHLIGHTS {
+        let screen = highlighted(&mut renderer, &hidden, kind);
+        let colors = screen.colors(cells_at(&renderer, 1, 1, 1));
+        assert!(
+            colors.iter().all(|&pixel| pixel == colors[0]),
+            "{kind:?} shows the character"
+        );
+        assert_ne!(colors[0], BLUE, "{kind:?} is not shown");
+    }
+}
+
+#[test]
+fn a_highlighted_run_paints_the_same_rectangle_as_a_plain_one() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let cells = varied_run();
+    let painted = |screen: &Screen| -> Vec<bool> {
+        let pixels = screen.pixels.iter();
+        pixels.map(|&pixel| pixel != UNTOUCHED).collect()
+    };
+    let plain = Screen::showing(&mut renderer, cells.len() as u32 + 2, 3, 1, 1, &cells);
+    for kind in HIGHLIGHTS {
+        let screen = highlighted(&mut renderer, &cells, kind);
+        assert!(painted(&screen) == painted(&plain), "{kind:?}");
+        assert_ne!(screen.pixels, plain.pixels, "{kind:?} is not shown");
+    }
+}
+
+#[test]
+fn highlighted_cells_off_the_canvas_are_harmless() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let cells = varied_run();
+    let positions = [i32::MIN, -1000, -1, 0, 1, 1000, i32::MAX];
+    for kind in HIGHLIGHTS {
+        for x in positions {
+            for y in positions {
+                let mut screen = Screen::new(20, 20);
+                renderer.draw_highlighted(&mut screen.canvas(), x, y, &cells, kind);
+                let on_canvas = (-1..=1).contains(&x) && (-1..=1).contains(&y);
+                let drawn = screen.pixels.iter().any(|&pixel| pixel != UNTOUCHED);
+                assert_eq!(drawn, on_canvas, "{kind:?} at ({x}, {y})");
+                renderer.draw_highlighted(&mut Canvas::new(&mut [], 0, 0), x, y, &cells, kind);
+            }
+        }
+    }
+}
+
 /// A run with something of everything: styles, lines, colours, a wide pair.
 fn varied_run() -> Vec<Cell> {
     let mut cells: Vec<Cell> = "Wg|j".chars().map(letter).collect();
