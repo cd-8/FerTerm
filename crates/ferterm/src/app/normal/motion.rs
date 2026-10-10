@@ -156,7 +156,7 @@ impl<'a> Walker<'a> {
             first: held.start,
             last: held.end - 1,
             line,
-            cells: Cow::from(terminal.line(line)),
+            cells: terminal.line(line),
             col: usize::from(point.col),
         }
     }
@@ -193,7 +193,7 @@ impl<'a> Walker<'a> {
         }
         let wrapped = self.terminal.line_wrapped(self.line);
         self.line += 1;
-        self.cells = Cow::from(self.terminal.line(self.line));
+        self.cells = self.terminal.line(self.line);
         self.col = 0;
         Some(if wrapped { Step::Within } else { Step::Break })
     }
@@ -209,7 +209,7 @@ impl<'a> Walker<'a> {
             return None;
         }
         self.line -= 1;
-        self.cells = Cow::from(self.terminal.line(self.line));
+        self.cells = self.terminal.line(self.line);
         self.col = self.position_at(self.cells.len() - 1);
         let wrapped = self.terminal.line_wrapped(self.line);
         Some(if wrapped { Step::Within } else { Step::Break })
