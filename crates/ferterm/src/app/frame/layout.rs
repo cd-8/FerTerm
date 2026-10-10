@@ -247,21 +247,18 @@ impl Layout {
     pub fn gaps(&self, areas: impl Iterator<Item = Area> + Clone, mut gap: impl FnMut(Rect)) {
         let grid = self.grid_size();
         for row in 0..grid.rows {
-            let on_row = areas
-                .clone()
-                .filter(|area| row >= area.row && row - area.row < area.rows);
             let mut col = 0;
             while col < grid.cols {
-                let has_col = |area: &Area| col >= area.col && col - area.col < area.cols;
-                if let Some(area) = on_row.clone().find(has_col) {
+                if let Some(area) = areas.clone().find(|area| has(area, col, row)) {
                     // On to the cell after it, which is further along.
                     col = area.col.saturating_add(area.cols);
                     continue;
                 }
-                // Nothing has this cell, nor those up to the next area.
-                let starts = on_row.clone().map(|area| area.col);
-                let next = starts.filter(|&start| start > col).min();
-                let end = next.map_or(grid.cols, |next| next.min(grid.cols));
+                // Nothing has this cell, nor those up to where the next
+                // area starts on this row.
+                let starts = areas.clone().filter(|area| has(area, area.col, row));
+                let next = starts.map(|area| area.col).filter(|&start| start > col);
+                let end = next.min().map_or(grid.cols, |next| next.min(grid.cols));
                 gap(self.cells(Area::new(col, row, end - col, 1)));
                 col = end;
             }
