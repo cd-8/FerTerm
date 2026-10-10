@@ -3,8 +3,11 @@
 //!
 //! Its parts, by what each one knows:
 //!
+//! - `motion`: where each motion leads, and with that what a position, a
+//!   line of text and a word are.
 //! - `view`: which lines are on show, and so where on the screen a point is.
 
+mod motion;
 mod view;
 
 /// What the tests of this module and of its parts start from.
