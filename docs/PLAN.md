@@ -1,4 +1,4 @@
-﻿# FerTerm plan
+# FerTerm plan
 
 FerTerm is a terminal emulator written in Rust. It hosts a shell over a PTY and
 draws the result in its own window.
@@ -31,11 +31,11 @@ calls outward. When the terminal has to answer the shell, it queues the bytes an
 the app drains them.
 
 ```
-keys â”€â–º keymap â”€â”¬â”€ bound â”€â”€â”€â–º Command â”€â–º app (panes, modes, layout)
-                â””â”€ unbound â”€â–º Terminal::encode_key â”€â–º PTY â”€â–º shell
+keys ─► keymap ─┬─ bound ───► Command ─► app (panes, modes, layout)
+                └─ unbound ─► Terminal::encode_key ─► PTY ─► shell
 
-shell â”€â–º PTY reader thread â”€(bounded channel)â”€â–º Terminal::advance(bytes)
-                                                    â””â”€â–º grid + damage â”€â–º renderer
+shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(bytes)
+                                                    └─► grid + damage ─► renderer
 ```
 
 ### Modules
