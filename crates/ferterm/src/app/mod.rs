@@ -235,6 +235,16 @@ impl Ui {
                 self.view.hide();
                 self.session.execute(Command::Quit);
             }
+            // The mouse is the window's alone: it works the strip and the
+            // edges, and the terminal never hears of it.
+            WindowEvent::CursorMoved { position, .. } => self.view.pointer_moved(position),
+            WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
+            WindowEvent::MouseInput { state, button, .. } => {
+                if self.view.mouse_button(button, state) {
+                    // The close button asks for what the system asks for.
+                    self.window_event(WindowEvent::CloseRequested);
+                }
+            }
             WindowEvent::Resized(size) => {
                 self.view.resized(size.width, size.height);
                 self.fit_terminal();

@@ -21,7 +21,7 @@ use std::ops::RangeInclusive;
 use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
 
 use self::layout::Layout;
-pub use self::layout::Target;
+pub use self::layout::{Edge, Target};
 use self::marks::{Mark, Marks};
 use super::line::Line;
 use super::strip::{Button, Look, Strip};
