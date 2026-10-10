@@ -1064,3 +1064,77 @@ fn separators_of_any_shape_and_place_are_survived() {
     draw_scene(&mut again, &mut tiles, &CROSS);
     assert!(frame.pixels == again.pixels);
 }
+
+#[test]
+fn two_three_and_four_panes_either_way_are_each_as_alone_with_lines_between() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let (upper, lower) = (Area::new(0, 0, 41, 4), Area::new(0, 5, 41, 4));
+    let across = Area::new(0, 4, 41, 1);
+    let [_, upper_right, lower_left, lower_right] = QUARTERS;
+    let arrangements: [(&[Area], &[Area]); 5] = [
+        // Two side by side, and two one above the other.
+        (&[LEFT, RIGHT], &[DOWN]),
+        (&[upper, lower], &[across]),
+        // Three: one beside two, and one above two.
+        (&[LEFT, upper_right, lower_right], &[DOWN, ACROSS[1]]),
+        (
+            &[upper, lower_left, lower_right],
+            &[across, Area::new(20, 5, 1, 4)],
+        ),
+        // Four around a cross.
+        (&QUARTERS, &CROSS),
+    ];
+    // Something of everything over the panes, another for each.
+    let overlays = [
+        full_overlay(),
+        cursor_at(2, 1),
+        Overlay {
+            highlights: vec![run(0, 0..=u16::MAX, Selection), run(1, 3..=6, Match)],
+            ..prompt("/find")
+        },
+        Overlay::default(),
+    ];
+
+    let mut id = 0;
+    for (areas, lines) in arrangements {
+        // The keyboard in each pane in turn. One arrangement takes the
+        // place of the one before in the same picture, with other panes.
+        for focus in 0..areas.len() {
+            let tile = |(index, &area): (usize, &Area)| {
+                id += 1;
+                let mut tile = Tile::new(id, area);
+                tile.print(&format!("\x1b[?25hpane {index}\r\nof {}\r\n", areas.len()));
+                tile.overlay = overlays[(index + focus) % overlays.len()].clone();
+                tile.focused = index == focus;
+                tile
+            };
+            let mut tiles: Vec<Tile> = areas.iter().enumerate().map(tile).collect();
+            draw_scene(&mut frame, &mut tiles, lines);
+            assert!(!scene_is_stale(&frame, &tiles, lines));
+
+            let case = format!("{} panes, the keyboard in pane {focus}", areas.len());
+            for tile in &mut tiles {
+                let shown = cells_of(&frame, tile.area);
+                assert!(shown == alone_cells(tile), "{case}: {:?}", tile.id);
+            }
+            // Between the panes and around them there are the lines, some of
+            // them along the pane with the keyboard, and nothing else.
+            let outside = around(&frame, areas);
+            let (plain, marked) = (count(&outside, line_color()), count(&outside, accent()));
+            assert!(marked > 0, "{case}: no line is set apart");
+            assert_eq!(
+                count(&outside, background()) + plain + marked,
+                outside.len()
+            );
+            let pixels = |line: &Area| {
+                let rect = frame.layout.line(*line, lines);
+                (rect.width * rect.height) as usize
+            };
+            // Lines that meet have the pixel between them in common.
+            let all: usize = lines.iter().map(pixels).sum();
+            assert_eq!(plain + marked, all + 1 - lines.len(), "{case}");
+        }
+    }
+}
