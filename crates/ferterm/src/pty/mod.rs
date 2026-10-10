@@ -3,7 +3,8 @@
 //! [`Pty::spawn`] starts the child and returns the two halves of the session:
 //!
 //! - [`Pty`] stays with the thread that owns the terminal. It writes the child's
-//!   input and resizes the terminal. Dropping it ends the session.
+//!   input and resizes the terminal. Dropping it ends the session, without
+//!   blocking.
 //! - [`PtyReader`] is the child's output. Reading blocks, so it is meant to be
 //!   moved to a thread of its own. A read of zero bytes means the child has
 //!   exited and all of its output has been read; there is no other exit signal.
@@ -22,7 +23,9 @@
 //! ```
 //!
 //! Each platform has its own implementation of the same types, chosen at compile
-//! time. Nothing platform-specific appears in their interface.
+//! time, and nothing platform-specific appears in their interface. Supporting a
+//! new platform means adding a file next to `windows.rs` that defines `Pty`,
+//! `PtyReader` and `Shell::platform_default`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -48,7 +51,9 @@ pub struct Shell {
     /// platform normally does (on Windows that includes `PATH`).
     pub program: OsString,
     /// Arguments passed after the program name. Each one reaches the child as a
-    /// single argument, whatever spaces or quotes it contains.
+    /// single argument, whatever spaces or quotes it contains. (On Windows that
+    /// holds for programs that split their command line the standard way; what
+    /// follows `cmd.exe /c` is a known exception.)
     pub args: Vec<OsString>,
     /// The child's working directory. `None` means the parent's.
     pub cwd: Option<PathBuf>,

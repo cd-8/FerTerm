@@ -67,13 +67,17 @@ const FORCED_EXIT_CODE: u32 = 1;
 /// Writing sends bytes to the child as if they had been typed: UTF-8 text and
 /// terminal input sequences. A write normally returns at once, but it blocks
 /// while the child is not consuming its input and the buffer in between is
-/// full. Once the child has exited, writes fail.
+/// full. A child whose output is not being read stops consuming input, so a
+/// large write must not be what keeps the [`PtyReader`] from being read. Once
+/// the child has exited, writes fail.
 ///
-/// Dropping a `Pty` never blocks, whether or not anyone is reading the
-/// [`PtyReader`]. If the child is still running it is told to close, as if its
-/// console window had been closed, and is stopped by force if it has not exited
-/// a few seconds later. The reader then reaches its end; output it had not read
-/// by the time of the drop may be lost.
+/// Dropping a `Pty` never blocks, whether or not anyone is reading the reader.
+/// If the child is still running it is told to close, as if its console window
+/// had been closed, along with anything else it started in the terminal. Should
+/// it not exit within a few seconds, it is stopped by force. The reader then
+/// reaches its end; output it had not read by the time of the drop may be lost.
+///
+/// A `Pty` can be moved to another thread.
 pub struct Pty {
     /// Write end of the pipe the console host reads the child's input from.
     input: Handle,
@@ -91,7 +95,7 @@ pub struct Pty {
 /// its own; it is `Send` for that purpose. `Ok(0)` is returned once the session
 /// is over, meaning the child has exited (or the [`Pty`] was dropped) and all
 /// remaining output has been read. That is the only notification of the
-/// child's exit.
+/// child's exit, and every later read returns `Ok(0)` as well.
 ///
 /// Output that is not read is not discarded: the child blocks once the buffer in
 /// between is full. Dropping the reader does not change that, and does not end
@@ -542,9 +546,9 @@ fn spawn_process(shell: &Shell, console: &PseudoConsole) -> io::Result<Handle> {
     let mut process = PROCESS_INFORMATION::default();
     // SAFETY: every pointer is either null or points to a live value of the type
     // the API expects: the command line is a mutable NUL-terminated buffer, `cwd`
-    // is NUL-terminated, and `startup` really is the extended structure that the
-    // creation flag announces. A null environment means "inherit ours", and no
-    // handles are inherited.
+    // is NUL-terminated, and the startup information is the whole extended
+    // structure, as the creation flag announces. A null environment means
+    // "inherit ours", and no handles are inherited.
     let ok = unsafe {
         CreateProcessW(
             ptr::null(),
@@ -555,7 +559,7 @@ fn spawn_process(shell: &Shell, console: &PseudoConsole) -> io::Result<Handle> {
             EXTENDED_STARTUPINFO_PRESENT,
             ptr::null(),
             cwd.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
-            &startup.StartupInfo,
+            ptr::from_ref(&startup).cast(),
             &mut process,
         )
     };
@@ -628,7 +632,7 @@ fn command_line(shell: &Shell) -> io::Result<Vec<u16>> {
         line.push(b' ' as u16);
         append_quoted(&mut line, arg);
     }
-    terminate(line)
+    nul_terminated(line)
 }
 
 /// Appends `arg` to a command line in the form the Microsoft C runtime and
@@ -666,12 +670,12 @@ fn append_quoted(line: &mut Vec<u16>, arg: &OsStr) {
 
 /// Encodes `text` as a NUL-terminated wide string.
 fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
-    terminate(text.encode_wide().collect())
+    nul_terminated(text.encode_wide().collect())
 }
 
 /// Adds the terminating NUL, refusing strings that already contain one: Windows
 /// would silently stop reading at it.
-fn terminate(mut text: Vec<u16>) -> io::Result<Vec<u16>> {
+fn nul_terminated(mut text: Vec<u16>) -> io::Result<Vec<u16>> {
     if text.contains(&0) {
         return Err(invalid_input(
             "a NUL character in the program, an argument or the working directory",
@@ -825,6 +829,27 @@ mod tests {
             assert!(output.contains("line1\r"), "the first line is missing");
             assert!(output.contains("line3000"), "the last line is missing");
         });
+    }
+
+    #[test]
+    fn output_ends_even_if_the_child_leaves_a_process_behind() {
+        with_each_close(|close| {
+            // `ping` keeps running in the terminal long after `cmd` has exited,
+            // and for longer than this test waits.
+            let leave_behind = ["/c", "start", "/b", "ping", "-n", "100", "127.0.0.1"];
+            let (_pty, reader) = spawn_closing(close, &shell("cmd.exe", &leave_behind));
+            read_to_end(reader);
+        });
+    }
+
+    #[test]
+    fn reads_after_the_end_keep_reporting_it() {
+        let (_pty, mut reader) = spawn(&shell("cmd.exe", &["/c", "echo", "hello"]));
+        let after_the_end = within_timeout("reading past the end", move || {
+            reader.read_to_end(&mut Vec::new()).unwrap();
+            reader.read(&mut [0; 16]).unwrap()
+        });
+        assert_eq!(after_the_end, 0);
     }
 
     #[test]
@@ -1024,6 +1049,22 @@ mod tests {
             within_timeout("dropping the Pty", move || drop(pty));
             read_to_end(reader);
         });
+    }
+
+    #[test]
+    fn dropping_the_reader_does_not_end_the_session() {
+        let (mut pty, reader) = spawn_idle(Close::Native);
+        drop(reader);
+        let session = Arc::clone(&pty.session);
+        assert!(
+            !session.process.wait(Duration::from_millis(300)),
+            "the child exited with the reader"
+        );
+        // The child still takes input, and exits when told to.
+        pty.write_all(b"exit\r\n").unwrap();
+        assert!(within_timeout("waiting for the child", move || {
+            session.process.wait(TIMEOUT / 2)
+        }));
     }
 
     #[test]
