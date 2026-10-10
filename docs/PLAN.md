@@ -102,6 +102,9 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [ ] Scrollback memory: rows are stored at full width.
   - [ ] Pixel memory: the picture is held twice (our frame and the presented buffer) and grows with the window.
 - [ ] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
+  - [ ] Model: which panes exist, in which tab, and the cells each takes; split, close, focus by direction, tab switching. Knows nothing of shells or windows.
+  - [ ] Drawing: several panes in one frame with lines between them, and the tabs in the title strip.
+  - [ ] App: a shell per pane, the commands, focus, closing, and exit when the last pane goes.
 - [ ] **M6 Config.** TOML file for font, colours and key bindings.
 - [ ] **M7 Hint mode and command palette.**
 - [ ] **M8 Record and replay.** A session is a log of what the terminal was fed: output bytes and resizes, in the order they were applied, each with a time offset. The screen at any moment is rebuilt by replaying the log.
