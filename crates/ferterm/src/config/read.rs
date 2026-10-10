@@ -1,0 +1,328 @@
+//! Reads the text of a config file into settings, with a warning for each
+//! part of it that could not be used.
+
+use super::document::{self, Entry, Item, Table, Value};
+use super::layout::{self, Keys, Takes};
+use super::settings::{Binding, Rgb, Settings};
+use super::warning::{Warning, key_path};
+use crate::command::{Command, Mode};
+
+/// The settings that `text` holds.
+///
+/// Every key is taken on its own: one that is unknown, or whose value is
+/// not what the key takes, gets a warning and changes nothing, and the rest
+/// of the file still applies. Only a text that is not TOML at all applies
+/// as a whole or not: it gives the defaults and one warning.
+pub(super) fn read(text: &str) -> (Settings, Vec<Warning>) {
+    let document = document::parse(text);
+    let mut reader = Reader {
+        text,
+        path: Vec::new(),
+        settings: Settings::default(),
+        unbound: Vec::new(),
+        warnings: Vec::new(),
+    };
+    match &document {
+        Ok(root) => reader.table(layout::ROOT, root),
+        Err(error) => reader.not_toml(error),
+    }
+    let Reader {
+        mut settings,
+        unbound: mut keys,
+        warnings,
+        ..
+    } = reader;
+    // The removals first, then the bindings, each in the order of the file.
+    keys.append(&mut settings.keys);
+    settings.keys = keys;
+    (settings, warnings)
+}
+
+/// The longest piece of the file a warning quotes, in characters.
+const QUOTE_CHARS: usize = 40;
+
+struct Reader<'a> {
+    text: &'a str,
+    /// The keys from the top of the file down to the one being read.
+    path: Vec<&'a str>,
+    /// What has been read so far. Of the key bindings, only those that
+    /// bind keys are here yet.
+    settings: Settings,
+    /// The key bindings read so far that unbind keys.
+    unbound: Vec<Binding>,
+    warnings: Vec<Warning>,
+}
+
+impl<'a> Reader<'a> {
+    /// Reads the keys of a table, each as `keys` says.
+    fn table(&mut self, keys: Keys, table: &'a Table) {
+        for entry in &table.0 {
+            self.path.push(&entry.key);
+            match keys.iter().find(|(name, _)| *name == entry.key) {
+                Some((_, takes)) => self.value(takes, entry),
+                None => self.unknown(keys, entry),
+            }
+            self.path.pop();
+        }
+    }
+
+    /// Reads the value of the key at `self.path`, or warns that it is not
+    /// what the key takes.
+    fn value(&mut self, takes: &Takes, entry: &'a Entry) {
+        let Err(wrong) = self.take(takes, &entry.item) else {
+            return;
+        };
+        let effect = match takes {
+            Takes::Table(_) | Takes::Bindings(_) => "it is ignored",
+            _ => "the default is used",
+        };
+        let message = format!(
+            "expected {}, found {}; {effect}",
+            takes.expected(),
+            self.quote(wrong)
+        );
+        self.warn(self.place(entry, wrong), message);
+    }
+
+    /// Puts a value where the settings keep it. If it is not what the key
+    /// takes, nothing is changed and the error is the part of the value to
+    /// point at.
+    fn take(&mut self, takes: &Takes, item: &'a Item) -> Result<(), &'a Item> {
+        match (takes, &item.value) {
+            (Takes::Table(keys), Value::Table(table)) => self.table(keys, table),
+            (Takes::Bindings(mode), Value::Table(table)) => self.bindings(*mode, table),
+            (Takes::Text(set), Value::Text(text)) => set(&mut self.settings, text.clone()),
+            (Takes::Texts(set), Value::List(items)) => set(&mut self.settings, texts(items)?),
+            (Takes::Number(limits, set), value) => {
+                // Not a number is within no limits.
+                let within = number(value).filter(|number| limits.contains(number));
+                set(&mut self.settings, within.ok_or(item)?);
+            }
+            (Takes::Count(limits, set), Value::Integer(count)) if limits.contains(count) => {
+                set(&mut self.settings, *count);
+            }
+            (Takes::Color(place), Value::Text(text)) => {
+                *place(&mut self.settings.colors) = color(text).ok_or(item)?;
+            }
+            _ => return Err(item),
+        }
+        Ok(())
+    }
+
+    /// Reads the table of bindings of one mode: every key is a key
+    /// sequence and its value names a command, or is `unbind`.
+    fn bindings(&mut self, mode: Mode, table: &'a Table) {
+        for entry in &table.0 {
+            self.path.push(&entry.key);
+            match self.bound(&entry.item) {
+                Ok(command) => {
+                    let binding = Binding {
+                        mode,
+                        keys: entry.key.clone(),
+                        command,
+                    };
+                    match command {
+                        Some(_) => self.settings.keys.push(binding),
+                        None => self.unbound.push(binding),
+                    }
+                }
+                Err(message) => self.warn(self.place(entry, &entry.item), message),
+            }
+            self.path.pop();
+        }
+    }
+
+    /// What a binding is set to: a command, or `None` to unbind. The error
+    /// is the warning for a value that is neither.
+    fn bound(&self, item: &Item) -> Result<Option<Command>, String> {
+        let unbind = layout::UNBIND;
+        match &item.value {
+            Value::Text(name) if name == unbind => Ok(None),
+            Value::Text(name) => name.parse().map(Some).map_err(|_| {
+                let names = Command::ALL.iter().map(|command| command.name());
+                let found = self.quote(item);
+                match nearest(name, names.chain([unbind])) {
+                    Some(near) => format!(
+                        "unknown command {found}, the binding is ignored; did you mean \
+                         \"{near}\"?"
+                    ),
+                    None => format!("unknown command {found}, the binding is ignored"),
+                }
+            }),
+            other => {
+                let found = self.quote(item);
+                let mut message = format!(
+                    "expected the name of a command or \"{unbind}\", found {found}; the \
+                     binding is ignored"
+                );
+                if matches!(other, Value::Table(_)) {
+                    // Helix writes a sequence as tables within tables.
+                    message.push_str(
+                        ". A key sequence is one key in quotes with spaces between the \
+                         presses, as in \"g g\"",
+                    );
+                }
+                Err(message)
+            }
+        }
+    }
+
+    /// Warns of a key that the table it is in does not have.
+    fn unknown(&mut self, keys: Keys, entry: &Entry) {
+        let what = match entry.item.value {
+            Value::Table(_) => "table",
+            _ => "key",
+        };
+        let names = keys.iter().map(|(name, _)| *name);
+        let hint = match nearest(&entry.key, names.clone()) {
+            Some(near) => format!("did you mean `{near}`?"),
+            None => known(names),
+        };
+        self.warn(entry.key_at, format!("unknown {what}, ignored; {hint}"));
+    }
+
+    /// Warns that the text is not TOML.
+    fn not_toml(&mut self, error: &document::SyntaxError) {
+        let (line, place) = match error.at {
+            Some(at) => {
+                let (line, column) = document::position(self.text, at);
+                (Some(line), format!(" at column {column}"))
+            }
+            None => (None, String::new()),
+        };
+        self.warnings.push(Warning {
+            line,
+            key: String::new(),
+            message: format!(
+                "not valid TOML{place}: {}; nothing in the file is applied until this is \
+                 put right",
+                error.message
+            ),
+        });
+    }
+
+    /// Adds a warning about the key at `self.path`, on the line of the byte
+    /// at `at`.
+    fn warn(&mut self, at: usize, message: String) {
+        self.warnings.push(Warning {
+            line: Some(document::position(self.text, at).0),
+            key: key_path(&self.path),
+            message,
+        });
+    }
+
+    /// Where a warning about `wrong`, a part of the value of `entry`,
+    /// points. A table is written all over the file, so there it is the
+    /// key.
+    fn place(&self, entry: &Entry, wrong: &Item) -> usize {
+        match wrong.value {
+            Value::Table(_) => entry.key_at,
+            _ => wrong.at.start,
+        }
+    }
+
+    /// A value as a warning shows it: a table or an array by its kind, and
+    /// anything else as the file has it, up to the end of its line and cut
+    /// short if it is long.
+    fn quote(&self, item: &Item) -> String {
+        match item.value {
+            Value::Table(_) => "a table".to_owned(),
+            Value::List(_) => "an array".to_owned(),
+            _ => {
+                // The place comes from the parser. Should it ever be one
+                // that is not in the text, there is nothing to quote, which
+                // is better than a start that fails.
+                let written = self.text.get(item.at.clone()).unwrap_or("");
+                let written = written.lines().next().unwrap_or("");
+                match written.char_indices().nth(QUOTE_CHARS) {
+                    Some((end, _)) => format!("{}…", &written[..end]),
+                    None => written.to_owned(),
+                }
+            }
+        }
+    }
+}
+
+/// A value as a number, if it is one.
+fn number(value: &Value) -> Option<f32> {
+    match *value {
+        Value::Integer(whole) => Some(whole as f32),
+        Value::Number(number) => Some(number as f32),
+        _ => None,
+    }
+}
+
+/// The strings of a list, or the first item that is not one.
+fn texts(items: &[Item]) -> Result<Vec<String>, &Item> {
+    items
+        .iter()
+        .map(|item| match &item.value {
+            Value::Text(text) => Ok(text.clone()),
+            _ => Err(item),
+        })
+        .collect()
+}
+
+/// Reads a colour written as `#RRGGBB`, in hexadecimal digits of either
+/// case.
+fn color(text: &str) -> Option<Rgb> {
+    let digits = text.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |index: usize| u8::from_str_radix(&digits[index..index + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+/// The name among `names` that `word` is most likely a slip of, if any is
+/// close enough to be one.
+fn nearest<'n>(word: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n str> {
+    names
+        .map(|name| (edits(word, name), name))
+        // With more than a third of the letters wrong it is another word.
+        .filter(|(edits, name)| edits * 3 <= name.len().max(word.len()))
+        .min_by_key(|(edits, _)| *edits)
+        .map(|(_, name)| name)
+}
+
+/// How many letters have to be added, dropped, replaced or swapped with
+/// their neighbour to turn one word into the other.
+fn edits(from: &str, to: &str) -> usize {
+    let from: Vec<char> = from.chars().collect();
+    let to: Vec<char> = to.chars().collect();
+    // `rows[i][j]` is the answer for the first `i` letters of `from` and
+    // the first `j` letters of `to`. The words are names: a few letters.
+    let mut rows = vec![vec![0; to.len() + 1]; from.len() + 1];
+    for i in 0..=from.len() {
+        for j in 0..=to.len() {
+            rows[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let (a, b) = (from[i - 1], to[j - 1]);
+                let mut fewest = (rows[i - 1][j - 1] + usize::from(a != b))
+                    .min(rows[i - 1][j] + 1)
+                    .min(rows[i][j - 1] + 1);
+                if i > 1 && j > 1 && a == to[j - 2] && b == from[i - 2] {
+                    fewest = fewest.min(rows[i - 2][j - 2] + 1);
+                }
+                fewest
+            };
+        }
+    }
+    rows[from.len()][to.len()]
+}
+
+/// Says which names a table has: "the known ones here are a, b and c".
+fn known<'n>(names: impl Iterator<Item = &'n str>) -> String {
+    let names: Vec<&str> = names.collect();
+    let Some((last, rest)) = names.split_last() else {
+        return "nothing is known here".to_owned();
+    };
+    if rest.is_empty() {
+        return format!("the only one known here is {last}");
+    }
+    format!("the known ones here are {} and {last}", rest.join(", "))
+}
+
+#[cfg(test)]
+mod tests;

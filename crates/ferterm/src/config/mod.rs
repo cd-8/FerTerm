@@ -3,6 +3,7 @@
 mod document;
 mod layout;
 mod path;
+mod read;
 mod settings;
 mod warning;
 
