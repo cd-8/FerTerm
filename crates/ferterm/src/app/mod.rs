@@ -54,10 +54,12 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
 
+use self::area::Area;
+use self::frame::{Overlay, PaneView};
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::session::{DEFAULT_FONT_PX, Session};
-use self::window::View;
+use self::window::{Request, View};
 use crate::command::Command;
 use crate::pty::Shell;
 
@@ -166,6 +168,19 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
+/// The one pane there is, as the window should show it: it fills the grid
+/// and has the keyboard, and no separators come with it. This stands in for
+/// the session's own account of its panes, which it will give once it has
+/// more than one.
+fn only_pane(id: PaneId, grid: Size, overlay: &Overlay) -> PaneView<'_> {
+    PaneView {
+        id,
+        area: Area::of(grid),
+        overlay,
+        focused: true,
+    }
+}
+
 /// Stops the event loop.
 ///
 /// winit on Windows looks at a request to exit only after its next wait for
@@ -245,9 +260,14 @@ impl Ui {
             WindowEvent::CursorMoved { position, .. } => self.view.pointer_moved(position),
             WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
             WindowEvent::MouseInput { state, button, .. } => {
-                if self.view.mouse_button(button, state) {
+                match self.view.mouse_button(button, state) {
                     // The close button asks for what the system asks for.
-                    self.window_event(WindowEvent::CloseRequested);
+                    Some(Request::Close) => self.window_event(WindowEvent::CloseRequested),
+                    Some(Request::NewTab) => self.session.execute(Command::NewTab),
+                    // Nothing shows a tab by its place among the tabs yet:
+                    // this is where what does is to be called.
+                    Some(Request::SelectTab(_tab)) => {}
+                    None => {}
                 }
             }
             WindowEvent::Resized(_) => {
@@ -259,8 +279,10 @@ impl Ui {
                 self.fit_terminal();
             }
             WindowEvent::RedrawRequested => {
+                let (id, grid) = (self.session.pane().id(), self.view.grid_size());
                 let (terminal, overlay) = self.session.picture();
-                self.view.draw(terminal, overlay);
+                self.view
+                    .draw([(only_pane(id, grid, overlay), terminal)], &[]);
                 // Whatever had changed is on the screen now.
                 self.session.take_changed();
                 self.redraw_wanted = false;
@@ -332,7 +354,9 @@ impl Ui {
         // draw as a terminal that changed. The session hands out the one it
         // has unless something changed, so asking costs nothing.
         let changed = self.session.take_changed();
-        self.redraw_wanted |= changed || self.view.is_stale(self.session.overlay());
+        let (id, grid) = (self.session.pane().id(), self.view.grid_size());
+        let pane = only_pane(id, grid, self.session.overlay());
+        self.redraw_wanted |= changed || self.view.is_stale([pane], &[]);
 
         // A redraw that has to wait for the next frame is a time to wake up
         // at; one that does not is asked for now.

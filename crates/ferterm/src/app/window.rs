@@ -8,7 +8,8 @@
 //! The window has no title bar or border from the system: the strip the
 //! frame draws stands in for them. So the view also carries the mouse to
 //! where it is made sense of, in `pointer`, and does to the window what
-//! comes back: minimise it, maximise it, move it, resize it.
+//! comes back: minimise it, maximise it, move it, resize it. What a click
+//! asks for beyond that, it hands on as a [`Request`].
 
 mod pointer;
 
@@ -23,13 +24,27 @@ use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes};
 
 use self::pointer::{Action, Pointer};
-use super::frame::{Edge, Frame, Overlay};
+use super::area::Area;
+use super::frame::{Edge, Frame, PaneView};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
 /// that arrives faster is drawn together.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
-/// The program's window, showing one terminal under a strip of its own.
+/// What a click in the window asks for that is not the window's own to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Close the window, as when the system asks for that.
+    Close,
+    /// Open a new tab.
+    NewTab,
+    /// Show the tab at this place among the tabs the view was last told
+    /// of, counted from 0 at the left.
+    SelectTab(usize),
+}
+
+/// The program's window, showing the panes of a tab under a strip of its
+/// own.
 ///
 /// The setters do nothing when given what the view already has, so they can
 /// be called after every event with the current state of things.
@@ -107,8 +122,7 @@ impl View {
         self.window().set_visible(false);
     }
 
-    /// How many cells of text fit in the window: the size its terminal
-    /// should have.
+    /// How many cells of text fit in the window: the grid its panes share.
     pub fn grid_size(&self) -> Size {
         self.frame.grid_size()
     }
@@ -173,12 +187,13 @@ impl View {
     /// window: a button of the strip does its job, the rest of the strip
     /// moves the window, and an edge resizes it.
     ///
-    /// Returns true if this asks for the window to be closed. That is the
-    /// caller's to do, as it is when the system asks for it.
+    /// What the window can do to itself, it does. Returns what is left for
+    /// the caller to do, if the click asks for any of that. A click counts
+    /// when the button comes up on what it went down on.
     #[must_use]
-    pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> bool {
+    pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> Option<Request> {
         if button != MouseButton::Left {
-            return false;
+            return None;
         }
         let action = match state {
             ElementState::Pressed => {
@@ -206,20 +221,38 @@ impl View {
             // button comes up. Where it cannot, there is nothing else to do.
             Some(Action::Move) => drop(window.drag_window()),
             Some(Action::Resize(edge)) => drop(window.drag_resize_window(direction(edge))),
-            Some(Action::Close) => return true,
+            Some(Action::Close) => return Some(Request::Close),
+            Some(Action::NewTab) => return Some(Request::NewTab),
+            Some(Action::SelectTab(tab)) => return Some(Request::SelectTab(tab)),
             None => {}
         }
-        false
+        None
     }
 
     /// Sets the window's title: the one the system knows it by, and the one
-    /// shown in its strip.
+    /// its strip shows while there are fewer than two tabs.
     pub fn set_title(&mut self, title: &str) {
         if title != self.title {
             self.window().set_title(title);
             self.frame.set_title(title);
             self.title = title.to_owned();
+            // The button after the title moves with where the title ends.
+            self.follow_pointer();
         }
+    }
+
+    /// Tells the strip its tabs: the label of each, from the left, and
+    /// which one is the active one, counted from 0. From two tabs on the
+    /// strip shows them in place of the title, and a click on one comes
+    /// back from [`View::mouse_button`] as a request to select it.
+    ///
+    /// Pass all of them after every event that may have changed one. The
+    /// view compares them with those it has, and repaints the strip only if
+    /// something it shows is different.
+    pub fn set_tabs<S: AsRef<str>>(&mut self, labels: impl IntoIterator<Item = S>, active: usize) {
+        self.frame.set_tabs(labels, active);
+        // The tabs may have moved under a pointer that has not.
+        self.follow_pointer();
     }
 
     /// Says whether an input method may compose text in the window. While
@@ -231,14 +264,21 @@ impl View {
         }
     }
 
-    /// True when the window has to be drawn even if its terminal did not
-    /// change: it is new, its size, scale or font changed, its strip looks
-    /// different, or `overlay` is not the one it was last drawn with.
+    /// True when the window has to be drawn even if no terminal changed: it
+    /// is new, its size, scale or font changed, its strip looks different,
+    /// or `panes` and `separators` are not what it was last drawn with, each
+    /// pane with the area, the overlay and the focus it had then.
     ///
-    /// Ask with the overlay the next draw will be given. That draw makes the
-    /// answer false, so an overlay that changes is drawn once.
-    pub fn is_stale(&self, overlay: &Overlay) -> bool {
-        self.frame.is_stale(overlay)
+    /// Ask with what the next draw will be given, the panes in the same
+    /// order. That draw makes the answer false, so a change is drawn once.
+    /// Asking costs a comparison of each pane with what was drawn, and
+    /// builds nothing.
+    pub fn is_stale<'a>(
+        &self,
+        panes: impl IntoIterator<Item = PaneView<'a>>,
+        separators: &[Area],
+    ) -> bool {
+        self.frame.is_stale(panes, separators)
     }
 
     /// `None` if the window may be drawn now. Otherwise the time to wait
@@ -254,12 +294,21 @@ impl View {
         self.window().request_redraw();
     }
 
-    /// Brings the picture up to date with the strip, with `terminal`, taking
-    /// its damage, and with `overlay` shown over it, and puts it on the
-    /// screen. Always pass the same terminal, and all of the overlay: the
-    /// view works out what changed in it.
-    pub fn draw(&mut self, terminal: &mut Terminal, overlay: &Overlay) {
-        self.frame.draw(terminal, overlay);
+    /// Brings the picture up to date with the strip, with `panes`, those of
+    /// the tab that is shown, each with its terminal, whose damage is taken,
+    /// and with the `separators` between them, and puts it on the screen.
+    ///
+    /// A separator is an area one cell thick that no pane has, where a line
+    /// is drawn. Pass all of every pane's look each time, and always the
+    /// same terminal for the same id: the view works out what changed, and
+    /// repaints that and nothing else. A pane that is left out is no longer
+    /// shown.
+    pub fn draw<'a>(
+        &mut self,
+        panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
+        separators: &[Area],
+    ) {
+        self.frame.draw(panes, separators);
         self.drawn = Some(Instant::now());
         // Nothing can be done about a failure but to try again next frame.
         if let Err(error) = self.present() {

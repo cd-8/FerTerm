@@ -1,36 +1,64 @@
 //! The picture of the window, kept from one frame to the next: the strip
-//! along its top and the terminal below.
+//! along its top and the panes below.
 //!
 //! A [`Frame`] owns the pixels and what fills them. Because the pixels
 //! persist, bringing the picture up to date means repainting only what
-//! changed: the strip when it looks different, and of the terminal the rows
-//! it reports and those where the [`Overlay`] shown over it is not the one
-//! that was drawn before. Nothing here knows about a window: the frame is a
-//! block of memory that something else puts on the screen.
+//! changed: the strip when it looks different, and of each pane the rows its
+//! terminal reports and those where the pane does not look as it was drawn
+//! before. Nothing here knows about a window: the frame is a block of memory
+//! that something else puts on the screen.
 //!
-//! Where the strip ends and the cells start is the knowledge of `layout`,
-//! which everything that paints or tells a place apart asks.
+//! Where the strip ends, where the cells are and where the lines between
+//! panes run is the knowledge of `layout`, which everything that paints or
+//! tells a place apart asks. What the pixels show of one pane, and so what a
+//! change to it repaints, is that of `shown`.
 
 mod layout;
 mod marks;
+mod shown;
 
 use std::io;
-use std::mem;
 use std::ops::RangeInclusive;
 
-use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
+use ferterm_core::{Size, Terminal};
 
-use self::layout::Layout;
 pub use self::layout::{Edge, Target};
-use self::marks::{Mark, Marks};
-use super::line::Line;
+use self::layout::{Layout, Rect};
+use self::shown::{Painter, Scratch, Shown};
+use super::area::Area;
+use super::pane::PaneId;
 use super::strip::{Button, Look, Strip};
 pub use crate::render::HighlightKind;
-use crate::render::{Canvas, Fonts, Renderer, Theme};
+use crate::render::{Canvas, Fonts, Renderer, Rgb, Theme};
 
-/// What is shown over the terminal's own picture. Positions are viewport
-/// cells: column and row, both from 0 at the top left. They need not be on
-/// the grid: whatever lies outside it is left out.
+/// One pane as the picture should show it, apart from what is in its
+/// terminal.
+///
+/// A draw takes the panes of one tab, each with its terminal. Asking whether
+/// a draw is due takes the same panes without. Their areas must not overlap.
+#[derive(Clone, Copy, Debug)]
+pub struct PaneView<'a> {
+    /// Names the pane from one draw to the next: what the picture shows of
+    /// it is remembered by this, so no two panes of a draw have the same.
+    pub id: PaneId,
+    /// The cells the pane takes, within the grid of the picture. The
+    /// terminal is shown from the top-left cell of the area: one larger than
+    /// the area is cut off at its right and its bottom, and one smaller
+    /// leaves the rest of the area blank.
+    pub area: Area,
+    /// What is shown over the terminal. Its positions are cells of this
+    /// pane, from the pane's own top-left cell, and its prompt takes the
+    /// pane's bottom row.
+    pub overlay: &'a Overlay,
+    /// The keyboard is in this pane. Its cursor is drawn as the shell asks
+    /// and that of any other pane as an outline, and the lines between the
+    /// panes are in the theme's accent where they run along this one.
+    pub focused: bool,
+}
+
+/// What is shown over a terminal's own picture. Positions are viewport
+/// cells: column and row, both from 0 at the top left. They need not be
+/// cells that are shown: whatever lies outside the pane is left out.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overlay {
     /// Where a block cursor is drawn, as (column, row), over whatever is
@@ -63,12 +91,13 @@ pub struct Highlight {
     pub kind: HighlightKind,
 }
 
-/// A pixel buffer showing the window's strip and a terminal, and the fonts
-/// they are drawn in.
+/// A pixel buffer showing the window's strip and the panes of a tab, and the
+/// fonts they are drawn in.
 ///
 /// The strip is along the top. The grid of cells is below it, with a little
 /// space around it that is the theme's background, as is whatever is left
-/// over at the right and at the bottom where no further cell fits.
+/// over at the right and at the bottom where no further cell fits. The panes
+/// share the grid: each has an area of it.
 ///
 /// The setters do nothing when given what the frame already has.
 pub struct Frame {
@@ -77,7 +106,7 @@ pub struct Frame {
     /// Where the strip and the cells are in a picture of this size.
     layout: Layout,
     /// The font size asked for, in pixels per em at 100% scale, and the
-    /// scale of the display. Their product is what the terminal's text is
+    /// scale of the display. Their product is what the terminals' text is
     /// drawn at.
     font_px: f32,
     scale: f64,
@@ -91,32 +120,24 @@ pub struct Frame {
     /// The pixels show nothing that can be kept: the next draw paints
     /// everything, not only what changed.
     stale: bool,
-    /// The overlay the pixels show: the one last drawn.
-    shown: Overlay,
-    /// The cursor the pixels show, if they show one: the overlay's or the
-    /// shell's.
-    cursor: Option<Cursor>,
-    /// The highlight the pixels show on each cell of the grid: what the runs
-    /// of `shown` come to there.
-    marks: Marks,
-
-    // What follows is working memory of a draw, kept from one to the next
-    // only to be used again.
-    /// Which rows the draw repaints.
-    dirty: Vec<bool>,
-    /// The marks before the draw, to find the rows where they changed.
-    old_marks: Marks,
-    /// The marks of the row being painted.
-    row_marks: Vec<Mark>,
-    /// The prompt's text as cells.
-    prompt: Line,
+    /// What the pixels show of each pane that was in the last draw, in the
+    /// order that draw was given them. A pane that is not in a draw is
+    /// forgotten by it.
+    panes: Vec<Shown>,
+    /// The separators whose lines the pixels show, and the area of the pane
+    /// along which those lines are drawn set apart: the one the keyboard
+    /// was in.
+    separators: Vec<Area>,
+    focus: Option<Area>,
+    /// Working memory of a draw.
+    scratch: Scratch,
 }
 
 impl Frame {
     /// A frame without pixels yet, for a display of the given scale, where
-    /// 1.0 is 100%. Its terminal is drawn in the system's monospace font at
-    /// `font_px` pixels per em at 100% scale, and so at more on a display of
-    /// a larger scale. Give it a size with [`Frame::resize`].
+    /// 1.0 is 100%. Its terminals are drawn in the system's monospace font
+    /// at `font_px` pixels per em at 100% scale, and so at more on a display
+    /// of a larger scale. Give it a size with [`Frame::resize`].
     ///
     /// # Errors
     ///
@@ -137,17 +158,14 @@ impl Frame {
             width: 0,
             height: 0,
             stale: true,
-            shown: Overlay::default(),
-            cursor: None,
-            marks: Marks::default(),
-            dirty: Vec::new(),
-            old_marks: Marks::default(),
-            row_marks: Vec::new(),
-            prompt: Line::new(),
+            panes: Vec::new(),
+            separators: Vec::new(),
+            focus: None,
+            scratch: Scratch::new(),
         })
     }
 
-    /// Changes the size of the terminal's text, in pixels per em at 100%
+    /// Changes the size of the terminals' text, in pixels per em at 100%
     /// scale, which changes the size of a cell and so [`Frame::grid_size`].
     /// The strip stays as it is. On an error the frame keeps drawing as
     /// before.
@@ -194,9 +212,20 @@ impl Frame {
         self.lay_out();
     }
 
-    /// Sets the title shown in the strip.
+    /// Sets the title, which the strip shows while it has fewer than two
+    /// tabs to show.
     pub fn set_title(&mut self, title: &str) {
         self.strip.set_title(title);
+    }
+
+    /// Tells the strip its tabs: the label of each, from the left, and
+    /// which one is the active one, counted from 0. From two tabs on the
+    /// strip shows them in place of the title.
+    ///
+    /// Pass all of them every time: the strip finds out by itself whether
+    /// anything it shows is different, and is painted again only then.
+    pub fn set_tabs<S: AsRef<str>>(&mut self, labels: impl IntoIterator<Item = S>, active: usize) {
+        self.strip.set_tabs(labels, active);
     }
 
     /// Says which button of the strip the pointer has hold of and how, or
@@ -213,17 +242,41 @@ impl Frame {
         self.strip.set_maximized(maximized);
     }
 
-    /// True when a draw with `overlay` is due whether or not the terminal
-    /// changed: the frame is new, its size, scale or font changed since it
-    /// was drawn, the strip looks different, or it was last drawn with
-    /// another overlay.
-    pub fn is_stale(&self, overlay: &Overlay) -> bool {
-        self.stale || self.strip.is_stale() || *overlay != self.shown
+    /// True when a draw of `panes` and `separators` is due whether or not a
+    /// terminal changed: the frame is new, its size, scale or font changed
+    /// since it was drawn, the strip looks different, the separators are not
+    /// those last drawn, or the panes are not, each with the area, the
+    /// overlay and the focus it had then.
+    ///
+    /// This is cheap enough to ask after every event: it compares what it is
+    /// given with what was drawn and stops at the first difference. Give it
+    /// the panes in the order the draws get them, which saves it looking
+    /// for each.
+    pub fn is_stale<'a>(
+        &self,
+        panes: impl IntoIterator<Item = PaneView<'a>>,
+        separators: &[Area],
+    ) -> bool {
+        if self.stale || self.strip.is_stale() || separators != self.separators {
+            return true;
+        }
+        let mut count = 0;
+        for view in panes {
+            let in_place = self.panes.get(count).filter(|shown| shown.id() == view.id);
+            let anywhere = || self.panes.iter().find(|shown| shown.id() == view.id);
+            let shown = in_place.or_else(anywhere);
+            if shown.is_none_or(|shown| shown.is_stale(&view)) {
+                return true;
+            }
+            count += 1;
+        }
+        // Fewer than were drawn means that one of those is gone.
+        count != self.panes.len()
     }
 
     /// How many whole cells fit in the picture below the strip, with the
-    /// space around them: the size the terminal shown in it should have. At
-    /// least one cell each way, even when not one fits.
+    /// space around them: the size of the area the panes share. At least one
+    /// cell each way, even when not one fits.
     pub fn grid_size(&self) -> Size {
         self.layout.grid_size()
     }
@@ -237,76 +290,135 @@ impl Frame {
     /// What the place at (x, y) of the picture is for: an edge of the
     /// window, a part of the strip, or the terminal. `None` for a place
     /// outside the picture.
+    ///
+    /// The strip is asked as it has been set, with its title or its tabs,
+    /// whether or not that has been drawn yet.
     pub fn target_at(&self, x: f64, y: f64) -> Option<Target> {
-        self.layout.target_at(x, y, self.maximized)
+        let strip = |x, y| self.strip.part_at(x, y);
+        self.layout.target_at(x, y, self.maximized, strip)
     }
 
-    /// Brings the picture up to date with the strip as it has been set,
-    /// with `terminal`, taking its damage, and with `overlay`, which is
-    /// shown over the terminal.
+    /// Brings the picture up to date with the strip as it has been set, with
+    /// `panes`, those of the tab that is shown, each with its terminal,
+    /// whose damage is taken, and with the `separators` between them.
     ///
     /// Only what changed is repainted. The strip is, when its title, its
     /// marked button or the maximised state is not what was drawn before,
-    /// and then nothing of the terminal is for that. Of the terminal, the
-    /// rows are that it reports and those where `overlay` differs from the
-    /// overlay of the draw before. The frame remembers that one, so pass
-    /// all of the overlay every time and never what changed in it. If the
-    /// picture is new, has been resized or has a new scale or font, all of
-    /// it is painted.
+    /// and then nothing below it is for that. Of a pane, the rows are that
+    /// its terminal reports and those where its overlay or its focus differ
+    /// from the draw before. The frame remembers what it drew of each pane
+    /// by the pane's id, so pass all of every pane's look every time, never
+    /// what changed in it, and always the same terminal for the same id: the
+    /// damage of one says nothing about what the picture shows of another.
     ///
-    /// The terminal should have [`Frame::grid_size`] cells. One that is
-    /// larger is shown as far as that grid goes and no further, so nothing is
-    /// ever drawn outside the grid.
+    /// A pane that was not in the draw before, or had another area in it, is
+    /// painted whole, and so is one whose terminal has another size. What a
+    /// pane that is gone or has moved leaves uncovered becomes background.
+    /// If the picture is new, has been resized or has a new scale or font,
+    /// all of it is painted.
     ///
-    /// Always draw the same terminal: the damage of one says nothing about
-    /// what the frame shows of another.
-    pub fn draw(&mut self, terminal: &mut Terminal, overlay: &Overlay) {
-        // Taken even when everything is repainted, so that it does not ask
-        // for the same rows again next time.
-        let damage = terminal.take_damage();
-        // Whatever is painted beyond the grid would stay there: later draws
-        // repaint rows of the grid and nothing else.
-        let grid = self.grid_size();
-        let size = terminal.size();
-        let (cols, rows) = (grid.cols.min(size.cols), grid.rows.min(size.rows));
-        let cursor = cursor_to_draw(terminal, overlay);
-        self.find_dirty_rows(&damage, overlay, cursor, rows);
-
+    /// Each pane is painted in its own area and nowhere else, and only as
+    /// far as that area is on the grid: see [`PaneView::area`].
+    ///
+    /// A separator is an area one cell thick that no pane has. A thin line
+    /// is drawn through the middle of it, down it if it is one column wide
+    /// and along it otherwise, and lines that meet are joined. The parts of
+    /// the lines that run along the pane with the keyboard are drawn in the
+    /// theme's accent. The lines are painted again when the separators are
+    /// not those of the draw before or the keyboard is in a pane somewhere
+    /// else, and not otherwise.
+    pub fn draw<'a>(
+        &mut self,
+        panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
+        separators: &[Area],
+    ) {
         let strip_height = self.layout.strip_height().min(self.height);
         if self.stale || self.strip.is_stale() {
             // On a canvas that ends where the strip does, so that whatever
-            // the strip draws, nothing of it lands on the terminal.
+            // the strip draws, nothing of it lands on the panes.
             let mut canvas = Canvas::new(&mut self.pixels, self.width, strip_height);
-            self.strip.draw(&mut canvas, self.width);
+            self.strip.draw(&mut canvas);
         }
 
-        let background = self.renderer.theme().background;
+        let theme = self.renderer.theme();
+        let (background, plain, accent) = (theme.background, theme.separator, theme.accent);
         let layout = self.layout;
         let mut canvas = Canvas::new(&mut self.pixels, self.width, self.height);
         if self.stale {
             let below = self.height - strip_height;
             canvas.fill(0, strip_height as i32, self.width, below, background);
+            // Nothing of any pane or line is in the pixels now.
+            self.panes.clear();
+            self.separators.clear();
+            self.focus = None;
         }
-        let renderer = &mut self.renderer;
-        for row in (0..rows).filter(|&row| self.dirty[usize::from(row)]) {
-            // The prompt has the last row to itself.
-            let prompt = overlay.prompt.as_deref().filter(|_| row + 1 == rows);
-            let (cells, cursor) = if let Some(text) = prompt {
-                let (cells, col) = self.prompt.end(text, cols);
-                let (left, top) = (layout.col_left(0), layout.row_top(row));
-                renderer.draw_cells(&mut canvas, left, top, cells);
-                (cells, Some((col, CursorShape::Block)))
-            } else {
-                let cells = terminal.row(row);
-                let cells = &cells[..cells.len().min(usize::from(cols))];
-                let (marks, scratch) = (self.marks.row(row), &mut self.row_marks);
-                draw_marked(renderer, &mut canvas, &layout, row, cells, marks, scratch);
-                let cursor = cursor.filter(|cursor| cursor.row == row);
-                (cells, cursor.map(|cursor| (cursor.col, cursor.shape)))
-            };
-            if let Some((col, shape)) = cursor {
-                draw_cursor(renderer, &mut canvas, &layout, row, cells, col, shape);
+        // Lines that are no longer wanted go first of all. A pane that takes
+        // their place is painted after, and nothing else would rid the
+        // space around the grid of them.
+        let lines_moved = separators != self.separators;
+        if lines_moved {
+            for &old in &self.separators {
+                fill(&mut canvas, layout.line(old, &self.separators), background);
             }
+        }
+
+        let mut painter = Painter {
+            renderer: &mut self.renderer,
+            canvas: &mut canvas,
+            layout: &layout,
+            scratch: &mut self.scratch,
+        };
+        // The panes this draw has come to are the first `count` of the list,
+        // in its order. What is behind them is left from the draw before.
+        let (mut count, mut rearranged, mut focus) = (0, lines_moved, None);
+        for (view, terminal) in panes {
+            let mut left = count..self.panes.len();
+            match left.find(|&index| self.panes[index].id() == view.id) {
+                Some(index) => self.panes.swap(count, index),
+                None => {
+                    self.panes.push(Shown::new(view.id));
+                    let last = self.panes.len() - 1;
+                    self.panes.swap(count, last);
+                }
+            }
+            rearranged |= self.panes[count].draw(&view, terminal, &mut painter);
+            if view.focused {
+                focus = Some(view.area);
+            }
+            count += 1;
+        }
+        // A pane that was not in this draw is no longer shown, and what the
+        // pixels had of it is not worth remembering.
+        rearranged |= count < self.panes.len();
+        self.panes.truncate(count);
+
+        // Where a pane was and neither a pane nor a separator is now, its
+        // picture is still there. Not where everything was just painted.
+        if rearranged && !self.stale {
+            let areas = self.panes.iter().map(Shown::area);
+            let areas = areas.chain(separators.iter().copied());
+            layout.gaps(areas, |gap| fill(&mut canvas, gap, background));
+        }
+        if lines_moved {
+            // The cells of a separator may have been a pane's until now.
+            for &separator in separators {
+                let cells = layout.cells(layout.on_grid(separator));
+                fill(&mut canvas, cells, background);
+            }
+            self.separators.clear();
+            self.separators.extend_from_slice(separators);
+        }
+        if lines_moved || focus != self.focus {
+            // All of every line, and over that the parts along the pane the
+            // keyboard is in: those of a draw before are painted over.
+            for &separator in separators {
+                fill(&mut canvas, layout.line(separator, separators), plain);
+            }
+            let along = |&separator| layout.line_along(separator, separators, focus?);
+            for part in separators.iter().filter_map(along) {
+                fill(&mut canvas, part, accent);
+            }
+            self.focus = focus;
         }
         self.stale = false;
     }
@@ -315,71 +427,10 @@ impl Frame {
     /// the picture, the scale or the size of a cell has changed. Nothing the
     /// pixels show can be kept then.
     fn lay_out(&mut self) {
+        self.strip.set_width(self.width);
         let (strip, cell) = (self.strip.metrics(), self.renderer.cell_size());
         self.layout = Layout::new(self.width, self.height, self.scale, strip, cell);
         self.stale = true;
-    }
-
-    /// Fills `self.dirty` with which of the first `rows` rows have to be
-    /// repainted for the pixels to show what `damage` says the terminal
-    /// changed, and `overlay` and `cursor` in place of what they show now.
-    /// These two are recorded as shown, which is true once the dirty rows
-    /// have been repainted.
-    ///
-    /// A row is repainted whole, with its highlights and the cursor on it,
-    /// when any of what it shows has changed. This is the one place that
-    /// decides which rows those are.
-    fn find_dirty_rows(
-        &mut self,
-        damage: &Damage,
-        overlay: &Overlay,
-        cursor: Option<Cursor>,
-        rows: u16,
-    ) {
-        let grid = self.grid_size();
-        self.dirty.clear();
-        self.dirty.resize(usize::from(rows), self.stale);
-        let dirty = &mut self.dirty;
-        let mut mark = |row: u16| {
-            // A row outside the picture has nothing to repaint.
-            if let Some(dirty) = dirty.get_mut(usize::from(row)) {
-                *dirty = true;
-            }
-        };
-
-        damage.rows().for_each(&mut mark);
-
-        if cursor != self.cursor {
-            let rows = [self.cursor, cursor].into_iter().flatten();
-            rows.for_each(|cursor| mark(cursor.row));
-            self.cursor = cursor;
-        }
-
-        // The marks are what the runs come to on the grid, whose size only
-        // changes when everything is repainted. Rows are compared as marks
-        // and not as runs, so that only those that look different count.
-        if self.stale || overlay.highlights != self.shown.highlights {
-            mem::swap(&mut self.marks, &mut self.old_marks);
-            self.marks.set(grid, &overlay.highlights);
-            let (marks, old_marks) = (&self.marks, &self.old_marks);
-            let changed = (0..rows).filter(|&row| marks.row(row) != old_marks.row(row));
-            changed.for_each(&mut mark);
-        }
-
-        if overlay.prompt != self.shown.prompt {
-            // The prompt is on the last row.
-            mark(rows.saturating_sub(1));
-        }
-
-        // Copied part by part, into the memory the overlay before it used.
-        let Overlay {
-            cursor,
-            highlights,
-            prompt,
-        } = overlay;
-        self.shown.cursor = *cursor;
-        self.shown.highlights.clone_from(highlights);
-        self.shown.prompt.clone_from(prompt);
     }
 
     /// The picture as of the last [`Frame::draw`]: `width() * height()`
@@ -406,96 +457,9 @@ fn renderer(font_px: f32, scale: f64) -> io::Result<Renderer> {
     Renderer::new(fonts, font_px, Theme::default()).map_err(io::Error::other)
 }
 
-/// The cursor to draw on the terminal's rows: the overlay's if it has one,
-/// or else the shell's if that is to be seen. Neither while there is a
-/// prompt, which has a cursor of its own.
-fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
-    if overlay.prompt.is_some() {
-        return None;
-    }
-    let block = |(col, row)| Cursor {
-        col,
-        row,
-        visible: true,
-        shape: CursorShape::Block,
-    };
-    let shell = || Some(terminal.cursor()).filter(|cursor| cursor.visible);
-    overlay.cursor.map(block).or_else(shell)
-}
-
-/// Draws `cells` as row `row` of the grid, which is where `layout` has it,
-/// each cell highlighted as `marks` has it for the cell's column.
-///
-/// A double-width character is highlighted whole, in the stronger of what
-/// its two cells are marked with. `scratch` is working memory.
-fn draw_marked(
-    renderer: &mut Renderer,
-    canvas: &mut Canvas<'_>,
-    layout: &Layout,
-    row: u16,
-    cells: &[Cell],
-    marks: &[Mark],
-    scratch: &mut Vec<Mark>,
-) {
-    // The marks as the cells show them: both halves of a character alike.
-    let shown = scratch;
-    shown.clear();
-    shown.extend(marks.iter().take(cells.len()));
-    shown.resize(cells.len(), None);
-    for col in 1..cells.len() {
-        if cells[col].attrs.contains(Attrs::WIDE_SPACER) {
-            let whole = shown[col - 1].max(shown[col]);
-            shown[col - 1..=col].fill(whole);
-        }
-    }
-
-    let top = layout.row_top(row);
-    let mut col = 0;
-    for run in shown.chunk_by(|left, right| left == right) {
-        let cells = &cells[usize::from(col)..][..run.len()];
-        let left = layout.col_left(col);
-        match run[0] {
-            Some(kind) => renderer.draw_highlighted(canvas, left, top, cells, kind),
-            None => renderer.draw_cells(canvas, left, top, cells),
-        }
-        col += run.len() as u16;
-    }
-}
-
-/// Draws a cursor of `shape` on column `col` of `cells`, which have just
-/// been drawn as row `row` of the grid, where `layout` has it.
-///
-/// The cursor covers a double-width character whole. One that would not lie
-/// within the row is not drawn at all.
-fn draw_cursor(
-    renderer: &mut Renderer,
-    canvas: &mut Canvas<'_>,
-    layout: &Layout,
-    row: u16,
-    cells: &[Cell],
-    col: u16,
-    shape: CursorShape,
-) {
-    let on_second_half = cells
-        .get(usize::from(col))
-        .is_some_and(|cell| cell.attrs.contains(Attrs::WIDE_SPACER));
-    let col = if on_second_half {
-        col.saturating_sub(1)
-    } else {
-        col
-    };
-    let Some(cell) = cells.get(usize::from(col)) else {
-        return;
-    };
-    let span = if cell.attrs.contains(Attrs::WIDE) {
-        2
-    } else {
-        1
-    };
-    if usize::from(col) + span <= cells.len() {
-        let (left, top) = (layout.col_left(col), layout.row_top(row));
-        renderer.draw_cursor(canvas, left, top, cell, shape);
-    }
+/// Paints `rect` in `color`, as far as it is on the canvas.
+fn fill(canvas: &mut Canvas<'_>, rect: Rect, color: Rgb) {
+    canvas.fill(rect.left, rect.top, rect.width, rect.height, color);
 }
 
 #[cfg(test)]
@@ -504,8 +468,10 @@ mod tests {
     use super::layout::Edge;
     use super::*;
     use crate::render::HighlightKind::{CurrentMatch, Match, Selection};
-    use crate::render::Rgb;
+    use ferterm_core::Cell;
     use std::ops::Range;
+
+    mod scenes;
 
     /// A colour that nothing draws, so a pixel holding it was not repainted.
     const MARK: u32 = 0x00FE_01FD;
@@ -531,6 +497,28 @@ mod tests {
         frame.resize(width + 5, height + 3);
         assert_eq!(frame.grid_size(), grid);
         Some((frame, Terminal::new(grid)))
+    }
+
+    /// The pane of a frame that shows one: it fills the grid and has the
+    /// keyboard.
+    fn alone<'a>(frame: &Frame, overlay: &'a Overlay) -> PaneView<'a> {
+        PaneView {
+            id: PaneId(0),
+            area: Area::of(frame.grid_size()),
+            overlay,
+            focused: true,
+        }
+    }
+
+    /// Draws `terminal` as the only pane of `frame`, with `overlay` over it.
+    fn draw(frame: &mut Frame, terminal: &mut Terminal, overlay: &Overlay) {
+        let view = alone(frame, overlay);
+        frame.draw([(view, terminal)], &[]);
+    }
+
+    /// Whether a draw of that one pane with `overlay` is due.
+    fn is_stale(frame: &Frame, overlay: &Overlay) -> bool {
+        frame.is_stale([alone(frame, overlay)], &[])
     }
 
     fn pixel(Rgb(red, green, blue): Rgb) -> u32 {
@@ -668,7 +656,7 @@ mod tests {
     fn picture(grid: Size, output: &str, overlay: &Overlay) -> Option<Vec<u32>> {
         let (mut frame, mut terminal) = frame_of(grid)?;
         terminal.advance(output.as_bytes());
-        frame.draw(&mut terminal, overlay);
+        draw(&mut frame, &mut terminal, overlay);
         Some(frame.pixels)
     }
 
@@ -701,7 +689,7 @@ mod tests {
         };
         // Text on the first and third rows, and no cursor.
         terminal.advance(b"hello\r\n\r\nworld\x1b[?25l");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
 
         let background = background();
         assert!(!all(&row(&frame, 0), background), "the first row is blank");
@@ -717,13 +705,13 @@ mod tests {
             return;
         };
         terminal.advance(b"\r\nab");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
 
         // A block on the blank cell after the text: third column, second row.
         assert!(all(&cell(&frame, 2, 1), cursor_color()));
 
         terminal.advance(b"\x1b[?25l");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(all(&cell(&frame, 2, 1), background()));
     }
 
@@ -732,12 +720,12 @@ mod tests {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
             return;
         };
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         mark_everything(&mut frame);
 
         // The cursor leaves the first row for the third, where `x` appears.
         terminal.advance(b"\x1b[3;1Hx");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(none(&row(&frame, 0), MARK));
         assert!(all(&row(&frame, 1), MARK));
         assert!(none(&row(&frame, 2), MARK));
@@ -747,9 +735,9 @@ mod tests {
         // With the cursor out of the picture and nothing changed, nothing is
         // painted at all.
         terminal.advance(b"\x1b[?25l");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(all(&frame.pixels, MARK));
     }
 
@@ -759,9 +747,9 @@ mod tests {
             return;
         };
         terminal.advance(b"ab");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(all(&frame.pixels, MARK));
     }
 
@@ -772,18 +760,18 @@ mod tests {
         };
         // Without a cursor, a draw that finds no change paints nothing.
         terminal.advance(b"\x1b[?25l");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
 
         // The size it already has is no change.
         mark_everything(&mut frame);
         frame.resize(frame.width, frame.height);
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(all(&frame.pixels, MARK));
 
         let (width, height) = frame.size_of(Size::new(30, 6));
         frame.resize(width + 7, height + 4);
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(none(&frame.pixels, MARK));
         assert!(all(&margins(&frame), background()));
     }
@@ -793,13 +781,13 @@ mod tests {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
             return;
         };
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         mark_everything(&mut frame);
 
         frame.set_font_px(32.0).unwrap();
         let grid = frame.grid_size();
         assert!(grid.cols < 20 && grid.rows < 4, "{grid:?}");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(none(&frame.pixels, MARK));
     }
 
@@ -821,7 +809,7 @@ mod tests {
             assert_eq!(frame.grid_size(), Size::new(1, 1));
             let mut terminal = Terminal::new(frame.grid_size());
             terminal.advance(b"x");
-            frame.draw(&mut terminal, &Overlay::default());
+            draw(&mut frame, &mut terminal, &Overlay::default());
             assert_eq!(frame.pixels().len(), (width * height) as usize);
         }
     }
@@ -841,7 +829,7 @@ mod tests {
         // An inverse cell would show in the margin even where a glyph has no
         // ink, and so would the cursor, which sits in the last column.
         terminal.advance(b"\x1b[5;1H\x1b[7m     \x1b[0m\x1b[12;60H");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(!all(&row(&frame, 3), background()), "the last row is blank");
         assert!(all(&margins(&frame), background()));
 
@@ -849,7 +837,7 @@ mod tests {
         for row in 1..=12 {
             terminal.advance(format!("\x1b[{row};1H\x1b[7m{full_row}\x1b[0m").as_bytes());
         }
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(all(&margins(&frame), background()));
     }
 
@@ -861,7 +849,7 @@ mod tests {
         // A double-width character, with an underline cursor moved back onto
         // its second half.
         terminal.advance("\u{4e16}\x1b[4 q\x1b[1;2H".as_bytes());
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         // The last line of pixels of the first row, under both its cells.
         let bottom = down(&frame, 0..1).end;
         let under_both_cells = area(&frame, across(&frame, 0..2), bottom - 1..bottom);
@@ -875,13 +863,13 @@ mod tests {
         };
         // The shell's cursor is on the blank cell after the text.
         terminal.advance(b"\r\nab");
-        frame.draw(&mut terminal, &cursor_at(5, 2));
+        draw(&mut frame, &mut terminal, &cursor_at(5, 2));
         assert!(all(&cell(&frame, 5, 2), cursor_color()));
         assert!(all(&cell(&frame, 2, 1), background()));
 
         // Nor does it matter that the shell has no cursor to show.
         terminal.advance(b"\x1b[?25l");
-        frame.draw(&mut terminal, &cursor_at(7, 3));
+        draw(&mut frame, &mut terminal, &cursor_at(7, 3));
         assert!(all(&cell(&frame, 7, 3), cursor_color()));
         assert!(all(&cell(&frame, 5, 2), background()));
     }
@@ -891,24 +879,24 @@ mod tests {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 5)) else {
             return;
         };
-        frame.draw(&mut terminal, &cursor_at(1, 1));
+        draw(&mut frame, &mut terminal, &cursor_at(1, 1));
 
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &cursor_at(4, 3));
+        draw(&mut frame, &mut terminal, &cursor_at(4, 3));
         assert_eq!(repainted_rows(&frame), [1, 3]);
         assert!(all(&cell(&frame, 4, 3), cursor_color()));
         assert!(all(&row(&frame, 1), background()));
 
         // Along a row, that row alone.
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &cursor_at(5, 3));
+        draw(&mut frame, &mut terminal, &cursor_at(5, 3));
         assert_eq!(repainted_rows(&frame), [3]);
 
         // The shell's cursor moves unseen meanwhile. The terminal reports
         // the rows it left and entered, and no cursor appears on them.
         mark_everything(&mut frame);
         terminal.advance(b"\x1b[5;1H");
-        frame.draw(&mut terminal, &cursor_at(5, 3));
+        draw(&mut frame, &mut terminal, &cursor_at(5, 3));
         assert_eq!(repainted_rows(&frame), [0, 4]);
         assert!(all(&row(&frame, 0), background()));
         assert!(all(&row(&frame, 4), background()));
@@ -925,10 +913,10 @@ mod tests {
             ..full_overlay()
         };
         for overlay in [cursor_at(2, 0), without_prompt, full_overlay()] {
-            frame.draw(&mut terminal, &overlay);
+            draw(&mut frame, &mut terminal, &overlay);
             mark_everything(&mut frame);
-            frame.draw(&mut terminal, &overlay);
-            frame.draw(&mut terminal, &overlay.clone());
+            draw(&mut frame, &mut terminal, &overlay);
+            draw(&mut frame, &mut terminal, &overlay.clone());
             assert!(all(&frame.pixels, MARK), "{overlay:?}");
         }
     }
@@ -939,14 +927,14 @@ mod tests {
             return;
         };
         // The shell's cursor is on the first row, where it stays.
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &cursor_at(3, 2));
+        draw(&mut frame, &mut terminal, &cursor_at(3, 2));
         assert_eq!(repainted_rows(&frame), [0, 2]);
         assert!(all(&row(&frame, 0), background()));
 
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert_eq!(repainted_rows(&frame), [0, 2]);
         assert!(all(&cell(&frame, 0, 0), cursor_color()));
         assert!(all(&row(&frame, 2), background()));
@@ -958,9 +946,9 @@ mod tests {
             return;
         };
         terminal.advance(b"\r\nab");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &cursor_at(2, 1));
+        draw(&mut frame, &mut terminal, &cursor_at(2, 1));
         assert!(all(&frame.pixels, MARK));
     }
 
@@ -971,14 +959,14 @@ mod tests {
         };
         // The shell's block cursor on a double-width character, to compare.
         terminal.advance("a\u{4e16}b\x1b[1;2H".as_bytes());
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         let expected = frame.pixels.clone();
 
         // The same picture with the shell's cursor hidden and the overlay's
         // on either half of the character.
         terminal.advance(b"\x1b[?25l");
         for col in [1, 2] {
-            frame.draw(&mut terminal, &cursor_at(col, 0));
+            draw(&mut frame, &mut terminal, &cursor_at(col, 0));
             assert!(frame.pixels == expected, "column {col}");
         }
         // The block is there, and two cells wide: it reaches the corners.
@@ -995,19 +983,19 @@ mod tests {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
             return;
         };
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         // Just outside the grid, and as far outside it as positions go.
         for (col, row) in [(20, 0), (0, 4), (20, 4), (u16::MAX, 2), (2, u16::MAX)] {
-            frame.draw(&mut terminal, &cursor_at(col, row));
+            draw(&mut frame, &mut terminal, &cursor_at(col, row));
             // Not even the shell's cursor is left.
             assert!(all(&below_strip(&frame), background()), "({col}, {row})");
         }
 
         // A cursor that was on the grid before the frame shrank.
-        frame.draw(&mut terminal, &cursor_at(19, 3));
+        draw(&mut frame, &mut terminal, &cursor_at(19, 3));
         let (width, height) = frame.size_of(Size::new(10, 2));
         frame.resize(width + 5, height + 3);
-        frame.draw(&mut terminal, &cursor_at(19, 3));
+        draw(&mut frame, &mut terminal, &cursor_at(19, 3));
         assert!(all(&below_strip(&frame), background()));
     }
 
@@ -1025,14 +1013,12 @@ mod tests {
 
         // An `M` in the third column of the second row, and no cursor.
         terminal.advance(b"\x1b[?25l\r\n  M");
-        frame.draw(
-            &mut terminal,
-            &highlights([
-                run(0, 3..=5, Selection),
-                run(1, 1..=3, Match),
-                run(3, 19..=19, CurrentMatch),
-            ]),
-        );
+        let overlay = highlights([
+            run(0, 3..=5, Selection),
+            run(1, 1..=3, Match),
+            run(3, 19..=19, CurrentMatch),
+        ]);
+        draw(&mut frame, &mut terminal, &overlay);
         for col in 0..20 {
             let expected = if (3..=5).contains(&col) {
                 selection
@@ -1072,7 +1058,7 @@ mod tests {
         // Whichever comes first in the list.
         for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
             let runs = order.map(|index| runs[index].clone());
-            frame.draw(&mut terminal, &highlights(runs));
+            draw(&mut frame, &mut terminal, &highlights(runs));
             let expected = [
                 (0, selection),
                 (1, selection),
@@ -1101,7 +1087,7 @@ mod tests {
             run(3, 0..=4, Match),
             run(4, 5..=6, Match),
         ]);
-        frame.draw(&mut terminal, &before);
+        draw(&mut frame, &mut terminal, &before);
 
         // One run as it was, one longer, one gone and one new.
         mark_everything(&mut frame);
@@ -1110,7 +1096,7 @@ mod tests {
             run(3, 0..=5, Match),
             run(1, 2..=8, Selection),
         ]);
-        frame.draw(&mut terminal, &after);
+        draw(&mut frame, &mut terminal, &after);
         assert_eq!(repainted_rows(&frame), [3, 4, 5]);
         assert!(all(&row(&frame, 4), background()));
 
@@ -1125,17 +1111,17 @@ mod tests {
             run(5, 1..=1, CurrentMatch),
             run(9, 0..=3, Match),
         ]);
-        assert!(frame.is_stale(&same_look));
-        frame.draw(&mut terminal, &same_look);
+        assert!(is_stale(&frame, &same_look));
+        draw(&mut frame, &mut terminal, &same_look);
         assert!(all(&frame.pixels, MARK));
-        assert!(!frame.is_stale(&same_look));
+        assert!(!is_stale(&frame, &same_look));
 
         // Another kind is a change, and so is the end of a highlight.
         let other_kind = highlights([run(1, 2..=8, Match), run(3, 0..=5, Match)]);
-        frame.draw(&mut terminal, &other_kind);
+        draw(&mut frame, &mut terminal, &other_kind);
         assert_eq!(repainted_rows(&frame), [1, 5]);
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert_eq!(repainted_rows(&frame), [1, 3]);
         assert!(all(&row(&frame, 1), background()));
         assert!(all(&row(&frame, 3), background()));
@@ -1149,12 +1135,12 @@ mod tests {
         let found = highlight_color(&mut frame, Match);
         terminal.advance(b"\x1b[?25l");
         let overlay = highlights([run(1, 0..=4, Match)]);
-        frame.draw(&mut terminal, &overlay);
+        draw(&mut frame, &mut terminal, &overlay);
 
         // A letter arrives on the row, right of the run.
         mark_everything(&mut frame);
         terminal.advance(b"\x1b[2;8Hx");
-        frame.draw(&mut terminal, &overlay);
+        draw(&mut frame, &mut terminal, &overlay);
         assert_eq!(repainted_rows(&frame), [1]);
         assert!(all(&cell(&frame, 0, 1), found));
         assert!(all(&cell(&frame, 4, 1), found));
@@ -1175,7 +1161,7 @@ mod tests {
                 highlights: runs.to_vec(),
                 ..Overlay::default()
             };
-            frame.draw(&mut terminal, &overlay);
+            draw(&mut frame, &mut terminal, &overlay);
             frame.pixels.clone()
         };
 
@@ -1221,7 +1207,7 @@ mod tests {
             // From a column to one before it is no cells.
             run(3, RangeInclusive::new(9, 2), Match),
         ]);
-        frame.draw(&mut terminal, &overlay);
+        draw(&mut frame, &mut terminal, &overlay);
         assert!(all(&margins(&frame), background()));
         assert!(all(&row(&frame, 0), background()));
         assert!(all(&cell(&frame, 17, 1), background()));
@@ -1233,7 +1219,7 @@ mod tests {
         // The same overlay when the frame has shrunk under it.
         let (width, height) = frame.size_of(Size::new(10, 3));
         frame.resize(width + 5, height + 3);
-        frame.draw(&mut terminal, &overlay);
+        draw(&mut frame, &mut terminal, &overlay);
         assert!(all(&margins(&frame), background()));
         assert!(all(&row(&frame, 1), background()));
         assert!(all(&row(&frame, 2), found));
@@ -1243,7 +1229,7 @@ mod tests {
         let (width, height) = frame.size_of(grid);
         frame.resize(width + 5, height + 3);
         terminal.resize(grid);
-        frame.draw(&mut terminal, &overlay);
+        draw(&mut frame, &mut terminal, &overlay);
         assert!(all(&margins(&frame), background()));
         assert!(all(&cell(&frame, 17, 1), background()));
         assert!(all(&cell(&frame, 29, 1), found));
@@ -1262,13 +1248,13 @@ mod tests {
         // The shell's cursor is on the fourth column of the second row.
         terminal.advance(b"\x1b[2;4H");
         let mut overlay = highlights([run(1, 0..=9, Selection)]);
-        frame.draw(&mut terminal, &overlay);
+        draw(&mut frame, &mut terminal, &overlay);
         assert!(all(&cell(&frame, 2, 1), selection));
         assert!(all(&cell(&frame, 3, 1), cursor_color()));
         assert!(all(&cell(&frame, 4, 1), selection));
 
         overlay.cursor = Some((6, 1));
-        frame.draw(&mut terminal, &overlay);
+        draw(&mut frame, &mut terminal, &overlay);
         assert!(all(&cell(&frame, 3, 1), selection));
         assert!(all(&cell(&frame, 6, 1), cursor_color()));
     }
@@ -1305,17 +1291,17 @@ mod tests {
             return;
         };
         terminal.advance(b"\x1b[?25l");
-        frame.draw(&mut terminal, &prompt("/a"));
+        draw(&mut frame, &mut terminal, &prompt("/a"));
 
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &prompt("/ab"));
+        draw(&mut frame, &mut terminal, &prompt("/ab"));
         assert_eq!(repainted_rows(&frame), [4]);
 
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &prompt("/ab"));
+        draw(&mut frame, &mut terminal, &prompt("/ab"));
         assert!(all(&frame.pixels, MARK));
 
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert_eq!(repainted_rows(&frame), [4]);
         assert!(all(&row(&frame, 4), background()));
     }
@@ -1327,15 +1313,15 @@ mod tests {
         };
         // The shell's cursor is on the second row.
         terminal.advance(b"\r\n");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
 
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &prompt("/"));
+        draw(&mut frame, &mut terminal, &prompt("/"));
         assert_eq!(repainted_rows(&frame), [1, 4]);
         assert!(all(&row(&frame, 1), background()));
 
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         assert_eq!(repainted_rows(&frame), [1, 4]);
         assert!(all(&cell(&frame, 0, 1), cursor_color()));
     }
@@ -1345,13 +1331,13 @@ mod tests {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
             return;
         };
-        frame.draw(&mut terminal, &prompt("/ab"));
+        draw(&mut frame, &mut terminal, &prompt("/ab"));
         let before = row(&frame, 3);
 
         // The row is painted again, as it was.
         mark_everything(&mut frame);
         terminal.advance(b"\x1b[4;1Hdddddddddd\x1b[1;1H");
-        frame.draw(&mut terminal, &prompt("/ab"));
+        draw(&mut frame, &mut terminal, &prompt("/ab"));
         assert_eq!(repainted_rows(&frame), [3]);
         assert!(row(&frame, 3) == before);
     }
@@ -1378,7 +1364,7 @@ mod tests {
         };
         let overlay = prompt("/abcdefghijklmnopqrstuvwxyz");
         let mut terminal = Terminal::new(Size::new(60, 12));
-        frame.draw(&mut terminal, &overlay);
+        draw(&mut frame, &mut terminal, &overlay);
         let expected = picture(grid, "", &overlay).unwrap();
         assert!(frame.pixels == expected);
         assert!(all(&cell(&frame, 19, 3), cursor_color()));
@@ -1438,7 +1424,7 @@ mod tests {
                 let mut terminal = Terminal::new(size);
                 terminal.advance("\u{4e16}\u{754c}xyz".as_bytes());
                 for overlay in [&with_prompt, &without, &with_prompt] {
-                    frame.draw(&mut terminal, overlay);
+                    draw(&mut frame, &mut terminal, overlay);
                     assert!(all(&margins(&frame), background()), "{grid:?}");
                     let shown = below_strip(&frame);
                     assert!(!all(&shown, background()), "{grid:?} is blank");
@@ -1454,8 +1440,8 @@ mod tests {
         for (width, height) in [(0, 0), (3, 2), (0, 9), (5, 0)] {
             frame.resize(width, height);
             let mut terminal = Terminal::new(frame.grid_size());
-            frame.draw(&mut terminal, &overlay);
-            assert!(!frame.is_stale(&overlay));
+            draw(&mut frame, &mut terminal, &overlay);
+            assert!(!is_stale(&frame, &overlay));
             assert_eq!(frame.pixels().len(), (width * height) as usize);
         }
     }
@@ -1466,22 +1452,22 @@ mod tests {
             return;
         };
         let (none, cursor) = (Overlay::default(), cursor_at(1, 1));
-        assert!(frame.is_stale(&none), "a new frame shows nothing");
+        assert!(is_stale(&frame, &none), "a new frame shows nothing");
 
-        frame.draw(&mut terminal, &none);
-        assert!(!frame.is_stale(&none));
-        assert!(frame.is_stale(&cursor));
+        draw(&mut frame, &mut terminal, &none);
+        assert!(!is_stale(&frame, &none));
+        assert!(is_stale(&frame, &cursor));
 
-        frame.draw(&mut terminal, &cursor);
-        assert!(!frame.is_stale(&cursor));
-        assert!(!frame.is_stale(&cursor.clone()));
-        assert!(frame.is_stale(&cursor_at(1, 2)));
-        assert!(frame.is_stale(&none));
+        draw(&mut frame, &mut terminal, &cursor);
+        assert!(!is_stale(&frame, &cursor));
+        assert!(!is_stale(&frame, &cursor.clone()));
+        assert!(is_stale(&frame, &cursor_at(1, 2)));
+        assert!(is_stale(&frame, &none));
 
         // Every part of an overlay counts.
         let full = full_overlay();
-        frame.draw(&mut terminal, &full);
-        assert!(!frame.is_stale(&full));
+        draw(&mut frame, &mut terminal, &full);
+        assert!(!is_stale(&frame, &full));
         let others = [
             Overlay {
                 cursor: None,
@@ -1497,19 +1483,19 @@ mod tests {
             },
         ];
         for other in &others {
-            assert!(frame.is_stale(other), "{other:?}");
+            assert!(is_stale(&frame, other), "{other:?}");
         }
 
         // An overlay that cannot be shown is still the one that was drawn.
         let outside = cursor_at(u16::MAX, u16::MAX);
-        frame.draw(&mut terminal, &outside);
-        assert!(!frame.is_stale(&outside));
+        draw(&mut frame, &mut terminal, &outside);
+        assert!(!is_stale(&frame, &outside));
 
         frame.resize(frame.width + 1, frame.height);
-        assert!(frame.is_stale(&outside));
-        frame.draw(&mut terminal, &outside);
+        assert!(is_stale(&frame, &outside));
+        draw(&mut frame, &mut terminal, &outside);
         frame.set_font_px(20.0).unwrap();
-        assert!(frame.is_stale(&outside));
+        assert!(is_stale(&frame, &outside));
     }
 
     fn strip_color() -> u32 {
@@ -1526,7 +1512,7 @@ mod tests {
         // cells in the foreground colour, and no cursor.
         let light = pixel(Theme::default().foreground);
         terminal.advance(format!("\x1b[?25l\x1b[7m{}", " ".repeat(60)).as_bytes());
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
 
         // The strip is 32 pixels tall and as wide as the picture, and all
         // but its title and its icons is its own colour.
@@ -1554,13 +1540,13 @@ mod tests {
             return;
         };
         frame.set_title("FerTerm");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
 
         mark_everything(&mut frame);
         terminal.advance(b"text\r\nmore text\r\n");
-        frame.draw(&mut terminal, &Overlay::default());
-        frame.draw(&mut terminal, &cursor_at(3, 3));
-        frame.draw(&mut terminal, &full_overlay());
+        draw(&mut frame, &mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &cursor_at(3, 3));
+        draw(&mut frame, &mut terminal, &full_overlay());
         assert!(!all(&below_strip(&frame), MARK), "nothing was drawn");
         assert!(all(&strip(&frame), MARK));
     }
@@ -1585,22 +1571,22 @@ mod tests {
             |frame| frame.set_maximized(false),
         ];
         for (index, change) in changes.iter().enumerate() {
-            frame.draw(&mut terminal, &overlay);
+            draw(&mut frame, &mut terminal, &overlay);
             let before = strip(&frame);
             mark_everything(&mut frame);
             change(&mut frame);
-            assert!(frame.is_stale(&overlay), "change {index}");
-            frame.draw(&mut terminal, &overlay);
+            assert!(is_stale(&frame, &overlay), "change {index}");
+            draw(&mut frame, &mut terminal, &overlay);
             assert!(none(&strip(&frame), MARK), "change {index}");
             assert!(strip(&frame) != before, "change {index} does not show");
             assert!(all(&below_strip(&frame), MARK), "change {index}");
-            assert!(!frame.is_stale(&overlay));
+            assert!(!is_stale(&frame, &overlay));
 
             // What the strip already shows is no change.
             mark_everything(&mut frame);
             change(&mut frame);
-            assert!(!frame.is_stale(&overlay), "change {index}, made again");
-            frame.draw(&mut terminal, &overlay);
+            assert!(!is_stale(&frame, &overlay), "change {index}, made again");
+            draw(&mut frame, &mut terminal, &overlay);
             assert!(all(&frame.pixels, MARK), "change {index}, made again");
         }
     }
@@ -1611,12 +1597,12 @@ mod tests {
             return;
         };
         frame.set_title("FerTerm");
-        frame.draw(&mut terminal, &Overlay::default());
+        draw(&mut frame, &mut terminal, &Overlay::default());
         let before = strip(&frame);
 
         for font_px in [40.0, 72.0, 6.0] {
             frame.set_font_px(font_px).unwrap();
-            frame.draw(&mut terminal, &Overlay::default());
+            draw(&mut frame, &mut terminal, &Overlay::default());
             assert!(strip(&frame) == before, "at {font_px}");
             // And the cells start where they did.
             let origin = (frame.layout.col_left(0), frame.layout.row_top(0));
@@ -1631,15 +1617,15 @@ mod tests {
         };
         let plain = Overlay::default();
         frame.set_title("FerTerm");
-        frame.draw(&mut terminal, &plain);
+        draw(&mut frame, &mut terminal, &plain);
         let needed = frame.size_of(Size::new(60, 6));
 
         // The scale it has is no change.
         frame.set_scale(1.0).unwrap();
-        assert!(!frame.is_stale(&plain));
+        assert!(!is_stale(&frame, &plain));
 
         frame.set_scale(2.0).unwrap();
-        assert!(frame.is_stale(&plain));
+        assert!(is_stale(&frame, &plain));
         // In the same pixels there is a strip twice as tall, twice the
         // space, and room for fewer cells of twice the size.
         assert_eq!(frame.layout.strip_height(), 64);
@@ -1651,7 +1637,7 @@ mod tests {
         assert!(width > needed.0 * 19 / 10 && height > needed.1 * 19 / 10);
 
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &plain);
+        draw(&mut frame, &mut terminal, &plain);
         assert!(none(&frame.pixels, MARK));
         assert_eq!(strip(&frame).len(), (frame.width * 64) as usize);
         assert!(all(&margins(&frame), background()));
@@ -1687,8 +1673,70 @@ mod tests {
         assert_eq!(at(&frame, right - 20, 16), None);
         frame.set_scale(2.0).unwrap();
         assert_eq!(at(&frame, 380, 50), close);
-        assert_eq!(at(&frame, 60, 63), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(&frame, 60, 64), Some(Target::Terminal));
+        assert_eq!(at(&frame, 110, 63), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(&frame, 110, 64), Some(Target::Terminal));
+
+        // What is in the strip is where the strip has it, from the moment
+        // it is told and before any of it is drawn: the button for a new
+        // tab after the title, and the tabs when there are two or more.
+        let button = |button| Some(Target::Strip(Part::Button(button)));
+        assert_eq!(at(&frame, 60, 63), button(Button::NewTab));
+        frame.set_scale(1.0).unwrap();
+        frame.resize(916, 300);
+        assert_eq!(at(&frame, 20, 16), button(Button::NewTab));
+        frame.set_tabs(["one", "two", "three"], 0);
+        assert_eq!(at(&frame, 20, 16), button(Button::Tab(0)));
+        assert_eq!(at(&frame, 479, 31), button(Button::Tab(2)));
+        assert_eq!(at(&frame, 480, 16), button(Button::NewTab));
+        assert_eq!(at(&frame, 512, 16), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(&frame, 479, 32), Some(Target::Terminal));
+        // An edge comes before a tab as before anything else.
+        assert_eq!(at(&frame, 200, 2), Some(Target::Edge(Edge::Top)));
+        frame.set_tabs(["one"], 0);
+        assert_eq!(at(&frame, 200, 16), Some(Target::Strip(Part::Grip)));
+    }
+
+    #[test]
+    fn the_tabs_are_the_strips_to_paint_and_nothing_below_it_is_for_them() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(100, 6)) else {
+            return;
+        };
+        terminal.advance(b"text\r\nmore text");
+        let overlay = full_overlay();
+        frame.set_title("FerTerm");
+        draw(&mut frame, &mut terminal, &overlay);
+        let titled = strip(&frame);
+
+        let changes: [fn(&mut Frame); 5] = [
+            |frame| frame.set_tabs(["one", "two"], 0),
+            |frame| frame.set_tabs(["one", "two"], 1),
+            |frame| frame.set_tabs(["one", "two", "three"], 1),
+            |frame| frame.mark_button(Some((Button::Tab(0), Look::Hover))),
+            |frame| frame.mark_button(Some((Button::NewTab, Look::Pressed))),
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let before = strip(&frame);
+            mark_everything(&mut frame);
+            change(&mut frame);
+            assert!(is_stale(&frame, &overlay), "change {index}");
+            draw(&mut frame, &mut terminal, &overlay);
+            assert!(none(&strip(&frame), MARK), "change {index}");
+            assert!(strip(&frame) != before, "change {index} does not show");
+            assert!(all(&below_strip(&frame), MARK), "change {index}");
+
+            // What the strip already shows is no change.
+            mark_everything(&mut frame);
+            change(&mut frame);
+            assert!(!is_stale(&frame, &overlay), "change {index}, made again");
+            draw(&mut frame, &mut terminal, &overlay);
+            assert!(all(&frame.pixels, MARK), "change {index}, made again");
+        }
+
+        // With one tab again, the strip is as it was with its title.
+        frame.mark_button(None);
+        frame.set_tabs(["one"], 0);
+        draw(&mut frame, &mut terminal, &overlay);
+        assert!(strip(&frame) == titled);
     }
 
     #[test]
@@ -1708,7 +1756,7 @@ mod tests {
         let mut terminal = Terminal::new(frame.grid_size());
         terminal.advance(b"x");
         mark_everything(&mut frame);
-        frame.draw(&mut terminal, &full_overlay());
+        draw(&mut frame, &mut terminal, &full_overlay());
         assert!(none(&frame.pixels, MARK));
         assert_eq!(area(&frame, 150..151, 0..10), [strip_color(); 10]);
     }

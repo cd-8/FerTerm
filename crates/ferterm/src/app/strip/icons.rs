@@ -1,9 +1,9 @@
-//! The icons of the window buttons, drawn from straight lines of whole
+//! The icons of the strip's buttons, drawn from straight lines of whole
 //! pixels so that they are sharp at every scale.
 
 use crate::render::{Canvas, Rgb};
 
-/// What a window button shows.
+/// What a button of the strip shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     /// A line.
@@ -15,6 +15,8 @@ pub enum Icon {
     Restore,
     /// A cross.
     Close,
+    /// A plus sign: what the button that opens a new tab shows.
+    Plus,
 }
 
 /// Draws `icon` in `color` in the square of `size` pixels whose top-left
@@ -74,6 +76,15 @@ pub fn draw(
                 fill(start, row, end - start, 1);
                 fill(size - end, row, end - start, 1);
             }
+        }
+        Icon::Plus => {
+            // Its two lines cross in their middle, which a square has only
+            // if what is left of its side beside a line is an even number of
+            // pixels. Where it is not, the sign is a pixel smaller.
+            let side = size - (size - stroke) % 2;
+            let middle = (side - stroke) / 2;
+            fill(middle, 0, stroke, side);
+            fill(0, middle, side, stroke);
         }
     }
 }
@@ -181,6 +192,46 @@ mod tests {
     }
 
     #[test]
+    fn the_plus_has_four_arms_of_one_length() {
+        assert_eq!(
+            icon(Icon::Plus, 10, 1),
+            [
+                "....#.....",
+                "....#.....",
+                "....#.....",
+                "....#.....",
+                "#########.",
+                "....#.....",
+                "....#.....",
+                "....#.....",
+                "....#.....",
+                "..........",
+            ]
+        );
+        // At every size it is the same from every side, in a square that is
+        // the icon's or a pixel smaller.
+        for (size, stroke) in [(9, 1), (10, 1), (13, 1), (15, 2), (20, 2), (25, 3), (30, 3)] {
+            let rows = icon(Icon::Plus, size, stroke);
+            let last = size as usize - 1;
+            let side = if rows[last].contains('#') {
+                last + 1
+            } else {
+                last
+            };
+            let sign: Vec<&str> = rows[..side].iter().map(|row| &row[..side]).collect();
+            let upside_down: Vec<&str> = sign.iter().rev().copied().collect();
+            let mirrored: Vec<String> =
+                sign.iter().map(|row| row.chars().rev().collect()).collect();
+            assert_eq!(sign, upside_down, "at {size}");
+            assert_eq!(sign, mirrored, "at {size}");
+            // Its lines are as thick as asked, and reach its edges.
+            let across = rows.iter().filter(|row| row.starts_with('#')).count();
+            assert_eq!(across, stroke as usize, "at {size}");
+            assert!(rows[0].contains('#') && rows[side - 1].contains('#'));
+        }
+    }
+
+    #[test]
     fn lines_thicken_with_the_stroke() {
         assert_eq!(
             icon(Icon::Maximize, 8, 2),
@@ -201,7 +252,13 @@ mod tests {
 
     #[test]
     fn every_icon_keeps_to_its_square_at_every_size() {
-        let icons = [Icon::Minimize, Icon::Maximize, Icon::Restore, Icon::Close];
+        let icons = [
+            Icon::Minimize,
+            Icon::Maximize,
+            Icon::Restore,
+            Icon::Close,
+            Icon::Plus,
+        ];
         for size in 1..=40 {
             for stroke in [0, 1, 2, 3, 5, 40, u32::MAX] {
                 for kind in icons {
@@ -231,7 +288,14 @@ mod tests {
     fn an_icon_partly_off_the_canvas_is_cut_off_there() {
         let mut pixels = vec![BLANK; 36];
         let mut canvas = Canvas::new(&mut pixels, 6, 6);
-        for kind in [Icon::Minimize, Icon::Maximize, Icon::Restore, Icon::Close] {
+        let icons = [
+            Icon::Minimize,
+            Icon::Maximize,
+            Icon::Restore,
+            Icon::Close,
+            Icon::Plus,
+        ];
+        for kind in icons {
             draw(&mut canvas, kind, -5, -5, 10, 1, INK);
             draw(&mut canvas, kind, 3, 3, 10, 1, INK);
             draw(&mut canvas, kind, i32::MAX, i32::MIN, 10, 1, INK);

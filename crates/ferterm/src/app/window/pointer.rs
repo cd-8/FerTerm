@@ -3,8 +3,8 @@
 //! The terminal ignores the mouse. The strip and the edges of the window do
 //! not: a [`Pointer`] is told what the pointer is over and when its button
 //! goes down and comes up, and says what that leads to. One answer is how
-//! the buttons of the strip should look, the other what to do to the
-//! window. Doing it is the caller's part.
+//! the buttons of the strip should look, its tabs among them, the other
+//! what to do to the window or its tabs. Doing it is the caller's part.
 
 use std::time::{Duration, Instant};
 
@@ -17,13 +17,18 @@ use super::super::strip::{Button, Look, Part};
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_REACH: f64 = 4.0;
 
-/// Something to do to the window.
+/// Something to do to the window or to its tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Minimize,
     /// Maximise the window, or put a maximised window back as it was.
     ToggleMaximize,
     Close,
+    /// Open a new tab.
+    NewTab,
+    /// Show the tab at this place among the tabs, counted from 0 at the
+    /// left.
+    SelectTab(usize),
     /// Let the pointer, whose button is down, move the window from now on.
     Move,
     /// Let the pointer, whose button is down, resize the window by this
@@ -35,7 +40,8 @@ pub enum Action {
 /// over, and what its left button has been pressed on.
 ///
 /// A button of the strip does its job on a click: the mouse button going
-/// down on it and coming up on it, wherever the pointer went in between.
+/// down on it and coming up on it, wherever the pointer went in between. A
+/// tab is such a button, and so is the one that opens a new tab.
 /// Moving or resizing the window starts the moment the mouse button goes
 /// down, because from then on it is the windowing system that follows the
 /// pointer, and it sees no more of that press here.
@@ -106,6 +112,8 @@ impl Pointer {
             Button::Minimize => Action::Minimize,
             Button::Maximize => Action::ToggleMaximize,
             Button::Close => Action::Close,
+            Button::NewTab => Action::NewTab,
+            Button::Tab(index) => Action::SelectTab(index),
         })
     }
 
@@ -140,9 +148,14 @@ mod tests {
     const MINIMIZE: Option<Target> = Some(Target::Strip(Part::Button(Button::Minimize)));
     const MAXIMIZE: Option<Target> = Some(Target::Strip(Part::Button(Button::Maximize)));
     const CLOSE: Option<Target> = Some(Target::Strip(Part::Button(Button::Close)));
+    const NEW_TAB: Option<Target> = Some(Target::Strip(Part::Button(Button::NewTab)));
     const GRIP: Option<Target> = Some(Target::Strip(Part::Grip));
     const TERMINAL: Option<Target> = Some(Target::Terminal);
     const OUTSIDE: Option<Target> = None;
+
+    fn tab(index: usize) -> Option<Target> {
+        Some(Target::Strip(Part::Button(Button::Tab(index))))
+    }
 
     fn edge(edge: Edge) -> Option<Target> {
         Some(Target::Edge(edge))
@@ -196,6 +209,67 @@ mod tests {
             assert_eq!(pointer.marked(), Some((button, Look::Hover)));
             assert_eq!(pointer.released(), None);
         }
+    }
+
+    #[test]
+    fn a_click_on_a_tab_selects_it_and_one_on_the_plus_asks_for_a_new_tab() {
+        for (target, button, job) in [
+            (tab(0), Button::Tab(0), Action::SelectTab(0)),
+            (tab(7), Button::Tab(7), Action::SelectTab(7)),
+            (NEW_TAB, Button::NewTab, Action::NewTab),
+        ] {
+            let (mut pointer, now) = pointer_over(target);
+            assert_eq!(pointer.marked(), Some((button, Look::Hover)));
+            // Nothing happens until the mouse button comes up.
+            assert_eq!(pointer.pressed(now, HERE), None);
+            assert_eq!(pointer.marked(), Some((button, Look::Pressed)));
+            assert_eq!(pointer.released(), Some(job));
+            assert_eq!(pointer.marked(), Some((button, Look::Hover)));
+            assert_eq!(pointer.released(), None);
+            // Twice in a row is twice that, and nothing of a double click.
+            assert_eq!(pointer.pressed(now + millis(100), HERE), None);
+            assert_eq!(pointer.released(), Some(job));
+        }
+    }
+
+    #[test]
+    fn a_press_on_one_tab_let_go_of_on_another_selects_neither() {
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.pressed(now, HERE);
+        for elsewhere in [tab(0), tab(2), NEW_TAB, GRIP, CLOSE, TERMINAL, OUTSIDE] {
+            // No other tab lights up while this one is held.
+            pointer.moved(elsewhere);
+            assert_eq!(pointer.marked(), None, "over {elsewhere:?}");
+        }
+        pointer.moved(tab(2));
+        assert_eq!(pointer.released(), None);
+        assert_eq!(pointer.marked(), Some((Button::Tab(2), Look::Hover)));
+
+        // Coming back to it before letting go is still a click on it.
+        pointer.pressed(now, HERE);
+        pointer.moved(tab(1));
+        pointer.moved(tab(2));
+        assert_eq!(pointer.marked(), Some((Button::Tab(2), Look::Pressed)));
+        assert_eq!(pointer.released(), Some(Action::SelectTab(2)));
+
+        // And a press on the plus let go of on a tab opens nothing.
+        pointer.moved(NEW_TAB);
+        pointer.pressed(now, HERE);
+        pointer.moved(tab(0));
+        assert_eq!(pointer.released(), None);
+    }
+
+    #[test]
+    fn a_click_on_a_tab_between_two_on_the_grip_breaks_their_double_click() {
+        let (mut pointer, now) = pointer_over(GRIP);
+        pointer.pressed(now, HERE);
+        pointer.released();
+        pointer.moved(tab(0));
+        pointer.pressed(now + millis(50), HERE);
+        assert_eq!(pointer.released(), Some(Action::SelectTab(0)));
+        pointer.moved(GRIP);
+        let third = pointer.pressed(now + millis(100), HERE);
+        assert_eq!(third, Some(Action::Move));
     }
 
     #[test]

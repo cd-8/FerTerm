@@ -225,6 +225,42 @@ impl Renderer {
         }
     }
 
+    /// Draws the cursor of a place the keyboard is not in over `cell`, whose
+    /// top-left corner is at pixel (x, y): the outline of a block cursor,
+    /// whatever shape the cursor has where the keyboard is. It is two cells
+    /// wide on a `WIDE` cell.
+    ///
+    /// Draw the cell itself first. The outline runs along the inside of its
+    /// edges and leaves the rest as it was. To remove it, draw its cells
+    /// again.
+    pub fn draw_cursor_outline(&mut self, canvas: &mut Canvas<'_>, x: i32, y: i32, cell: &Cell) {
+        let metrics = self.glyphs.metrics();
+        let width = cells_occupied(cell) * metrics.cell_width;
+        let area = Rect::new(x.into(), y.into(), width.into(), metrics.cell_height.into());
+        let thickness = i64::from(metrics.stroke);
+        let sides = [
+            Rect {
+                bottom: area.top + thickness,
+                ..area
+            },
+            Rect {
+                top: area.bottom - thickness,
+                ..area
+            },
+            Rect {
+                right: area.left + thickness,
+                ..area
+            },
+            Rect {
+                left: area.right - thickness,
+                ..area
+            },
+        ];
+        for side in sides {
+            canvas.fill_rect(side.intersect(area), self.theme.cursor);
+        }
+    }
+
     /// The colours to draw `cell` in, as (foreground, background), once its
     /// attributes have been applied.
     fn colors(&self, cell: &Cell) -> (Rgb, Rgb) {

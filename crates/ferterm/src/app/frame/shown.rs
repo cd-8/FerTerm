@@ -1,0 +1,362 @@
+//! One pane in the picture: what the pixels show of it, and which of its rows
+//! a change touches.
+
+use std::mem;
+
+use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
+
+use super::super::area::Area;
+use super::super::line::Line;
+use super::super::pane::PaneId;
+use super::layout::Layout;
+use super::marks::{Mark, Marks};
+use super::{Overlay, PaneView, fill};
+use crate::render::{Canvas, Renderer};
+
+/// What panes are painted with, which is the same for every pane of a draw:
+/// the pixels, where the cells are in them, and what turns cells into
+/// pixels.
+pub struct Painter<'a, 'pixels> {
+    pub renderer: &'a mut Renderer,
+    pub canvas: &'a mut Canvas<'pixels>,
+    pub layout: &'a Layout,
+    pub scratch: &'a mut Scratch,
+}
+
+/// Working memory of a draw, kept from one to the next only to be used
+/// again, by whichever pane is being painted.
+pub struct Scratch {
+    /// Which rows of the pane the draw repaints.
+    dirty: Vec<bool>,
+    /// The pane's marks before the draw, to find the rows where they
+    /// changed.
+    old_marks: Marks,
+    /// The marks of the row being painted.
+    row_marks: Vec<Mark>,
+    /// The prompt's text as cells.
+    prompt: Line,
+}
+
+impl Scratch {
+    pub fn new() -> Scratch {
+        Scratch {
+            dirty: Vec::new(),
+            old_marks: Marks::default(),
+            row_marks: Vec::new(),
+            prompt: Line::new(),
+        }
+    }
+}
+
+/// How much of a pane a draw shows, and where.
+#[derive(Clone, Copy)]
+struct Extent {
+    /// The cells of the pane's area that are on the grid.
+    area: Area,
+    /// How many columns and rows of the terminal are shown in them: all it
+    /// has, or as many as there are cells for.
+    cols: u16,
+    rows: u16,
+    /// Every row has to be painted, not only those that changed.
+    all: bool,
+}
+
+/// What the pixels show of one pane: everything a draw compares with to find
+/// out what it has to repaint.
+pub struct Shown {
+    id: PaneId,
+    /// Nothing of the pane is in the pixels yet.
+    blank: bool,
+    /// The area it was drawn in, and the size its terminal had then.
+    area: Area,
+    size: Size,
+    focused: bool,
+    /// The overlay that was drawn over it.
+    overlay: Overlay,
+    /// The cursor the pixels show on its terminal's rows, if they show one:
+    /// the overlay's or the shell's.
+    cursor: Option<Cursor>,
+    /// The highlight the pixels show on each of its cells: what the runs of
+    /// `overlay` come to there.
+    marks: Marks,
+}
+
+impl Shown {
+    /// The picture of a pane of which nothing has been drawn.
+    pub fn new(id: PaneId) -> Shown {
+        Shown {
+            id,
+            blank: true,
+            area: Area::default(),
+            size: Size::new(0, 0),
+            focused: false,
+            overlay: Overlay::default(),
+            cursor: None,
+            marks: Marks::default(),
+        }
+    }
+
+    pub fn id(&self) -> PaneId {
+        self.id
+    }
+
+    /// The area the pane was last drawn in.
+    pub fn area(&self) -> Area {
+        self.area
+    }
+
+    /// True when the pixels do not show the pane as `view` has it, whether
+    /// or not its terminal changed.
+    pub fn is_stale(&self, view: &PaneView<'_>) -> bool {
+        self.blank
+            || view.area != self.area
+            || view.focused != self.focused
+            || *view.overlay != self.overlay
+    }
+
+    /// Brings the pixels of the pane up to date with `view` and with
+    /// `terminal`, taking its damage. Returns true if the pane was not in
+    /// the picture where it is now: it is new, or has another area.
+    ///
+    /// Then, and when the terminal has another size than before, all of the
+    /// pane's area is painted: its rows, and the background where the
+    /// terminal has no cells. Otherwise only the rows are that the terminal
+    /// reports or where the look of the pane differs from what was drawn.
+    /// Either way no pixel outside the area is touched.
+    pub fn draw(
+        &mut self,
+        view: &PaneView<'_>,
+        terminal: &mut Terminal,
+        painter: &mut Painter<'_, '_>,
+    ) -> bool {
+        // Taken even when everything is repainted, so that it does not ask
+        // for the same rows again next time.
+        let damage = terminal.take_damage();
+        // Whatever is painted beyond the area would stay there: later draws
+        // repaint rows of the pane and nothing else.
+        let area = painter.layout.on_grid(view.area);
+        let size = terminal.size();
+        let moved = self.blank || view.area != self.area;
+        let extent = Extent {
+            area,
+            cols: area.cols.min(size.cols),
+            rows: area.rows.min(size.rows),
+            all: moved || size != self.size,
+        };
+        let cursor = cursor_to_draw(terminal, view.overlay);
+        self.find_dirty_rows(&damage, view, cursor, extent, painter.scratch);
+
+        let Painter {
+            renderer,
+            canvas,
+            layout,
+            scratch,
+        } = painter;
+        let Extent { cols, rows, .. } = extent;
+        for row in (0..rows).filter(|&row| scratch.dirty[usize::from(row)]) {
+            let at = |col: u16| layout.cell(area, col, row);
+            // The prompt has the last row to itself.
+            let prompt = view.overlay.prompt.as_deref();
+            let (cells, cursor) = if let Some(text) = prompt.filter(|_| row + 1 == rows) {
+                let (cells, col) = scratch.prompt.end(text, cols);
+                let (left, top) = at(0);
+                renderer.draw_cells(canvas, left, top, cells);
+                (cells, Some((col, CursorShape::Block)))
+            } else {
+                let cells = terminal.row(row);
+                let cells = &cells[..cells.len().min(usize::from(cols))];
+                let (marks, row_marks) = (self.marks.row(row), &mut scratch.row_marks);
+                draw_marked(renderer, canvas, at, cells, marks, row_marks);
+                let cursor = cursor.filter(|cursor| cursor.row == row);
+                (cells, cursor.map(|cursor| (cursor.col, cursor.shape)))
+            };
+            if let Some((col, shape)) = cursor {
+                // Where the keyboard is not, a cursor is an outline.
+                let shape = view.focused.then_some(shape);
+                draw_cursor(renderer, canvas, at, cells, col, shape);
+            }
+        }
+        if extent.all {
+            // A terminal smaller than the area leaves the rest of it blank:
+            // what is right of its cells, and what is below them.
+            let background = renderer.theme().background;
+            let right = Area::new(area.col + cols, area.row, area.cols - cols, rows);
+            let below = Area::new(area.col, area.row + rows, area.cols, area.rows - rows);
+            fill(canvas, layout.cells(right), background);
+            fill(canvas, layout.cells(below), background);
+        }
+
+        self.blank = false;
+        self.area = view.area;
+        self.size = size;
+        self.focused = view.focused;
+        moved
+    }
+
+    /// Fills `scratch.dirty` with which of the rows that `extent` shows have
+    /// to be repainted for the pixels to show what `damage` says the
+    /// terminal changed, and the overlay of `view` and `cursor` in place of
+    /// what they show now. These two are recorded as shown, which is true
+    /// once the dirty rows have been repainted.
+    ///
+    /// A row is repainted whole, with its highlights and the cursor on it,
+    /// when any of what it shows has changed. This is the one place that
+    /// decides which rows those are.
+    fn find_dirty_rows(
+        &mut self,
+        damage: &Damage,
+        view: &PaneView<'_>,
+        cursor: Option<Cursor>,
+        extent: Extent,
+        scratch: &mut Scratch,
+    ) {
+        let Extent {
+            area, rows, all, ..
+        } = extent;
+        let Scratch {
+            dirty, old_marks, ..
+        } = scratch;
+        dirty.clear();
+        dirty.resize(usize::from(rows), all);
+        let mut mark = |row: u16| {
+            // A row outside the picture has nothing to repaint.
+            if let Some(dirty) = dirty.get_mut(usize::from(row)) {
+                *dirty = true;
+            }
+        };
+
+        damage.rows().for_each(&mut mark);
+
+        // A cursor is drawn another way where the keyboard is not, so one
+        // that stays where it is changes all the same.
+        let refocused = view.focused != self.focused;
+        if cursor != self.cursor || refocused {
+            let rows = [self.cursor, cursor].into_iter().flatten();
+            rows.for_each(|cursor| mark(cursor.row));
+            self.cursor = cursor;
+        }
+
+        // The marks are what the runs come to on the cells of the area,
+        // whose size only changes when everything is repainted. Rows are
+        // compared as marks and not as runs, so that only those that look
+        // different count.
+        let overlay = view.overlay;
+        if all || overlay.highlights != self.overlay.highlights {
+            mem::swap(&mut self.marks, old_marks);
+            self.marks.set(area.size(), &overlay.highlights);
+            let marks = &self.marks;
+            let changed = (0..rows).filter(|&row| marks.row(row) != old_marks.row(row));
+            changed.for_each(&mut mark);
+        }
+
+        // The prompt is on the last row, and so is its cursor.
+        if overlay.prompt != self.overlay.prompt || (refocused && overlay.prompt.is_some()) {
+            mark(rows.saturating_sub(1));
+        }
+
+        // Copied part by part, into the memory the overlay before it used.
+        let Overlay {
+            cursor,
+            highlights,
+            prompt,
+        } = overlay;
+        self.overlay.cursor = *cursor;
+        self.overlay.highlights.clone_from(highlights);
+        self.overlay.prompt.clone_from(prompt);
+    }
+}
+
+/// The cursor to draw on the terminal's rows: the overlay's if it has one,
+/// or else the shell's if that is to be seen. Neither while there is a
+/// prompt, which has a cursor of its own.
+fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
+    if overlay.prompt.is_some() {
+        return None;
+    }
+    let block = |(col, row)| Cursor {
+        col,
+        row,
+        visible: true,
+        shape: CursorShape::Block,
+    };
+    let shell = || Some(terminal.cursor()).filter(|cursor| cursor.visible);
+    overlay.cursor.map(block).or_else(shell)
+}
+
+/// Draws `cells` as a row of a pane, each cell highlighted as `marks` has it
+/// for the cell's column. `at` says where the cell of a column starts in the
+/// pixels, as (x, y).
+///
+/// A double-width character is highlighted whole, in the stronger of what
+/// its two cells are marked with. `scratch` is working memory.
+fn draw_marked(
+    renderer: &mut Renderer,
+    canvas: &mut Canvas<'_>,
+    at: impl Fn(u16) -> (i32, i32),
+    cells: &[Cell],
+    marks: &[Mark],
+    scratch: &mut Vec<Mark>,
+) {
+    // The marks as the cells show them: both halves of a character alike.
+    let shown = scratch;
+    shown.clear();
+    shown.extend(marks.iter().take(cells.len()));
+    shown.resize(cells.len(), None);
+    for col in 1..cells.len() {
+        if cells[col].attrs.contains(Attrs::WIDE_SPACER) {
+            let whole = shown[col - 1].max(shown[col]);
+            shown[col - 1..=col].fill(whole);
+        }
+    }
+
+    let mut col = 0;
+    for run in shown.chunk_by(|left, right| left == right) {
+        let cells = &cells[usize::from(col)..][..run.len()];
+        let (left, top) = at(col);
+        match run[0] {
+            Some(kind) => renderer.draw_highlighted(canvas, left, top, cells, kind),
+            None => renderer.draw_cells(canvas, left, top, cells),
+        }
+        col += run.len() as u16;
+    }
+}
+
+/// Draws a cursor on column `col` of `cells`, which have just been drawn as
+/// a row of a pane: one of `shape`, or for `None` the outline that stands
+/// for a cursor where the keyboard is not. `at` says where the cell of a
+/// column starts in the pixels, as (x, y).
+///
+/// The cursor covers a double-width character whole. One that would not lie
+/// within the row is not drawn at all.
+fn draw_cursor(
+    renderer: &mut Renderer,
+    canvas: &mut Canvas<'_>,
+    at: impl Fn(u16) -> (i32, i32),
+    cells: &[Cell],
+    col: u16,
+    shape: Option<CursorShape>,
+) {
+    let on_second_half = cells
+        .get(usize::from(col))
+        .is_some_and(|cell| cell.attrs.contains(Attrs::WIDE_SPACER));
+    let col = if on_second_half {
+        col.saturating_sub(1)
+    } else {
+        col
+    };
+    let Some(cell) = cells.get(usize::from(col)) else {
+        return;
+    };
+    let span = if cell.attrs.contains(Attrs::WIDE) {
+        2
+    } else {
+        1
+    };
+    if usize::from(col) + span <= cells.len() {
+        let (left, top) = at(col);
+        match shape {
+            Some(shape) => renderer.draw_cursor(canvas, left, top, cell, shape),
+            None => renderer.draw_cursor_outline(canvas, left, top, cell),
+        }
+    }
+}
