@@ -3,6 +3,7 @@
 mod charset;
 mod dispatch;
 mod emulator;
+mod input;
 mod row;
 mod screen;
 mod scrollback;
@@ -180,14 +181,24 @@ impl Terminal {
     /// The bytes a key press sends to the child process. Depends on the modes
     /// the child has set, such as application cursor keys. Empty when the key
     /// sends nothing.
+    ///
+    /// Follows xterm. Alt puts an escape before what the key would otherwise
+    /// send, except on the keys that have a place for modifiers in their own
+    /// sequence. A key pressed with Super sends nothing, and neither does a
+    /// function key above F20.
     pub fn encode_key(&self, key: Key, mods: Mods) -> Vec<u8> {
-        todo!()
+        input::encode_key(key, mods, self.emulator.application_cursor_keys())
     }
 
     /// The bytes that pasting `text` sends to the child process, wrapped in
     /// bracketed-paste markers when the child asked for them.
+    ///
+    /// Line breaks are sent as carriage returns, as the Enter key is. The
+    /// marker that ends a bracketed paste is removed wherever it occurs in
+    /// `text`, so pasted text cannot end the paste early and pass the rest
+    /// of itself off as typed.
     pub fn encode_paste(&self, text: &str) -> Vec<u8> {
-        todo!()
+        input::encode_paste(text, self.emulator.bracketed_paste())
     }
 
     /// The window title set by the child process; empty if it never set one.

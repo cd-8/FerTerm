@@ -5,6 +5,7 @@ mod damage;
 mod editing;
 mod erase;
 mod history;
+mod input;
 mod modes;
 mod movement;
 mod printing;
