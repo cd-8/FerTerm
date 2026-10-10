@@ -7,8 +7,10 @@
 //! The picture is in memory once: in the surface's own pixels, which the
 //! view lends to the frame for each draw. The frame decides what to paint
 //! there. The view only says whether the pixels are still those of the draw
-//! before, and puts on the screen what the frame says it painted, or all of
-//! the picture when the system has lost some of it, which `exposure` tells.
+//! before, and puts on the screen what the frame says it painted. It puts
+//! all of the picture there when the system has lost some of it, which
+//! `exposure` tells, and for a moment after, by which a present that the
+//! system lost without saying so is made up for.
 //!
 //! The window has no title bar or border from the system: the strip the
 //! frame draws stands in for them. So the view also carries the mouse to
@@ -37,6 +39,18 @@ use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
 /// that arrives faster is drawn together.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
+/// How long the window goes on being given all of the picture with every
+/// present, after it had to be given all of it: when it was shown,
+/// uncovered or given another size.
+///
+/// At those moments the system sets up the surface that the window is
+/// shown from. What is presented while that is under way can be lost, when
+/// something holds the system up, as another program copying the window's
+/// pixels does, and the system does not ask for it again. Presenting all of
+/// the picture once more puts that right, so all of it is presented until
+/// that has been done this long after, by when the surface is there.
+const SETTLE: Duration = Duration::from_millis(500);
+
 /// What a click in the window asks for that is not the window's own to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -59,10 +73,12 @@ pub struct View {
     /// the pixels of the picture, which are lent to the frame to draw in.
     surface: Surface<OwnedDisplayHandle, Window>,
     frame: Frame,
-    /// The screen may not show the picture as the surface has it: nothing
-    /// was presented yet, or presenting failed. The next draw then puts
-    /// all of it on the screen.
-    unshown: bool,
+    /// Since when the screen may not show the picture as the surface has
+    /// it: when all of the picture last had to be presented, because the
+    /// system wanted it, the pixels were new or presenting had failed.
+    /// Every present is of all of the picture until one is made `SETTLE`
+    /// after this, and that one makes it `None`.
+    unsettled: Option<Instant>,
     /// What a draw painted, as the surface takes it: working memory.
     painted: Vec<softbuffer::Rect>,
     /// The title and the input-method setting as last given to the window.
@@ -115,7 +131,7 @@ impl View {
         Ok(View {
             surface,
             frame,
-            unshown: true,
+            unsettled: Some(Instant::now()),
             painted: Vec::new(),
             title: String::new(),
             ime_allowed: false,
@@ -323,10 +339,12 @@ impl View {
         panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
         separators: &[Area],
     ) {
-        self.drawn = Some(Instant::now());
+        let now = Instant::now();
+        self.drawn = Some(now);
         // Nothing can be done about a failure but to try again with the
         // next draw, which then has all of the picture to put on the screen.
-        if let Err(error) = self.paint(panes, separators) {
+        if let Err(error) = self.paint(now, panes, separators) {
+            self.unsettled = Some(now);
             eprintln!("ferterm: cannot draw the window: {error}");
         }
     }
@@ -336,9 +354,12 @@ impl View {
     }
 
     /// What [`View::draw`] does, when it can: has the frame paint in the
-    /// surface's pixels and presents what it painted.
+    /// surface's pixels and presents what it painted, or all of the
+    /// picture while the screen may not show it. `now` is the time of the
+    /// draw.
     fn paint<'a>(
         &mut self,
+        now: Instant,
         panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
         separators: &[Area],
     ) -> Result<(), SoftBufferError> {
@@ -356,9 +377,7 @@ impl View {
         };
         // Asked before anything is presented, which is when the system
         // forgets what it wanted.
-        let everything = self.unshown || exposure::is_exposed(self.window());
-        // Until this draw is on the screen.
-        self.unshown = true;
+        let exposed = exposure::is_exposed(self.window());
         self.surface.resize(width, height)?;
         let mut buffer = self.surface.buffer_mut()?;
         // The surface counts how many presents ago these pixels were the
@@ -370,14 +389,28 @@ impl View {
             current,
         };
         let painted = self.frame.draw(pixels, panes, separators);
-        if everything {
-            buffer.present()?;
-        } else if !painted.is_empty() {
-            self.painted.clear();
-            self.painted.extend(painted.iter().filter_map(to_surface));
-            buffer.present_with_damage(&self.painted)?;
+
+        // The system has to be given all of the picture: from now, the
+        // screen cannot be taken to show it.
+        if exposed || !current {
+            self.unsettled = Some(now);
         }
-        self.unshown = false;
+        match self.unsettled {
+            Some(since) => {
+                buffer.present()?;
+                // Given whole to a surface that has had time to settle,
+                // the picture is there.
+                if now.duration_since(since) >= SETTLE {
+                    self.unsettled = None;
+                }
+            }
+            None if painted.is_empty() => {}
+            None => {
+                self.painted.clear();
+                self.painted.extend(painted.iter().filter_map(to_surface));
+                buffer.present_with_damage(&self.painted)?;
+            }
+        }
         Ok(())
     }
 
