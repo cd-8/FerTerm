@@ -37,6 +37,25 @@ use glyphs::{GlyphCache, Style};
 /// How far `DIM` moves the foreground toward the background, out of 255.
 const DIM_AMOUNT: u8 = 85;
 
+/// How far being selected moves a cell's background toward the theme's
+/// selection colour, out of 255.
+const SELECTION_AMOUNT: u8 = 128;
+
+/// Why cells are set apart from the text around them, which decides how they
+/// look.
+///
+/// Listed from the weakest to the strongest, and ordered that way: where two
+/// claim the same cell, the greater is the one to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HighlightKind {
+    /// Text the user has selected.
+    Selection,
+    /// Text that a search found.
+    Match,
+    /// The one match the search is at.
+    CurrentMatch,
+}
+
 /// Turns cells into pixels, in one font at one size and with one theme.
 ///
 /// A character's glyph is rasterised the first time it is drawn in a given
@@ -95,6 +114,38 @@ impl Renderer {
     /// A `HIDDEN` cell shows nothing but its background, not even its
     /// underline or strikethrough.
     pub fn draw_cells(&mut self, canvas: &mut Canvas<'_>, x: i32, y: i32, cells: &[Cell]) {
+        self.draw_run(canvas, x, y, cells, None);
+    }
+
+    /// Draws a run of cells as [`Renderer::draw_cells`] does, set apart from
+    /// other text in the way of `kind`.
+    ///
+    /// Every cell keeps its character, and a hidden one stays hidden. A
+    /// selected cell keeps its colours as well, with its background brought
+    /// halfway to the theme's selection colour. A match is repainted in the
+    /// theme's colour for it, with the character in whichever of the cell's
+    /// own two colours is easier to read there.
+    pub fn draw_highlighted(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        x: i32,
+        y: i32,
+        cells: &[Cell],
+        kind: HighlightKind,
+    ) {
+        self.draw_run(canvas, x, y, cells, Some(kind));
+    }
+
+    /// Draws a run of cells whose top-left corner is at pixel (x, y), all of
+    /// them highlighted alike or none of them.
+    fn draw_run(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        x: i32,
+        y: i32,
+        cells: &[Cell],
+        highlight: Option<HighlightKind>,
+    ) {
         let metrics = self.glyphs.metrics();
         let (cell_width, cell_height) = (
             i64::from(metrics.cell_width),
@@ -119,6 +170,10 @@ impl Renderer {
             };
             let area = Rect::new(left, y.into(), width, cell_height);
             let (fg, bg) = self.colors(cell);
+            let (fg, bg) = match highlight {
+                Some(kind) => self.highlighted(kind, fg, bg),
+                None => (fg, bg),
+            };
             self.draw_character(canvas, cell, area, fg, bg);
             left += width;
         }
@@ -149,11 +204,7 @@ impl Renderer {
         match shape {
             CursorShape::Block => {
                 let (fg, bg) = self.colors(cell);
-                let text = if bg.contrast(cursor) >= fg.contrast(cursor) {
-                    bg
-                } else {
-                    fg
-                };
+                let text = readable_on(cursor, fg, bg);
                 self.draw_character(canvas, cell, area, text, cursor);
             }
             CursorShape::Underline => {
@@ -185,6 +236,17 @@ impl Renderer {
             fg = fg.mix(bg, DIM_AMOUNT);
         }
         (fg, bg)
+    }
+
+    /// The colours, as (foreground, background), of a highlighted cell that
+    /// is `fg` on `bg` when it is not.
+    fn highlighted(&self, kind: HighlightKind, fg: Rgb, bg: Rgb) -> (Rgb, Rgb) {
+        let repainted = |surface: Rgb| (readable_on(surface, fg, bg), surface);
+        match kind {
+            HighlightKind::Selection => (fg, bg.mix(self.theme.selection, SELECTION_AMOUNT)),
+            HighlightKind::Match => repainted(self.theme.search_match),
+            HighlightKind::CurrentMatch => repainted(self.theme.current_match),
+        }
     }
 
     /// Paints `area` in `bg`, then draws the cell's character and its lines
@@ -236,6 +298,16 @@ impl Renderer {
                 canvas.fill_rect(line.intersect(area), fg);
             }
         }
+    }
+}
+
+/// Whichever of a cell's two colours is easier to read on `surface`, for the
+/// character of a cell that is repainted in that colour.
+fn readable_on(surface: Rgb, fg: Rgb, bg: Rgb) -> Rgb {
+    if bg.contrast(surface) >= fg.contrast(surface) {
+        bg
+    } else {
+        fg
     }
 }
 
