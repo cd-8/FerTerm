@@ -1,0 +1,103 @@
+# FerTerm plan
+
+FerTerm is a terminal emulator written in Rust. It hosts a shell over a PTY and
+draws the result in its own window.
+
+## Goals
+
+- **Keyboard only.** Every user-facing action is reachable from the keyboard.
+- **Really lightweight.** Small binary, low memory, fast start, zero CPU when idle.
+- **Modular.** A feature added later should land in one module.
+- **Cross-platform eventually.** Windows first, then Linux and macOS.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Platforms | Windows first (ConPTY); Linux and macOS later (POSIX PTY) |
+| Splits and tabs | Built in, no external multiplexer |
+| Key model | Vim-like and modal |
+| Escape-sequence syntax | The `vte` crate, hidden inside the core |
+| Window and input | `winit` |
+| Rendering | CPU: glyphs rasterised with `fontdue`, presented with `softbuffer`, redrawing only damaged rows |
+| Threading | The main thread owns all state; one reader thread per PTY forwards bytes over a bounded channel |
+| Async runtime, GUI toolkit | None |
+
+## Architecture
+
+The shell's output is an ordered byte stream and the screen is state derived
+from it. The core is therefore a pure state machine: bytes in, grid out. It never
+calls outward. When the terminal has to answer the shell, it queues the bytes and
+the app drains them.
+
+```
+keys ─► keymap ─┬─ bound ───► Command ─► app (panes, modes, layout)
+                └─ unbound ─► Terminal::encode_key ─► PTY ─► shell
+
+shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(bytes)
+                                                    └─► grid + damage ─► renderer
+```
+
+### Modules
+
+| Module | Owns | Hides |
+|---|---|---|
+| `crates/ferterm-core` | `Terminal`, `Cell`, `Key` | VT parsing, grid, scrollback, modes, wide characters, key encoding |
+| `ferterm::pty` | `Pty` | ConPTY now, POSIX later |
+| `ferterm::render` | `Renderer` | Fonts, glyph cache, colour resolution, cells to pixels |
+| `ferterm::command` | `Command`, `Mode` | The stable names of every user action |
+| `ferterm::input` | `Keymap` | Key-sequence matching per mode |
+| `ferterm::config` | Settings | The config file format and its defaults |
+| `ferterm::app` | Event loop, panes, layout | Wiring; the only module that knows all the others |
+
+### Dependency rule
+
+- `ferterm-core` depends on nothing of ours and does no I/O.
+- `pty`, `render`, `input`, `command` and `config` may use the core's types. They do not use each other, except that `input` and `config` use `command`.
+- `app` is the only module that imports all of them.
+- No trait is added for a boundary until a second implementation exists that must be chosen at runtime. ConPTY versus POSIX is chosen at compile time: one file per OS, same type name.
+
+### Rules that keep it light
+
+- Shell output is untrusted. Anything that lets output read the clipboard or inject keystrokes is off by default.
+- Flooding is handled by backpressure: the channel is bounded, so a full channel blocks the reader, which blocks the shell.
+- The main thread parses in time-sliced chunks and draws at most once per frame.
+- `Terminal::advance` has no error path. Malformed sequences are ignored.
+- Config is tolerant: unknown keys warn, every key has a default, command names stay stable.
+
+## Budgets (starting proposals, to be measured)
+
+- Startup under about 50 ms to a usable window.
+- Idle: zero CPU and under about 30 MB with 10,000 lines of scrollback.
+- Release binary under about 5 MB.
+- Input latency tracked at p99 from key press to pixel.
+
+## Key model
+
+- **Insert** (default): every key goes to the shell.
+- **Normal**: entered with Ctrl+Shift+Space (rebindable; Esc is not used because programs in the shell need it). `hjkl` moves through scrollback, `v` selects, `y` copies, `/` searches, and a `Ctrl+w` prefix handles splits and pane focus.
+- Later modes: visual, search, hint (label URLs, paths and hashes, pick one by key), command palette.
+
+## Milestones
+
+- [ ] **M0 Scaffold.** Workspace, the two crates, the shared types every module builds against.
+- [ ] **M1 Building blocks**, built in parallel:
+  - [ ] Core: `Terminal` with grid, cursor, colours, erase, scrolling, scrollback, alternate screen, resize, key encoding. Tested by feeding bytes and checking the grid.
+  - [ ] PTY: spawn a shell under ConPTY, read, write, resize, notice exit.
+  - [ ] Render: draw cells into a pixel buffer with a glyph cache.
+  - [ ] Input: `Command`, `Mode`, and a keymap with multi-key sequences.
+- [ ] **M2 One usable pane.** `app` wires the blocks into a window running a shell.
+- [ ] **M3 Normal mode.** Scrollback movement, selection and copy, paste, search.
+- [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
+- [ ] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
+- [ ] **M6 Config.** TOML file for font, colours and key bindings.
+- [ ] **M7 Hint mode and command palette.**
+- [ ] **M8 Linux and macOS.** POSIX PTY, font discovery, packaging.
+
+## Working agreements
+
+- Commit incrementally, one coherent step per commit.
+- Commit messages are short: a one-line subject.
+- No co-author or tool-attribution lines in commits.
+- Tests accompany the code they cover. `cargo test --workspace` passes before a milestone is ticked.
+- Each parallel task owns a set of paths and stays inside it.
