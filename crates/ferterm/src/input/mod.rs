@@ -4,7 +4,11 @@
 //! [`Keymap::feed`] together with the current mode. The [`Outcome`] says
 //! whether to run a command, wait for more keys, or treat the key as unbound,
 //! which in insert mode means sending it to the shell.
+//!
+//! `Keymap::default()` holds the built-in bindings, which are listed in
+//! `defaults.rs`.
 
+mod defaults;
 mod keymap;
 mod press;
 
