@@ -69,6 +69,13 @@ impl Frame {
         self.stale = true;
     }
 
+    /// True when the pixels show nothing of use and the next draw paints all
+    /// of them: the frame is new, or its size or font changed since it was
+    /// drawn. A draw is then due whether or not the terminal changed.
+    pub fn is_stale(&self) -> bool {
+        self.stale
+    }
+
     /// How many whole cells fit in the picture: the size the terminal shown in
     /// it should have. At least one cell each way, even when not one fits.
     pub fn grid_size(&self) -> Size {
