@@ -19,7 +19,7 @@ draws the result in its own window.
 | Key model | Vim-like and modal |
 | Escape-sequence syntax | The `vte` crate, hidden inside the core |
 | Window and input | `winit` |
-| Rendering | CPU: glyphs rasterised with `fontdue`, presented with `softbuffer`, redrawing only damaged rows |
+| Rendering | CPU: glyph outlines read with `ttf-parser` when first drawn and filled with `ab_glyph_rasterizer`, presented with `softbuffer`, redrawing only damaged rows |
 | Threading | The main thread owns all state. Each PTY has a reader thread that forwards output over a bounded channel, and a writer thread inside `pty` so that sending input never blocks |
 | Window chrome | No system title bar. FerTerm draws its own strip, in the style of Tabby: the title now, the tabs later, and the minimise, maximise and close buttons |
 | Async runtime, GUI toolkit | None |
@@ -97,6 +97,10 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] App: normal and visual mode with their cursor and motions, yank, paste, search.
 - [ ] **Title strip.** The window's own strip in place of the system title bar: title, window buttons, dragging and resizing, and padding around the text.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
+  - [x] Font memory: a face costs its file, not a parsed copy of every glyph; the glyph cache is bounded.
+  - [ ] Start-up time, against the 50 ms budget.
+  - [ ] Scrollback memory: rows are stored at full width.
+  - [ ] Pixel memory: the picture is held twice (our frame and the presented buffer) and grows with the window.
 - [ ] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
 - [ ] **M6 Config.** TOML file for font, colours and key bindings.
 - [ ] **M7 Hint mode and command palette.**
