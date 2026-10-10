@@ -45,6 +45,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 | `crates/ferterm-core` | `Terminal`, `Cell`, `Key` | VT parsing, grid, scrollback, modes, wide characters, key encoding |
 | `ferterm::pty` | `Pty` | ConPTY now, POSIX later |
 | `ferterm::render` | `Renderer` | Fonts, glyph cache, colour resolution, cells to pixels |
+| `ferterm::clipboard` | Text in and out of the system clipboard | The OS clipboard API |
 | `ferterm::command` | `Command`, `Mode` | The stable names of every user action |
 | `ferterm::input` | `Keymap` | Key-sequence matching per mode |
 | `ferterm::config` | Settings | The config file format and its defaults |
@@ -53,7 +54,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 ### Dependency rule
 
 - `ferterm-core` depends on nothing of ours and does no I/O.
-- `pty`, `render`, `input`, `command` and `config` may use the core's types. They do not use each other, except that `input` and `config` use `command`.
+- `pty`, `render`, `clipboard`, `input`, `command` and `config` may use the core's types. They do not use each other, except that `input` and `config` use `command`.
 - `app` is the only module that imports all of them.
 - No trait is added for a boundary until a second implementation exists that must be chosen at runtime. ConPTY versus POSIX is chosen at compile time: one file per OS, same type name.
 
@@ -88,6 +89,11 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Input: `Command`, `Mode`, and a keymap with multi-key sequences.
 - [x] **M2 One usable pane.** `app` wires the blocks into a window running a shell.
 - [ ] **M3 Normal mode.** Scrollback movement, selection and copy, paste, search.
+  - [ ] Core: line numbers that stay valid while output arrives, the text of a span, search.
+  - [ ] PTY: writes that never block, so a large paste cannot deadlock.
+  - [ ] Clipboard: read and write text.
+  - [ ] Frame: an overlay for the mode's cursor, highlights and a prompt line.
+  - [ ] App: normal and visual mode with their cursor and motions, yank, paste, search.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
 - [ ] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
 - [ ] **M6 Config.** TOML file for font, colours and key bindings.
