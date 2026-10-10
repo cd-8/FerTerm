@@ -5,6 +5,11 @@
 //! - Two anonymous pipes carry the child's input and output. Their far ends
 //!   belong to the console host, the process Windows runs behind every
 //!   pseudoconsole.
+//! - A write to the input pipe blocks while the console host is not reading
+//!   it, and the host stops reading while the child's output is not being
+//!   consumed. Whoever writes the input may be the one who has to consume the
+//!   output, so the input is queued instead, and only a writer thread ever
+//!   waits for the pipe.
 //! - The output pipe does not end when the child exits, only when the
 //!   pseudoconsole has been closed and the console host has gone away. Each
 //!   session therefore has a watcher thread that waits for the child and then
@@ -24,6 +29,12 @@
 //! - Stopping the child by force if it has not exited after a grace period. A
 //!   child that was still starting when its console closed can miss the message
 //!   altogether.
+//!
+//! The drop also abandons the queued input. The writer thread may be in the
+//! middle of a write to a full pipe at that moment. Nothing interrupts that
+//! write and nothing has to: none of the steps above waits for the input pipe,
+//! and they are what makes the write return, because the console host either
+//! reads again once its output is consumed or goes away.
 
 use std::env;
 use std::ffi::{OsStr, OsString, c_void};
@@ -32,6 +43,8 @@ use std::iter;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -61,26 +74,38 @@ const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// The exit code given to a child that had to be stopped by force.
 const FORCED_EXIT_CODE: u32 = 1;
 
+/// The most input handed to the pipe in one call. A call returns only when the
+/// pipe has taken all of it, so this bounds what is still written after the
+/// queue has been abandoned.
+const WRITE_PIECE: usize = 4096;
+
 /// The controlling half of a pseudo-terminal session: writes the child's input,
 /// resizes the terminal and, when dropped, ends the session.
 ///
 /// Writing sends bytes to the child as if they had been typed: UTF-8 text and
-/// terminal input sequences. A write normally returns at once, but it blocks
-/// while the child is not consuming its input and the buffer in between is
-/// full. A child whose output is not being read stops consuming input, so a
-/// large write must not be what keeps the [`PtyReader`] from being read. Once
-/// the child has exited, writes fail.
+/// terminal input sequences. A write never blocks, however much is written and
+/// whether or not the child is consuming its input. All of the bytes are
+/// accepted at once, and they reach the child in the order they were written.
+/// Until the child consumes them they are held in memory, and nothing limits
+/// how much that is except how much is written.
 ///
-/// Dropping a `Pty` never blocks, whether or not anyone is reading the reader.
-/// If the child is still running it is told to close, as if its console window
-/// had been closed, along with anything else it started in the terminal. Should
-/// it not exit within a few seconds, it is stopped by force. The reader then
-/// reaches its end; output it had not read by the time of the drop may be lost.
+/// A write never fails either, so it does not tell what becomes of the bytes.
+/// Input the child has not consumed when it exits is discarded, and so is
+/// input written after that. The way to learn that the child has exited is the
+/// end of the [`PtyReader`]. Flushing does nothing: it does not wait for the
+/// child.
+///
+/// Dropping a `Pty` never blocks, whether or not anyone is reading the reader
+/// and however much input the child has yet to consume; that input is
+/// discarded. If the child is still running it is told to close, as if its
+/// console window had been closed, along with anything else it started in the
+/// terminal. Should it not exit within a few seconds, it is stopped by force.
+/// The reader then reaches its end; output it had not read by the time of the
+/// drop may be lost.
 ///
 /// A `Pty` can be moved to another thread.
 pub struct Pty {
-    /// Write end of the pipe the console host reads the child's input from.
-    input: Handle,
+    input: Input,
     /// The reader's end of the output pipe, kept so that `drop` can consume
     /// output the reader does not.
     output: Arc<Handle>,
@@ -121,6 +146,9 @@ impl Pty {
         let (input_read, input_write) = pipe()?;
         let (output_read, output_write) = pipe()?;
         let dropped = Handle::event()?;
+        // Started while there is nothing yet to undo should it fail. If a later
+        // step fails instead, dropping `input` is all it takes to end the thread.
+        let input = Input::start(input_write)?;
         let console = PseudoConsole::create(size, &input_read, &output_write)?;
         // The console host now holds its own copies of its pipe ends. Ours have
         // to go, or the output pipe would stay open after the host has exited
@@ -158,7 +186,7 @@ impl Pty {
         let output = Arc::new(output_read);
         Ok((
             Pty {
-                input: input_write,
+                input,
                 output: Arc::clone(&output),
                 session,
             },
@@ -179,11 +207,15 @@ impl Pty {
 }
 
 impl Write for Pty {
+    /// Accepts all of `buf` and returns at once. The result is always
+    /// `Ok(buf.len())`.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.input.write(buf)
+        self.input.push(buf);
+        Ok(buf.len())
     }
 
-    /// Does nothing: writes are not buffered on this side.
+    /// Does nothing, and always returns `Ok`. In particular it does not wait
+    /// for the child to consume what was written.
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -213,6 +245,69 @@ impl Drop for Pty {
 impl Read for PtyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.output.read(buf)
+    }
+}
+
+/// The child's input on its way to the pipe. Taking bytes never waits for the
+/// pipe: they are queued, and a thread of their own writes them out in order.
+///
+/// Dropping an `Input` abandons what is still queued. The thread then ends by
+/// itself, as soon as the write it may be in the middle of returns.
+struct Input {
+    /// Feeds the writer thread, and has no bound. Each element is what one
+    /// `push` was given.
+    queue: Sender<Box<[u8]>>,
+    /// Tells the writer thread to leave the rest of the queue unwritten.
+    abandoned: Arc<AtomicBool>,
+}
+
+impl Input {
+    /// Starts the thread that writes to `pipe`, the write end of the pipe the
+    /// console host reads the child's input from.
+    fn start(pipe: Handle) -> io::Result<Self> {
+        let (queue, queued) = mpsc::channel();
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&abandoned);
+        thread::Builder::new()
+            .name("pty-write".into())
+            .spawn(move || write_queued(&pipe, queued, &stop))?;
+        Ok(Self { queue, abandoned })
+    }
+
+    /// Queues `bytes` to be written after everything queued before.
+    fn push(&self, bytes: &[u8]) {
+        // Fails once the writer thread has ended because the pipe has failed.
+        // The console host is gone then, and with it anyone to write to.
+        let _ = self.queue.send(bytes.into());
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        self.abandoned.store(true, Ordering::Release);
+    }
+}
+
+/// The writer thread's whole job: writes what is queued to `pipe`, in order,
+/// until the queue is abandoned or the pipe fails, which it does once the
+/// console host has gone away.
+///
+/// Returning drops `queued`, and whatever is pushed after that is dropped too.
+fn write_queued(pipe: &Handle, queued: Receiver<Box<[u8]>>, abandoned: &AtomicBool) {
+    // The thread waits here while the queue is empty, and is woken to an end
+    // if the `Input` is dropped meanwhile.
+    for bytes in queued {
+        let mut rest = &bytes[..];
+        while !rest.is_empty() {
+            if abandoned.load(Ordering::Acquire) {
+                return;
+            }
+            let piece = &rest[..rest.len().min(WRITE_PIECE)];
+            match pipe.write(piece) {
+                Ok(written @ 1..) => rest = &rest[written..],
+                _ => return,
+            }
+        }
     }
 }
 
@@ -693,8 +788,10 @@ fn invalid_input(message: &'static str) -> io::Error {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::windows::io::AsRawHandle;
     use std::process;
-    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::Weak;
+    use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
 
     use windows_sys::Win32::Foundation::{
@@ -702,7 +799,7 @@ mod tests {
     };
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFO, FreeConsole, GetConsoleScreenBufferInfo, GetStdHandle,
-        STD_OUTPUT_HANDLE,
+        STD_OUTPUT_HANDLE, SetConsoleMode,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetExitCodeProcess, GetProcessId,
@@ -886,18 +983,6 @@ mod tests {
         assert!(read_to_end(reader).contains("<resized>"));
     }
 
-    #[test]
-    fn writes_fail_once_the_child_has_exited() {
-        let (mut pty, reader) = spawn(&shell("cmd.exe", &["/c", "echo", "bye"]));
-        read_to_end(reader);
-        // The console host needs a moment to go away after the output has ended.
-        within_timeout("waiting for a write to fail", move || {
-            while pty.write(b"x").is_ok() {
-                thread::sleep(Duration::from_millis(10));
-            }
-        });
-    }
-
     /// Reads output until `text` shows up in it, which proves the child has got
     /// that far.
     fn read_until(mut reader: PtyReader, text: &'static str) -> PtyReader {
@@ -1047,6 +1132,182 @@ mod tests {
         });
         assert_eq!(drop_and_wait_for_the_child(pty), FORCED_EXIT_CODE);
         fs::remove_file(detached).unwrap();
+    }
+
+    /// Far more input than fits in the buffers between a `Pty` and its child.
+    const LARGE_INPUT: usize = 4 * 1024 * 1024;
+
+    /// Writes `input` to the child, `piece` bytes at a time. None of it may
+    /// wait for the child to take it: in the tests that use this the child
+    /// would not, or not before its output is read.
+    fn write_without_waiting(mut pty: Pty, input: Vec<u8>, piece: usize) -> Pty {
+        let (pty, elapsed) = within_timeout("writing input", move || {
+            let start = Instant::now();
+            for piece in input.chunks(piece) {
+                pty.write_all(piece).unwrap();
+            }
+            pty.flush().unwrap();
+            (pty, start.elapsed())
+        });
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the write took {elapsed:?}"
+        );
+        pty
+    }
+
+    #[test]
+    fn a_large_write_returns_at_once_though_the_child_takes_no_input() {
+        // A child blocked on output that nobody reads takes no input, and
+        // neither does the console host on its behalf.
+        let (pty, reader) = spawn_flood(Close::Native);
+        let_output_pile_up();
+        let pty = write_without_waiting(pty, vec![b'x'; LARGE_INPUT], LARGE_INPUT);
+        drop(pty);
+        read_to_end(reader);
+    }
+
+    /// Text in which no stretch looks like another: the numbers from zero up.
+    /// A part of it that is lost, repeated or out of place shows.
+    fn counting() -> impl Iterator<Item = u8> {
+        (0u32..).flat_map(|number| format!("{number} ").into_bytes())
+    }
+
+    /// How much input the echoing child is sent. Its echo alone is far more
+    /// than the buffers on the way back hold.
+    const ECHOED_INPUT: usize = 256 * 1024;
+
+    #[test]
+    fn input_written_in_pieces_arrives_complete_and_in_order() {
+        let helper = "echo_the_input_when_run_as_a_child";
+        let (pty, reader) = spawn(&this_binary_running(helper, &[]));
+        let mut input: Vec<u8> = counting().take(ECHOED_INPUT).collect();
+        input.push(b'\r');
+        // All of it is written before any of the echo is read, the way a paste
+        // is.
+        let _pty = write_without_waiting(pty, input, 1000);
+
+        let output = read_to_end(reader);
+        let verdict = output.rfind('<').map_or("", |start| &output[start..]);
+        assert!(
+            verdict.starts_with(&format!("<{ECHOED_INPUT} bytes in order>")),
+            "{verdict:?}"
+        );
+    }
+
+    #[test]
+    fn writes_are_accepted_and_discarded_once_the_child_has_exited() {
+        let (mut pty, reader) = spawn(&shell("cmd.exe", &["/c", "echo", "bye"]));
+        read_to_end(reader);
+        within_timeout("writing to a child that has exited", move || {
+            // The console host needs a moment to go away after the output has
+            // ended. The next write finds the pipe broken, which ends the
+            // writer thread: it holds a share of the flag while it runs.
+            while Arc::strong_count(&pty.input.abandoned) > 1 {
+                assert_eq!(pty.write(b"x").unwrap(), 1);
+                thread::sleep(Duration::from_millis(10));
+            }
+            // From here on there is no one left to keep what is written.
+            pty.write_all(&vec![b'x'; LARGE_INPUT]).unwrap();
+            pty.flush().unwrap();
+        });
+    }
+
+    /// Starts a child that takes no input, writes it a large one and waits
+    /// until the writer thread is stuck with it. Also returns what tells
+    /// whether that thread has ended: it holds a share of the flag while it
+    /// runs.
+    fn spawn_with_input_stuck(close: Close) -> (Pty, PtyReader, Weak<AtomicBool>) {
+        let (pty, reader) = spawn_flood(close);
+        let_output_pile_up();
+        let pty = write_without_waiting(pty, vec![b'x'; LARGE_INPUT], LARGE_INPUT);
+        thread::sleep(Duration::from_millis(100));
+        let writer = Arc::downgrade(&pty.input.abandoned);
+        (pty, reader, writer)
+    }
+
+    /// Waits for the writer thread of a `Pty` that has been dropped to end.
+    fn wait_for_the_writer_to_end(writer: Weak<AtomicBool>) {
+        within_timeout("waiting for the writer thread to end", move || {
+            while writer.strong_count() > 0 {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+
+    #[test]
+    fn dropping_the_pty_closes_a_child_that_has_input_queued() {
+        with_each_close(|close| {
+            let (pty, reader, writer) = spawn_with_input_stuck(close);
+            let dropped = Instant::now();
+            // A child that could not be told to close would be stopped by force
+            // and exit with a different code.
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+            read_to_end(reader);
+            // The queued input must not hold up the end of the session.
+            let elapsed = dropped.elapsed();
+            assert!(
+                elapsed < CLOSE_GRACE,
+                "the output ended {elapsed:?} after the drop"
+            );
+            wait_for_the_writer_to_end(writer);
+        });
+    }
+
+    #[test]
+    fn dropping_the_pty_closes_a_child_that_has_input_queued_and_no_reader() {
+        with_each_close(|close| {
+            let (pty, reader, writer) = spawn_with_input_stuck(close);
+            drop(reader);
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+            wait_for_the_writer_to_end(writer);
+        });
+    }
+
+    /// A large input queued for a pipe that nobody reads, and the read end of
+    /// that pipe. The writer thread is given the time to get stuck.
+    fn input_stuck_in_a_pipe() -> (Input, Handle) {
+        let (read, write) = pipe().unwrap();
+        let input = within_timeout("queueing input", move || {
+            let input = Input::start(write).unwrap();
+            input.push(&vec![b'x'; LARGE_INPUT]);
+            input
+        });
+        thread::sleep(Duration::from_millis(100));
+        (input, read)
+    }
+
+    #[test]
+    fn abandoned_input_is_left_unwritten() {
+        let (input, pipe) = input_stuck_in_a_pipe();
+        drop(input);
+        // The stream ends when the writer thread has ended and let go of its
+        // end of the pipe.
+        let written = within_timeout("reading the pipe to its end", move || {
+            let mut written = 0;
+            let mut buf = [0; 4096];
+            loop {
+                match pipe.read(&mut buf).unwrap() {
+                    0 => break written,
+                    len => written += len,
+                }
+            }
+        });
+        // What the pipe was holding still arrives, and so does the piece that
+        // was waiting for room in it: a few kilobytes. The rest must not.
+        assert!(written < LARGE_INPUT / 100, "{written} bytes were written");
+    }
+
+    #[test]
+    fn the_writer_thread_ends_when_its_pipe_breaks() {
+        let (input, pipe) = input_stuck_in_a_pipe();
+        drop(pipe);
+        within_timeout("waiting for the writer thread to end", move || {
+            // It holds a share of the flag while it runs.
+            while Arc::strong_count(&input.abandoned) > 1 {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 
     #[test]
@@ -1217,6 +1478,48 @@ mod tests {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Not a test of its own: run as a PTY child, it prints back what it is
+    /// sent, up to the first Enter. Then it says how much that was and whether
+    /// it was the start of `counting`.
+    #[test]
+    fn echo_the_input_when_run_as_a_child() {
+        if child_arguments().is_none() {
+            return;
+        }
+        let stdin = io::stdin();
+        // SAFETY: the handle is this process's standard input and stays open.
+        // A mode of zero makes reads return input as it arrives, unedited and
+        // without the console echoing it.
+        assert_ne!(
+            unsafe { SetConsoleMode(stdin.as_raw_handle(), 0) },
+            0,
+            "the input is not a console"
+        );
+
+        let mut input = stdin.lock();
+        let mut expected = counting();
+        let mut count = 0;
+        let mut buf = [0; 4096];
+        loop {
+            let len = input.read(&mut buf).unwrap();
+            assert!(len > 0, "the input ended");
+            for &byte in &buf[..len] {
+                // The verdict gets a line to itself: the terminal breaks up
+                // text that runs past the end of a row.
+                if byte == b'\r' {
+                    println!("\n<{count} bytes in order>");
+                    return;
+                }
+                if expected.next() != Some(byte) {
+                    println!("\n<byte {count} is out of order>");
+                    return;
+                }
+                count += 1;
+            }
+            print!("{}", String::from_utf8_lossy(&buf[..len]));
         }
     }
 
