@@ -1,12 +1,17 @@
-//! The picture of a terminal, kept from one frame to the next.
+//! The picture of the window, kept from one frame to the next: the strip
+//! along its top and the terminal below.
 //!
-//! A [`Frame`] owns the pixels and the renderer that fills them. Because the
-//! pixels persist, bringing the picture up to date means repainting only the
-//! rows that changed: those the terminal reports, and those where the
-//! [`Overlay`] shown over the terminal is not the one that was drawn before.
-//! Nothing here knows about a window: the frame is a block of memory that
-//! something else puts on the screen.
+//! A [`Frame`] owns the pixels and what fills them. Because the pixels
+//! persist, bringing the picture up to date means repainting only what
+//! changed: the strip when it looks different, and of the terminal the rows
+//! it reports and those where the [`Overlay`] shown over it is not the one
+//! that was drawn before. Nothing here knows about a window: the frame is a
+//! block of memory that something else puts on the screen.
+//!
+//! Where the strip ends and the cells start is the knowledge of `layout`,
+//! which everything that paints or tells a place apart asks.
 
+mod layout;
 mod marks;
 
 use std::io;
@@ -15,8 +20,11 @@ use std::ops::RangeInclusive;
 
 use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
 
+use self::layout::Layout;
+pub use self::layout::Target;
 use self::marks::{Mark, Marks};
 use super::line::Line;
+use super::strip::{Button, Look, Strip};
 pub use crate::render::HighlightKind;
 use crate::render::{Canvas, Fonts, Renderer, Theme};
 
@@ -55,19 +63,32 @@ pub struct Highlight {
     pub kind: HighlightKind,
 }
 
-/// A pixel buffer showing a terminal, and the font it is drawn in.
+/// A pixel buffer showing the window's strip and a terminal, and the fonts
+/// they are drawn in.
 ///
-/// The grid of cells starts at the top-left corner. Whatever the grid does
-/// not cover, to the right of the last column and below the last row, is the
-/// theme's background.
+/// The strip is along the top. The grid of cells is below it, with a little
+/// space around it that is the theme's background, as is whatever is left
+/// over at the right and at the bottom where no further cell fits.
+///
+/// The setters do nothing when given what the frame already has.
 pub struct Frame {
     renderer: Renderer,
+    strip: Strip,
+    /// Where the strip and the cells are in a picture of this size.
+    layout: Layout,
+    /// The font size asked for, in pixels per em at 100% scale, and the
+    /// scale of the display. Their product is what the terminal's text is
+    /// drawn at.
+    font_px: f32,
+    scale: f64,
+    /// The window is maximised, and so has no edges to resize it by.
+    maximized: bool,
     /// `width * height` pixels in the layout `Canvas` describes, which is
     /// also the one `softbuffer` presents.
     pixels: Vec<u32>,
     width: u32,
     height: u32,
-    /// The pixels do not show the terminal at all: the next draw paints
+    /// The pixels show nothing that can be kept: the next draw paints
     /// everything, not only what changed.
     stale: bool,
     /// The overlay the pixels show: the one last drawn.
@@ -92,16 +113,26 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// A frame without pixels yet, drawing in the system's monospace font at
-    /// `font_px` pixels per em. Give it a size with [`Frame::resize`].
+    /// A frame without pixels yet, for a display of the given scale, where
+    /// 1.0 is 100%. Its terminal is drawn in the system's monospace font at
+    /// `font_px` pixels per em at 100% scale, and so at more on a display of
+    /// a larger scale. Give it a size with [`Frame::resize`].
     ///
     /// # Errors
     ///
     /// Fails if no monospace font this program knows of is installed, or the
     /// one found cannot be used.
-    pub fn new(font_px: f32) -> io::Result<Frame> {
+    pub fn new(font_px: f32, scale: f64) -> io::Result<Frame> {
+        let renderer = renderer(font_px, scale)?;
+        let strip = Strip::new(scale, renderer.theme())?;
+        let layout = Layout::new(0, 0, scale, strip.metrics(), renderer.cell_size());
         Ok(Frame {
-            renderer: renderer(font_px)?,
+            renderer,
+            strip,
+            layout,
+            font_px,
+            scale,
+            maximized: false,
             pixels: Vec::new(),
             width: 0,
             height: 0,
@@ -116,13 +147,36 @@ impl Frame {
         })
     }
 
-    /// Changes the font size, which changes the size of a cell and so
-    /// [`Frame::grid_size`]. On an error the frame keeps drawing as before.
+    /// Changes the size of the terminal's text, in pixels per em at 100%
+    /// scale, which changes the size of a cell and so [`Frame::grid_size`].
+    /// The strip stays as it is. On an error the frame keeps drawing as
+    /// before.
     pub fn set_font_px(&mut self, font_px: f32) -> io::Result<()> {
+        if font_px == self.font_px {
+            return Ok(());
+        }
         // The renderer cannot be resized, and it keeps the font files it was
         // given, so they are read again.
-        self.renderer = renderer(font_px)?;
-        self.stale = true;
+        self.renderer = renderer(font_px, self.scale)?;
+        self.font_px = font_px;
+        self.lay_out();
+        Ok(())
+    }
+
+    /// Changes the scale of the display the picture is for. Everything in
+    /// it changes size with that, the strip and the space around the cells
+    /// included, and so does [`Frame::grid_size`]. On an error the frame
+    /// keeps drawing as before.
+    pub fn set_scale(&mut self, scale: f64) -> io::Result<()> {
+        if scale == self.scale {
+            return Ok(());
+        }
+        // Both follow the scale or neither does.
+        let renderer = renderer(self.font_px, scale)?;
+        self.strip.set_scale(scale)?;
+        self.renderer = renderer;
+        self.scale = scale;
+        self.lay_out();
         Ok(())
     }
 
@@ -136,39 +190,68 @@ impl Frame {
         let len = (width as usize).saturating_mul(height as usize);
         self.pixels.clear();
         self.pixels.resize(len, 0);
-        self.stale = true;
+        self.lay_out();
+    }
+
+    /// Sets the title shown in the strip.
+    pub fn set_title(&mut self, title: &str) {
+        self.strip.set_title(title);
+    }
+
+    /// Says which button of the strip the pointer has hold of and how, or
+    /// `None` for none of them. That button is drawn set apart.
+    pub fn mark_button(&mut self, button: Option<(Button, Look)>) {
+        self.strip.mark(button);
+    }
+
+    /// Says whether the window is maximised. Its maximise button then shows
+    /// that it would put the window back, and [`Frame::target_at`] finds no
+    /// edges to resize the window by.
+    pub fn set_maximized(&mut self, maximized: bool) {
+        self.maximized = maximized;
+        self.strip.set_maximized(maximized);
     }
 
     /// True when a draw with `overlay` is due whether or not the terminal
-    /// changed: the frame is new, its size or font changed since it was
-    /// drawn, or it was last drawn with another overlay.
+    /// changed: the frame is new, its size, scale or font changed since it
+    /// was drawn, the strip looks different, or it was last drawn with
+    /// another overlay.
     pub fn is_stale(&self, overlay: &Overlay) -> bool {
-        self.stale || *overlay != self.shown
+        self.stale || self.strip.is_stale() || *overlay != self.shown
     }
 
-    /// How many whole cells fit in the picture: the size the terminal shown in
-    /// it should have. At least one cell each way, even when not one fits.
+    /// How many whole cells fit in the picture below the strip, with the
+    /// space around them: the size the terminal shown in it should have. At
+    /// least one cell each way, even when not one fits.
     pub fn grid_size(&self) -> Size {
-        let (cell_width, cell_height) = self.renderer.cell_size();
-        let fit = |pixels: u32, cell: u32| (pixels / cell).clamp(1, u32::from(u16::MAX)) as u16;
-        Size::new(fit(self.width, cell_width), fit(self.height, cell_height))
+        self.layout.grid_size()
     }
 
-    /// The width and height in pixels that hold exactly `grid` cells.
+    /// The width and height in pixels of the smallest picture that holds
+    /// `grid` cells along with the strip and the space around the cells.
     pub fn size_of(&self, grid: Size) -> (u32, u32) {
-        let (cell_width, cell_height) = self.renderer.cell_size();
-        let span = |cells: u16, cell: u32| u32::from(cells).saturating_mul(cell);
-        (span(grid.cols, cell_width), span(grid.rows, cell_height))
+        self.layout.size_for(grid)
     }
 
-    /// Brings the picture up to date with `terminal`, taking its damage, and
-    /// with `overlay`, which is shown over it.
+    /// What the place at (x, y) of the picture is for: an edge of the
+    /// window, a part of the strip, or the terminal. `None` for a place
+    /// outside the picture.
+    pub fn target_at(&self, x: f64, y: f64) -> Option<Target> {
+        self.layout.target_at(x, y, self.maximized)
+    }
+
+    /// Brings the picture up to date with the strip as it has been set,
+    /// with `terminal`, taking its damage, and with `overlay`, which is
+    /// shown over the terminal.
     ///
-    /// Only the rows that changed are repainted: those the terminal reports,
-    /// and those where `overlay` differs from the overlay of the draw before.
-    /// The frame remembers that one, so pass all of the overlay every time
-    /// and never what changed in it. If the picture is new, has been resized
-    /// or has a new font, all of it is painted.
+    /// Only what changed is repainted. The strip is, when its title, its
+    /// marked button or the maximised state is not what was drawn before,
+    /// and then nothing of the terminal is for that. Of the terminal, the
+    /// rows are that it reports and those where `overlay` differs from the
+    /// overlay of the draw before. The frame remembers that one, so pass
+    /// all of the overlay every time and never what changed in it. If the
+    /// picture is new, has been resized or has a new scale or font, all of
+    /// it is painted.
     ///
     /// The terminal should have [`Frame::grid_size`] cells. One that is
     /// larger is shown as far as that grid goes and no further, so nothing is
@@ -188,33 +271,52 @@ impl Frame {
         let cursor = cursor_to_draw(terminal, overlay);
         self.find_dirty_rows(&damage, overlay, cursor, rows);
 
+        let strip_height = self.layout.strip_height().min(self.height);
+        if self.stale || self.strip.is_stale() {
+            // On a canvas that ends where the strip does, so that whatever
+            // the strip draws, nothing of it lands on the terminal.
+            let mut canvas = Canvas::new(&mut self.pixels, self.width, strip_height);
+            self.strip.draw(&mut canvas, self.width);
+        }
+
         let background = self.renderer.theme().background;
-        let (_, cell_height) = self.renderer.cell_size();
+        let layout = self.layout;
         let mut canvas = Canvas::new(&mut self.pixels, self.width, self.height);
         if self.stale {
-            canvas.fill(0, 0, self.width, self.height, background);
+            let below = self.height - strip_height;
+            canvas.fill(0, strip_height as i32, self.width, below, background);
         }
+        let renderer = &mut self.renderer;
         for row in (0..rows).filter(|&row| self.dirty[usize::from(row)]) {
-            let top = offset(row, cell_height);
             // The prompt has the last row to itself.
             let prompt = overlay.prompt.as_deref().filter(|_| row + 1 == rows);
             let (cells, cursor) = if let Some(text) = prompt {
                 let (cells, col) = self.prompt.end(text, cols);
-                self.renderer.draw_cells(&mut canvas, 0, top, cells);
+                let (left, top) = (layout.col_left(0), layout.row_top(row));
+                renderer.draw_cells(&mut canvas, left, top, cells);
                 (cells, Some((col, CursorShape::Block)))
             } else {
                 let cells = terminal.row(row);
                 let cells = &cells[..cells.len().min(usize::from(cols))];
                 let (marks, scratch) = (self.marks.row(row), &mut self.row_marks);
-                draw_marked(&mut self.renderer, &mut canvas, top, cells, marks, scratch);
+                draw_marked(renderer, &mut canvas, &layout, row, cells, marks, scratch);
                 let cursor = cursor.filter(|cursor| cursor.row == row);
                 (cells, cursor.map(|cursor| (cursor.col, cursor.shape)))
             };
             if let Some((col, shape)) = cursor {
-                draw_cursor(&mut self.renderer, &mut canvas, top, cells, col, shape);
+                draw_cursor(renderer, &mut canvas, &layout, row, cells, col, shape);
             }
         }
         self.stale = false;
+    }
+
+    /// Works out again where everything is, which is due when the size of
+    /// the picture, the scale or the size of a cell has changed. Nothing the
+    /// pixels show can be kept then.
+    fn lay_out(&mut self) {
+        let (strip, cell) = (self.strip.metrics(), self.renderer.cell_size());
+        self.layout = Layout::new(self.width, self.height, self.scale, strip, cell);
+        self.stale = true;
     }
 
     /// Fills `self.dirty` with which of the first `rows` rows have to be
@@ -294,9 +396,12 @@ impl Frame {
     }
 }
 
-/// A renderer for the system's monospace font in the default theme.
-fn renderer(font_px: f32) -> io::Result<Renderer> {
+/// A renderer for the system's monospace font in the default theme, at
+/// `font_px` pixels per em on a display at 100% scale and as much more as
+/// `scale` says.
+fn renderer(font_px: f32, scale: f64) -> io::Result<Renderer> {
     let fonts = Fonts::system_monospace()?;
+    let font_px = font_px * scale as f32;
     Renderer::new(fonts, font_px, Theme::default()).map_err(io::Error::other)
 }
 
@@ -317,15 +422,16 @@ fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
     overlay.cursor.map(block).or_else(shell)
 }
 
-/// Draws `cells` as a row with its top `top` pixels down the canvas, each
-/// cell highlighted as `marks` has it for the cell's column.
+/// Draws `cells` as row `row` of the grid, which is where `layout` has it,
+/// each cell highlighted as `marks` has it for the cell's column.
 ///
 /// A double-width character is highlighted whole, in the stronger of what
 /// its two cells are marked with. `scratch` is working memory.
 fn draw_marked(
     renderer: &mut Renderer,
     canvas: &mut Canvas<'_>,
-    top: i32,
+    layout: &Layout,
+    row: u16,
     cells: &[Cell],
     marks: &[Mark],
     scratch: &mut Vec<Mark>,
@@ -342,11 +448,11 @@ fn draw_marked(
         }
     }
 
-    let (cell_width, _) = renderer.cell_size();
+    let top = layout.row_top(row);
     let mut col = 0;
     for run in shown.chunk_by(|left, right| left == right) {
         let cells = &cells[usize::from(col)..][..run.len()];
-        let left = offset(col, cell_width);
+        let left = layout.col_left(col);
         match run[0] {
             Some(kind) => renderer.draw_highlighted(canvas, left, top, cells, kind),
             None => renderer.draw_cells(canvas, left, top, cells),
@@ -355,15 +461,16 @@ fn draw_marked(
     }
 }
 
-/// Draws a cursor of `shape` on column `col` of `cells`, a row that has just
-/// been drawn with its top `top` pixels down the canvas.
+/// Draws a cursor of `shape` on column `col` of `cells`, which have just
+/// been drawn as row `row` of the grid, where `layout` has it.
 ///
 /// The cursor covers a double-width character whole. One that would not lie
 /// within the row is not drawn at all.
 fn draw_cursor(
     renderer: &mut Renderer,
     canvas: &mut Canvas<'_>,
-    top: i32,
+    layout: &Layout,
+    row: u16,
     cells: &[Cell],
     col: u16,
     shape: CursorShape,
@@ -385,19 +492,15 @@ fn draw_cursor(
         1
     };
     if usize::from(col) + span <= cells.len() {
-        let (cell_width, _) = renderer.cell_size();
-        renderer.draw_cursor(canvas, offset(col, cell_width), top, cell, shape);
+        let (left, top) = (layout.col_left(col), layout.row_top(row));
+        renderer.draw_cursor(canvas, left, top, cell, shape);
     }
-}
-
-/// Where cell number `index` starts along an axis whose cells are `cell`
-/// pixels long.
-fn offset(index: u16, cell: u32) -> i32 {
-    i32::try_from(u64::from(index) * u64::from(cell)).unwrap_or(i32::MAX)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::strip::Part;
+    use super::layout::Edge;
     use super::*;
     use crate::render::HighlightKind::{CurrentMatch, Match, Selection};
     use crate::render::Rgb;
@@ -406,11 +509,11 @@ mod tests {
     /// A colour that nothing draws, so a pixel holding it was not repainted.
     const MARK: u32 = 0x00FE_01FD;
 
-    /// A frame at the default font size, or `None` after saying why the
-    /// calling test is skipped: a machine without a known font should not
-    /// fail the tests.
+    /// A frame at the default font size for a display at 100% scale, or
+    /// `None` after saying why the calling test is skipped: a machine
+    /// without a known font should not fail the tests.
     fn frame() -> Option<Frame> {
-        match Frame::new(16.0) {
+        match Frame::new(16.0, 1.0) {
             Ok(frame) => Some(frame),
             Err(error) => {
                 eprintln!("skipped: {error}");
@@ -450,33 +553,58 @@ mod tests {
         pixels
     }
 
+    /// The columns of pixels that the grid columns `cols` take.
+    fn across(frame: &Frame, cols: Range<u32>) -> Range<u32> {
+        let left = |col: u32| frame.layout.col_left(col as u16) as u32;
+        left(cols.start)..left(cols.end)
+    }
+
+    /// The rows of pixels that the grid rows `rows` take.
+    fn down(frame: &Frame, rows: Range<u32>) -> Range<u32> {
+        let top = |row: u32| frame.layout.row_top(row as u16) as u32;
+        top(rows.start)..top(rows.end)
+    }
+
     /// The pixels of the cells of one grid row.
     fn row(frame: &Frame, row: u32) -> Vec<u32> {
-        let grid = frame.grid_size();
-        let (grid_width, _) = frame.size_of(grid);
-        let (_, cell_height) = frame.size_of(Size::new(1, 1));
-        area(
-            frame,
-            0..grid_width,
-            row * cell_height..(row + 1) * cell_height,
-        )
+        let cols = u32::from(frame.grid_size().cols);
+        area(frame, across(frame, 0..cols), down(frame, row..row + 1))
     }
 
     /// The pixels of one cell.
     fn cell(frame: &Frame, col: u32, row: u32) -> Vec<u32> {
-        let (cell_width, cell_height) = frame.size_of(Size::new(1, 1));
         area(
             frame,
-            col * cell_width..(col + 1) * cell_width,
-            row * cell_height..(row + 1) * cell_height,
+            across(frame, col..col + 1),
+            down(frame, row..row + 1),
         )
     }
 
-    /// The pixels the grid does not cover: right of it, then below it.
+    /// The pixels of the strip.
+    fn strip(frame: &Frame) -> Vec<u32> {
+        area(frame, 0..frame.width, 0..frame.layout.strip_height())
+    }
+
+    /// The pixels below the strip: the grid and the space around it.
+    fn below_strip(frame: &Frame) -> Vec<u32> {
+        area(
+            frame,
+            0..frame.width,
+            frame.layout.strip_height()..frame.height,
+        )
+    }
+
+    /// The pixels below the strip that the grid does not cover: the space
+    /// above it, left of it, right of it and below it.
     fn margins(frame: &Frame) -> Vec<u32> {
-        let (grid_width, grid_height) = frame.size_of(frame.grid_size());
-        let mut pixels = area(frame, grid_width..frame.width, 0..frame.height);
-        pixels.extend(area(frame, 0..frame.width, grid_height..frame.height));
+        let grid = frame.grid_size();
+        let (cols, rows) = (u32::from(grid.cols), u32::from(grid.rows));
+        let (grid_across, grid_down) = (across(frame, 0..cols), down(frame, 0..rows));
+        let below_strip = frame.layout.strip_height()..frame.height;
+        let mut pixels = area(frame, 0..frame.width, below_strip.start..grid_down.start);
+        pixels.extend(area(frame, 0..grid_across.start, below_strip.clone()));
+        pixels.extend(area(frame, grid_across.end..frame.width, below_strip));
+        pixels.extend(area(frame, 0..frame.width, grid_down.end..frame.height));
         pixels
     }
 
@@ -485,8 +613,10 @@ mod tests {
     }
 
     /// Which of the grid's rows have been painted since everything was
-    /// marked. Fails if a row was painted in part, or the margins at all.
+    /// marked. Fails if a row was painted in part, or the strip or the
+    /// margins at all.
     fn repainted_rows(frame: &Frame) -> Vec<u32> {
+        assert!(all(&strip(frame), MARK), "the strip was painted");
         assert!(all(&margins(frame), MARK), "the margins were painted");
         let rows = 0..u32::from(frame.grid_size().rows);
         let is_repainted = |&index: &u32| {
@@ -544,7 +674,7 @@ mod tests {
     /// The colour of a blank cell highlighted as `kind`, by the renderer's
     /// own account.
     fn highlight_color(frame: &mut Frame, kind: HighlightKind) -> u32 {
-        let (width, height) = frame.size_of(Size::new(1, 1));
+        let (width, height) = frame.renderer.cell_size();
         let mut pixels = vec![MARK; (width * height) as usize];
         let mut canvas = Canvas::new(&mut pixels, width, height);
         let blank = [Cell::default()];
@@ -589,19 +719,11 @@ mod tests {
         frame.draw(&mut terminal, &Overlay::default());
 
         // A block on the blank cell after the text: third column, second row.
-        let (cell_width, cell_height) = frame.size_of(Size::new(1, 1));
-        let cell = |frame: &Frame| {
-            area(
-                frame,
-                2 * cell_width..3 * cell_width,
-                cell_height..2 * cell_height,
-            )
-        };
-        assert!(all(&cell(&frame), pixel(Theme::default().cursor)));
+        assert!(all(&cell(&frame, 2, 1), cursor_color()));
 
         terminal.advance(b"\x1b[?25l");
         frame.draw(&mut terminal, &Overlay::default());
-        assert!(all(&cell(&frame), background()));
+        assert!(all(&cell(&frame, 2, 1), background()));
     }
 
     #[test]
@@ -739,9 +861,10 @@ mod tests {
         // its second half.
         terminal.advance("\u{4e16}\x1b[4 q\x1b[1;2H".as_bytes());
         frame.draw(&mut terminal, &Overlay::default());
-        let (cell_width, cell_height) = frame.size_of(Size::new(1, 1));
-        let under_both_cells = area(&frame, 0..2 * cell_width, cell_height - 1..cell_height);
-        assert!(all(&under_both_cells, pixel(Theme::default().cursor)));
+        // The last line of pixels of the first row, under both its cells.
+        let bottom = down(&frame, 0..1).end;
+        let under_both_cells = area(&frame, across(&frame, 0..2), bottom - 1..bottom);
+        assert!(all(&under_both_cells, cursor_color()));
     }
 
     #[test]
@@ -858,13 +981,11 @@ mod tests {
             assert!(frame.pixels == expected, "column {col}");
         }
         // The block is there, and two cells wide: it reaches the corners.
-        let (cell_width, cell_height) = frame.size_of(Size::new(1, 1));
-        for x in [cell_width, 3 * cell_width - 1] {
-            assert_eq!(area(&frame, x..x + 1, 0..1), [cursor_color()]);
-            assert_eq!(
-                area(&frame, x..x + 1, cell_height - 1..cell_height),
-                [cursor_color()]
-            );
+        let (columns, rows) = (across(&frame, 1..3), down(&frame, 0..1));
+        for x in [columns.start, columns.end - 1] {
+            for y in [rows.start, rows.end - 1] {
+                assert_eq!(area(&frame, x..x + 1, y..y + 1), [cursor_color()]);
+            }
         }
     }
 
@@ -878,7 +999,7 @@ mod tests {
         for (col, row) in [(20, 0), (0, 4), (20, 4), (u16::MAX, 2), (2, u16::MAX)] {
             frame.draw(&mut terminal, &cursor_at(col, row));
             // Not even the shell's cursor is left.
-            assert!(all(&frame.pixels, background()), "({col}, {row})");
+            assert!(all(&below_strip(&frame), background()), "({col}, {row})");
         }
 
         // A cursor that was on the grid before the frame shrank.
@@ -886,7 +1007,7 @@ mod tests {
         let (width, height) = frame.size_of(Size::new(10, 2));
         frame.resize(width + 5, height + 3);
         frame.draw(&mut terminal, &cursor_at(19, 3));
-        assert!(all(&frame.pixels, background()));
+        assert!(all(&below_strip(&frame), background()));
     }
 
     #[test]
@@ -1318,7 +1439,8 @@ mod tests {
                 for overlay in [&with_prompt, &without, &with_prompt] {
                     frame.draw(&mut terminal, overlay);
                     assert!(all(&margins(&frame), background()), "{grid:?}");
-                    assert!(!all(&frame.pixels, background()), "{grid:?} is blank");
+                    let shown = below_strip(&frame);
+                    assert!(!all(&shown, background()), "{grid:?} is blank");
                 }
             }
         }
@@ -1387,5 +1509,197 @@ mod tests {
         frame.draw(&mut terminal, &outside);
         frame.set_font_px(20.0).unwrap();
         assert!(frame.is_stale(&outside));
+    }
+
+    fn strip_color() -> u32 {
+        pixel(Theme::default().strip)
+    }
+
+    #[test]
+    fn the_strip_is_along_the_top_and_the_cells_start_below_it() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(60, 6)) else {
+            return;
+        };
+        frame.set_title("FerTerm");
+        // A first row of inverse blanks, which paints every pixel of its
+        // cells in the foreground colour, and no cursor.
+        let light = pixel(Theme::default().foreground);
+        terminal.advance(format!("\x1b[?25l\x1b[7m{}", " ".repeat(60)).as_bytes());
+        frame.draw(&mut terminal, &Overlay::default());
+
+        // The strip is 32 pixels tall and as wide as the picture, and all
+        // but its title and its icons is its own colour.
+        let strip = strip(&frame);
+        assert_eq!(strip.len(), (frame.width * 32) as usize);
+        let plain = strip.iter().filter(|&&pixel| pixel == strip_color());
+        assert!(plain.count() * 10 > strip.len() * 9);
+        for x in [0, frame.width - 1] {
+            assert_eq!(area(&frame, x..x + 1, 0..32), [strip_color(); 32]);
+            assert_eq!(area(&frame, x..x + 1, 32..33), [background()]);
+        }
+
+        // The cells start six pixels below it and eight from the left edge.
+        assert!(all(&row(&frame, 0), light));
+        assert_eq!(area(&frame, 8..9, 38..39), [light]);
+        assert_eq!(area(&frame, 7..8, 38..39), [background()]);
+        assert_eq!(area(&frame, 8..9, 37..38), [background()]);
+        assert!(all(&row(&frame, 1), background()));
+        assert!(all(&margins(&frame), background()));
+    }
+
+    #[test]
+    fn what_the_terminal_and_the_overlay_change_leaves_the_strip_alone() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(60, 6)) else {
+            return;
+        };
+        frame.set_title("FerTerm");
+        frame.draw(&mut terminal, &Overlay::default());
+
+        mark_everything(&mut frame);
+        terminal.advance(b"text\r\nmore text\r\n");
+        frame.draw(&mut terminal, &Overlay::default());
+        frame.draw(&mut terminal, &cursor_at(3, 3));
+        frame.draw(&mut terminal, &full_overlay());
+        assert!(!all(&below_strip(&frame), MARK), "nothing was drawn");
+        assert!(all(&strip(&frame), MARK));
+    }
+
+    #[test]
+    fn a_change_to_the_strip_repaints_the_strip_alone() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(60, 6)) else {
+            return;
+        };
+        // Something of everything below the strip, to see that it stays.
+        terminal.advance(b"text\r\nmore text");
+        let overlay = full_overlay();
+        frame.set_title("FerTerm");
+
+        let changes: [fn(&mut Frame); 7] = [
+            |frame| frame.set_title("FerTerm [NORMAL]"),
+            |frame| frame.mark_button(Some((Button::Maximize, Look::Hover))),
+            |frame| frame.mark_button(Some((Button::Maximize, Look::Pressed))),
+            |frame| frame.mark_button(Some((Button::Close, Look::Pressed))),
+            |frame| frame.mark_button(None),
+            |frame| frame.set_maximized(true),
+            |frame| frame.set_maximized(false),
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            frame.draw(&mut terminal, &overlay);
+            let before = strip(&frame);
+            mark_everything(&mut frame);
+            change(&mut frame);
+            assert!(frame.is_stale(&overlay), "change {index}");
+            frame.draw(&mut terminal, &overlay);
+            assert!(none(&strip(&frame), MARK), "change {index}");
+            assert!(strip(&frame) != before, "change {index} does not show");
+            assert!(all(&below_strip(&frame), MARK), "change {index}");
+            assert!(!frame.is_stale(&overlay));
+
+            // What the strip already shows is no change.
+            mark_everything(&mut frame);
+            change(&mut frame);
+            assert!(!frame.is_stale(&overlay), "change {index}, made again");
+            frame.draw(&mut terminal, &overlay);
+            assert!(all(&frame.pixels, MARK), "change {index}, made again");
+        }
+    }
+
+    #[test]
+    fn the_strip_is_the_same_whatever_the_size_of_the_terminals_text() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(60, 6)) else {
+            return;
+        };
+        frame.set_title("FerTerm");
+        frame.draw(&mut terminal, &Overlay::default());
+        let before = strip(&frame);
+
+        for font_px in [40.0, 72.0, 6.0] {
+            frame.set_font_px(font_px).unwrap();
+            frame.draw(&mut terminal, &Overlay::default());
+            assert!(strip(&frame) == before, "at {font_px}");
+            // And the cells start where they did.
+            let origin = (frame.layout.col_left(0), frame.layout.row_top(0));
+            assert_eq!(origin, (8, 38), "at {font_px}");
+        }
+    }
+
+    #[test]
+    fn a_new_scale_changes_the_size_of_everything() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(60, 6)) else {
+            return;
+        };
+        let plain = Overlay::default();
+        frame.set_title("FerTerm");
+        frame.draw(&mut terminal, &plain);
+        let needed = frame.size_of(Size::new(60, 6));
+
+        // The scale it has is no change.
+        frame.set_scale(1.0).unwrap();
+        assert!(!frame.is_stale(&plain));
+
+        frame.set_scale(2.0).unwrap();
+        assert!(frame.is_stale(&plain));
+        // In the same pixels there is a strip twice as tall, twice the
+        // space, and room for fewer cells of twice the size.
+        assert_eq!(frame.layout.strip_height(), 64);
+        let origin = (frame.layout.col_left(0), frame.layout.row_top(0));
+        assert_eq!(origin, (16, 76));
+        let grid = frame.grid_size();
+        assert!((25..=30).contains(&grid.cols) && grid.rows <= 2, "{grid:?}");
+        let (width, height) = frame.size_of(Size::new(60, 6));
+        assert!(width > needed.0 * 19 / 10 && height > needed.1 * 19 / 10);
+
+        mark_everything(&mut frame);
+        frame.draw(&mut terminal, &plain);
+        assert!(none(&frame.pixels, MARK));
+        assert_eq!(strip(&frame).len(), (frame.width * 64) as usize);
+        assert!(all(&margins(&frame), background()));
+    }
+
+    #[test]
+    fn a_place_in_the_picture_is_an_edge_a_part_of_the_strip_or_the_terminal() {
+        let Some((mut frame, _)) = frame_of(Size::new(60, 6)) else {
+            return;
+        };
+        let (right, bottom) = (frame.width - 1, frame.height - 1);
+        let at = |frame: &Frame, x: u32, y: u32| frame.target_at(f64::from(x), f64::from(y));
+        let close = Some(Target::Strip(Part::Button(Button::Close)));
+        assert_eq!(at(&frame, 200, 16), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(&frame, right - 20, 16), close);
+        assert_eq!(at(&frame, 200, 100), Some(Target::Terminal));
+        assert_eq!(at(&frame, right, 0), Some(Target::Edge(Edge::TopRight)));
+        assert_eq!(at(&frame, 200, bottom), Some(Target::Edge(Edge::Bottom)));
+        assert_eq!(at(&frame, right + 1, 16), None);
+        assert_eq!(frame.target_at(-1.0, 16.0), None);
+
+        // A maximised window has no edges.
+        frame.set_maximized(true);
+        assert_eq!(at(&frame, right, 0), close);
+        assert_eq!(at(&frame, 200, bottom), Some(Target::Terminal));
+        frame.set_maximized(false);
+        assert_eq!(at(&frame, right, 0), Some(Target::Edge(Edge::TopRight)));
+
+        // The buttons follow the right edge of the picture, and everything
+        // follows the scale.
+        frame.resize(400, 300);
+        assert_eq!(at(&frame, 380, 16), close);
+        assert_eq!(at(&frame, right - 20, 16), None);
+        frame.set_scale(2.0).unwrap();
+        assert_eq!(at(&frame, 380, 50), close);
+        assert_eq!(at(&frame, 60, 63), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(&frame, 60, 64), Some(Target::Terminal));
+    }
+
+    #[test]
+    fn a_frame_shorter_than_its_strip_shows_as_much_of_the_strip_as_fits() {
+        let Some(mut frame) = frame() else { return };
+        frame.set_title("FerTerm");
+        frame.resize(300, 10);
+        let mut terminal = Terminal::new(frame.grid_size());
+        terminal.advance(b"x");
+        mark_everything(&mut frame);
+        frame.draw(&mut terminal, &full_overlay());
+        assert!(none(&frame.pixels, MARK));
+        assert_eq!(area(&frame, 150..151, 0..10), [strip_color(); 10]);
     }
 }

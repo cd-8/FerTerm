@@ -28,11 +28,6 @@ pub struct View {
     /// Owns the window: it is reached through `surface.window()`.
     surface: Surface<OwnedDisplayHandle, Window>,
     frame: Frame,
-    /// The font size asked for, in pixels per em at 100% scale, and the scale
-    /// of the display the window is on. Their product is what the frame
-    /// draws at.
-    font_px: f32,
-    scale: f64,
     /// The title and the input-method setting as last given to the window.
     title: String,
     ime_allowed: bool,
@@ -59,8 +54,8 @@ impl View {
             .map_err(|error| format!("cannot open a window: {error}"))?;
         // Only the window knows which display it is on, and so its scale.
         let scale = window.scale_factor();
-        let mut frame = Frame::new(font_px * scale as f32)
-            .map_err(|error| format!("cannot load a font: {error}"))?;
+        let mut frame =
+            Frame::new(font_px, scale).map_err(|error| format!("cannot load a font: {error}"))?;
 
         let (width, height) = frame.size_of(grid);
         // Where the size is not applied at once, it arrives as a `Resized`
@@ -76,8 +71,6 @@ impl View {
         Ok(View {
             surface,
             frame,
-            font_px,
-            scale,
             title: String::new(),
             ime_allowed: false,
             drawn: None,
@@ -112,26 +105,30 @@ impl View {
         }
     }
 
-    /// Tells the view the scale of the display the window is now on.
+    /// Tells the view the scale of the display the window is now on, which
+    /// everything in the window is sized by.
     pub fn set_scale(&mut self, scale: f64) {
-        if scale != self.scale {
-            self.scale = scale;
-            self.rebuild_font();
+        // The frame keeps its old sizes then, which is still a usable window.
+        if let Err(error) = self.frame.set_scale(scale) {
+            eprintln!("ferterm: cannot follow the scale of the display: {error}");
         }
     }
 
-    /// Sets the font size, in pixels per em at 100% scale. The window keeps
-    /// its size, so [`View::grid_size`] changes.
+    /// Sets the size of the terminal's text, in pixels per em at 100% scale.
+    /// The window keeps its size, so [`View::grid_size`] changes.
     pub fn set_font_px(&mut self, font_px: f32) {
-        if font_px != self.font_px {
-            self.font_px = font_px;
-            self.rebuild_font();
+        // The frame keeps its old font then, which is still a usable window.
+        if let Err(error) = self.frame.set_font_px(font_px) {
+            eprintln!("ferterm: cannot change the font size: {error}");
         }
     }
 
+    /// Sets the window's title: the one the system knows it by, and the one
+    /// shown in its strip.
     pub fn set_title(&mut self, title: &str) {
         if title != self.title {
             self.window().set_title(title);
+            self.frame.set_title(title);
             self.title = title.to_owned();
         }
     }
@@ -198,14 +195,5 @@ impl View {
             buffer.copy_from_slice(pixels);
         }
         buffer.present()
-    }
-
-    /// Makes the frame draw at the current font size and scale.
-    fn rebuild_font(&mut self) {
-        let font_px = self.font_px * self.scale as f32;
-        // The frame keeps its old font then, which is still a usable window.
-        if let Err(error) = self.frame.set_font_px(font_px) {
-            eprintln!("ferterm: cannot change the font size: {error}");
-        }
     }
 }
