@@ -35,15 +35,12 @@
 
 #[cfg(windows)]
 mod windows;
-// Nothing copies or pastes yet. The allowances go when the app does.
 #[cfg(all(windows, not(test)))]
-#[allow(unused_imports)]
 pub use windows::{get_text, set_text};
 
 #[cfg(test)]
 mod fake;
 #[cfg(test)]
-#[allow(unused_imports)]
 pub use fake::{get_text, set_text};
 
 #[cfg(not(windows))]
