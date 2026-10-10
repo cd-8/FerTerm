@@ -604,7 +604,7 @@ pub(super) mod tests {
         assert!(slices >= QUEUED_CHUNKS, "{slices} chunks of a full queue");
         pump_until(&mut pane, &wakes, "the shell to exit", Pane::has_exited);
         let last = format!("flood-line-number-{LINES}");
-        assert!(rows(&pane).iter().any(|row| *row == last));
+        assert!(rows(&pane).contains(&last));
         close(pane);
         fs::remove_file(env::temp_dir().join(file)).unwrap();
     }

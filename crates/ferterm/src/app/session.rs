@@ -1347,8 +1347,8 @@ mod tests {
         // the session, so it looks at nothing and hands out what it has.
         pane_mut(&mut session).terminal_mut().advance(b"\x1b[2J");
         assert_eq!(*session.overlay(), before);
-        let drawn = session.scene(true).0.map(|(view, _)| view.overlay.clone());
-        assert_eq!(drawn.collect::<Vec<_>>(), [before.clone()]);
+        let drawn = session.scene(true).0.next().map(|(view, _)| view.overlay);
+        assert_eq!(drawn, Some(&before));
 
         // Told of it, as it is after output, it looks again.
         session.terminal_changed();
