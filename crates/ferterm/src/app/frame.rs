@@ -8,7 +8,6 @@
 //! something else puts on the screen.
 
 mod marks;
-mod prompt;
 
 use std::io;
 use std::mem;
@@ -17,7 +16,7 @@ use std::ops::RangeInclusive;
 use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
 
 use self::marks::{Mark, Marks};
-use self::prompt::PromptLine;
+use super::line::Line;
 pub use crate::render::HighlightKind;
 use crate::render::{Canvas, Fonts, Renderer, Theme};
 
@@ -89,7 +88,7 @@ pub struct Frame {
     /// The marks of the row being painted.
     row_marks: Vec<Mark>,
     /// The prompt's text as cells.
-    prompt: PromptLine,
+    prompt: Line,
 }
 
 impl Frame {
@@ -113,7 +112,7 @@ impl Frame {
             dirty: Vec::new(),
             old_marks: Marks::default(),
             row_marks: Vec::new(),
-            prompt: PromptLine::new(),
+            prompt: Line::new(),
         })
     }
 
@@ -200,7 +199,7 @@ impl Frame {
             // The prompt has the last row to itself.
             let prompt = overlay.prompt.as_deref().filter(|_| row + 1 == rows);
             let (cells, cursor) = if let Some(text) = prompt {
-                let (cells, col) = self.prompt.lay_out(text, cols);
+                let (cells, col) = self.prompt.end(text, cols);
                 self.renderer.draw_cells(&mut canvas, 0, top, cells);
                 (cells, Some((col, CursorShape::Block)))
             } else {

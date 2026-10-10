@@ -10,6 +10,8 @@
 //! - `normal`: the cursor of normal mode, its selection and its search,
 //!   worked out from the terminal alone.
 //! - `keys`: how winit describes a key press, and the traps in that.
+//! - `line`: how many cells a line of text takes, and what it is cut down to
+//!   where there are fewer.
 //! - `frame`: the pixels, and which of them a change to the terminal touches.
 //! - `window`: the window and the surface that puts a frame on the screen.
 //!
@@ -26,6 +28,7 @@
 mod args;
 mod frame;
 mod keys;
+mod line;
 mod normal;
 mod pane;
 mod session;
