@@ -8,6 +8,8 @@
 //! Rows and columns are counted from zero throughout. Arguments that point off
 //! the screen are brought back onto it, so no function here can fail.
 
+use std::ops::Range;
+
 use unicode_width::UnicodeWidthChar;
 
 use super::charset::{Charset, Charsets};
@@ -44,6 +46,12 @@ struct Position {
 struct Region {
     top: usize,
     bottom: usize,
+}
+
+impl Region {
+    fn contains(&self, row: usize) -> bool {
+        (self.top..=self.bottom).contains(&row)
+    }
 }
 
 struct Modes {
@@ -362,6 +370,18 @@ impl Emulator {
 
 /// Scrolling.
 impl Emulator {
+    /// Makes rows `top..=bottom` the scroll region and sends the cursor home.
+    /// Without `bottom` the region reaches the last row. A region of fewer
+    /// than two rows is refused.
+    pub fn set_scroll_region(&mut self, top: usize, bottom: Option<usize>) {
+        let last = self.screen.rows() - 1;
+        let bottom = bottom.map_or(last, |bottom| bottom.min(last));
+        if top < bottom {
+            self.region = Region { top, bottom };
+            self.goto(0, 0);
+        }
+    }
+
     /// Scrolls the region up by `count` lines. Lines leaving a region that
     /// covers the whole main page go into scrollback.
     pub fn scroll_up(&mut self, count: usize) {
@@ -393,5 +413,98 @@ impl Emulator {
     /// Prints with the G0 character set from now on.
     pub fn shift_in(&mut self) {
         self.charsets.shift_in();
+    }
+}
+
+/// How much of a line or of the screen an erase covers.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Extent {
+    /// From the cursor to the end.
+    ToEnd,
+    /// From the start up to and including the cursor.
+    ToStart,
+    Whole,
+}
+
+/// Erasing, inserting and deleting. Cells and rows that become empty take the
+/// blank cell; nothing here moves the cursor off its row.
+impl Emulator {
+    pub fn erase_display(&mut self, extent: Extent) {
+        let (row, rows, cols) = (self.cursor.row, self.screen.rows(), self.screen.cols());
+        let other_rows = match extent {
+            Extent::ToEnd => row + 1..rows,
+            Extent::ToStart => 0..row,
+            Extent::Whole => 0..rows,
+        };
+        for row in other_rows {
+            self.erase(row, 0..cols);
+        }
+        self.erase_line(extent);
+    }
+
+    pub fn erase_line(&mut self, extent: Extent) {
+        let Position { row, col, .. } = self.cursor;
+        let cols = match extent {
+            Extent::ToEnd => col..self.screen.cols(),
+            Extent::ToStart => 0..col + 1,
+            Extent::Whole => 0..self.screen.cols(),
+        };
+        self.erase(row, cols);
+    }
+
+    /// Erases `count` cells starting at the cursor.
+    pub fn erase_chars(&mut self, count: usize) {
+        let Position { row, col, .. } = self.cursor;
+        self.erase(row, col..col.saturating_add(count));
+    }
+
+    /// Opens `count` blank cells at the cursor, pushing the rest of the line
+    /// right.
+    pub fn insert_chars(&mut self, count: usize) {
+        let (Position { row, col, .. }, blank) = (self.cursor, self.blank());
+        self.cursor.wrap_pending = false;
+        self.screen.row_mut(row).insert_cells(col, count, blank);
+    }
+
+    /// Removes `count` cells at the cursor, pulling the rest of the line left.
+    pub fn delete_chars(&mut self, count: usize) {
+        let (Position { row, col, .. }, blank) = (self.cursor, self.blank());
+        self.cursor.wrap_pending = false;
+        self.screen.row_mut(row).delete_cells(col, count, blank);
+    }
+
+    /// Opens `count` blank lines at the cursor's row, pushing the lines below
+    /// toward the bottom of the scroll region, and returns the cursor to the
+    /// first column. Does nothing when the cursor is outside the region.
+    pub fn insert_lines(&mut self, count: usize) {
+        if self.region.contains(self.cursor.row) {
+            let blank = self.blank();
+            self.screen
+                .insert_lines(self.cursor.row, self.region.bottom, count, blank);
+            self.carriage_return();
+        }
+    }
+
+    /// Removes `count` lines at the cursor's row, pulling up the lines below
+    /// as far as the bottom of the scroll region, and returns the cursor to
+    /// the first column. Does nothing when the cursor is outside the region.
+    pub fn delete_lines(&mut self, count: usize) {
+        if self.region.contains(self.cursor.row) {
+            let blank = self.blank();
+            self.screen
+                .delete_lines(self.cursor.row, self.region.bottom, count, blank);
+            self.carriage_return();
+        }
+    }
+
+    /// Forgets the lines that have scrolled off the screen.
+    pub fn clear_scrollback(&mut self) {
+        self.screen.clear_history();
+    }
+
+    fn erase(&mut self, row: usize, cols: Range<usize>) {
+        let blank = self.blank();
+        self.cursor.wrap_pending = false;
+        self.screen.row_mut(row).erase(cols, blank);
     }
 }

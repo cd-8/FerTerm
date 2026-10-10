@@ -1,8 +1,11 @@
 //! Tests of the terminal through its public interface: feed bytes, check the
 //! grid.
 
+mod editing;
+mod erase;
 mod movement;
 mod printing;
+mod scrolling;
 
 use crate::{Attrs, Size, Terminal};
 
