@@ -8,13 +8,14 @@
 //! before. Nothing here knows about a window: the frame is a block of memory
 //! that something else puts on the screen.
 //!
-//! Where the strip ends and the cells start is the knowledge of `layout`,
-//! which everything that paints or tells a place apart asks. What the pixels
-//! show of one pane, and so what a change to it repaints, is that of `pane`.
+//! Where the strip ends, where the cells are and where the lines between
+//! panes run is the knowledge of `layout`, which everything that paints or
+//! tells a place apart asks. What the pixels show of one pane, and so what a
+//! change to it repaints, is that of `shown`.
 
 mod layout;
 mod marks;
-mod pane;
+mod shown;
 
 use std::io;
 use std::ops::RangeInclusive;
@@ -23,7 +24,7 @@ use ferterm_core::{Size, Terminal};
 
 pub use self::layout::{Edge, Target};
 use self::layout::{Layout, Rect};
-use self::pane::{Painter, Scratch, Shown};
+use self::shown::{Painter, Scratch, Shown};
 use super::area::Area;
 use super::pane::PaneId;
 use super::strip::{Button, Look, Strip};
