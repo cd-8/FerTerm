@@ -128,10 +128,11 @@ const WRITE_PIECE: usize = 4096;
 /// The reader then reaches its end; output it had not read by the time of the
 /// drop may be lost.
 ///
-/// One thing can outlive the session: a program that the child was only just
-/// starting when it was told to close. Such a program may miss the message and
-/// run on, in a terminal nobody sees any more. The reader reaches its end
-/// within the same few seconds all the same.
+/// One thing can outlive the session: a program that was only just being
+/// started in the terminal when the session ended, by the drop or by the
+/// child's own exit. Such a program can miss being told to close and run on,
+/// in a terminal nobody sees any more. The reader reaches its end within the
+/// same few seconds all the same.
 ///
 /// A `Pty` can be moved to another thread.
 pub struct Pty {
