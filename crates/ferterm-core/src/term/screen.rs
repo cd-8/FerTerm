@@ -50,9 +50,9 @@ impl Screen {
         }
     }
 
-    /// Returns to the state of a new screen of the same size.
-    pub fn reset(&mut self) {
-        *self = Self::new(self.cols, self.rows(), self.history.limit());
+    /// The most lines of history this screen keeps.
+    pub fn scrollback_limit(&self) -> usize {
+        self.history.limit()
     }
 
     pub fn cols(&self) -> usize {

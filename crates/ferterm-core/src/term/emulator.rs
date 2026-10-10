@@ -8,6 +8,7 @@
 //! Rows and columns are counted from zero throughout. Arguments that point off
 //! the screen are brought back onto it, so no function here can fail.
 
+use std::mem;
 use std::ops::Range;
 
 use unicode_width::UnicodeWidthChar;
@@ -28,9 +29,24 @@ pub(super) struct Emulator {
     pen: Pen,
     modes: Modes,
     shape: CursorShape,
+    /// What save-cursor last stored, for the main page and for the alternate
+    /// page.
+    saved: [Option<SavedCursor>; 2],
     /// The character printed most recently, which `repeat` prints again.
     last_printed: Option<char>,
+    title: String,
+    /// Bytes waiting to be sent to the child. Made only from the terminal's
+    /// own state: nothing the child wrote is ever copied into them.
+    replies: Vec<u8>,
 }
+
+/// The most reply bytes that are held for the child. Answers that would not
+/// fit are dropped, so output that asks questions without end cannot make the
+/// queue grow without end.
+const REPLY_LIMIT: usize = 1024;
+
+/// The longest title that is kept, in characters.
+const TITLE_LIMIT: usize = 1024;
 
 /// Where the cursor is on the page in use. Always on the page.
 #[derive(Clone, Copy, Debug, Default)]
@@ -41,6 +57,27 @@ struct Position {
     /// and the next character printed goes to the start of the next line
     /// instead. Anything else that places the cursor clears it.
     wrap_pending: bool,
+}
+
+impl Position {
+    /// Where this position is once its page has become `rows` by `cols` and
+    /// the lines on it have moved down by `shift` rows.
+    fn after_resize(self, shift: isize, rows: usize, cols: usize) -> Self {
+        Self {
+            row: self.row.saturating_add_signed(shift).min(rows - 1),
+            col: self.col.min(cols - 1),
+            wrap_pending: false,
+        }
+    }
+}
+
+/// What save-cursor stores and restore-cursor brings back.
+#[derive(Clone, Copy, Debug, Default)]
+struct SavedCursor {
+    position: Position,
+    pen: Pen,
+    charsets: Charsets,
+    origin: bool,
 }
 
 /// The rows that scroll: `top..=bottom`.
@@ -65,6 +102,8 @@ struct Modes {
     /// Printing pushes the rest of the line right instead of overwriting it.
     insert: bool,
     cursor_visible: bool,
+    application_cursor_keys: bool,
+    bracketed_paste: bool,
 }
 
 impl Default for Modes {
@@ -74,8 +113,41 @@ impl Default for Modes {
             origin: false,
             insert: false,
             cursor_visible: true,
+            application_cursor_keys: false,
+            bracketed_paste: false,
         }
     }
+}
+
+/// A switch the child can turn on and off.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Mode {
+    /// The cursor keys send their application sequences.
+    ApplicationCursorKeys,
+    /// Row addresses count from the top of the scroll region.
+    Origin,
+    /// Printing past the last column continues on the next line.
+    AutoWrap,
+    CursorVisible,
+    /// Pasted text is to be wrapped in markers.
+    BracketedPaste,
+    /// Printing inserts instead of overwriting.
+    Insert,
+    /// Drawing happens on the alternate page.
+    AlternateScreen(AlternateScreen),
+}
+
+/// What a program wants done besides the switch itself when it moves to the
+/// alternate page and back.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum AlternateScreen {
+    /// Nothing else.
+    Plain,
+    /// The alternate page is erased when it is left.
+    ErasedOnExit,
+    /// The cursor is saved and the alternate page erased on the way in, and
+    /// the cursor is restored on the way out.
+    WithSavedCursor,
 }
 
 impl Emulator {
@@ -93,9 +165,21 @@ impl Emulator {
             pen: Pen::default(),
             modes: Modes::default(),
             shape: CursorShape::default(),
+            saved: [None; 2],
             last_printed: None,
+            title: String::new(),
+            replies: Vec::new(),
             screen,
         }
+    }
+
+    /// Returns everything to the state of a new terminal of the same size,
+    /// scrollback included. Replies already queued are kept.
+    pub fn reset(&mut self) {
+        *self = Self {
+            replies: mem::take(&mut self.replies),
+            ..Self::new(self.size(), self.screen.scrollback_limit())
+        };
     }
 
     pub fn screen(&self) -> &Screen {
@@ -129,20 +213,46 @@ impl Emulator {
         if (cols, rows) == (self.screen.cols(), self.screen.rows()) {
             return;
         }
-        let shift = self.screen.resize(cols, rows, self.cursor.row);
-        if !self.screen.on_alt() {
-            self.cursor.row = self.cursor.row.saturating_add_signed(shift);
+        // How far the lines of the main page and of the alternate page moved.
+        let shifts = [self.screen.resize(cols, rows, self.cursor.row), 0];
+        self.cursor = self
+            .cursor
+            .after_resize(shifts[self.page()], rows, cols);
+        for (saved, shift) in self.saved.iter_mut().zip(shifts) {
+            if let Some(saved) = saved {
+                saved.position = saved.position.after_resize(shift, rows, cols);
+            }
         }
-        self.cursor = Position {
-            row: self.cursor.row.min(rows - 1),
-            col: self.cursor.col.min(cols - 1),
-            wrap_pending: false,
-        };
         self.region = Region {
             top: 0,
             bottom: rows - 1,
         };
         self.tabs.resize(cols);
+    }
+
+    /// The title the child gave the window; empty if it gave none.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Hands over the bytes waiting to be sent to the child.
+    pub fn take_replies(&mut self) -> Vec<u8> {
+        mem::take(&mut self.replies)
+    }
+
+    /// Whether the child asked for the application form of the cursor keys.
+    pub fn application_cursor_keys(&self) -> bool {
+        self.modes.application_cursor_keys
+    }
+
+    /// Whether the child asked for pasted text to be wrapped in markers.
+    pub fn bracketed_paste(&self) -> bool {
+        self.modes.bracketed_paste
+    }
+
+    /// Index of the page in use: 0 for the main page, 1 for the alternate one.
+    fn page(&self) -> usize {
+        usize::from(self.screen.on_alt())
     }
 }
 
@@ -516,5 +626,117 @@ impl Emulator {
         let blank = self.blank();
         self.cursor.wrap_pending = false;
         self.screen.row_mut(row).erase(cols, blank);
+    }
+}
+
+/// Modes, the two pages and the saved cursor.
+impl Emulator {
+    pub fn set_mode(&mut self, mode: Mode, on: bool) {
+        match mode {
+            Mode::ApplicationCursorKeys => self.modes.application_cursor_keys = on,
+            Mode::Origin => {
+                self.modes.origin = on;
+                self.goto(0, 0);
+            }
+            Mode::AutoWrap => {
+                self.modes.autowrap = on;
+                self.cursor.wrap_pending = false;
+            }
+            Mode::CursorVisible => self.modes.cursor_visible = on,
+            Mode::BracketedPaste => self.modes.bracketed_paste = on,
+            Mode::Insert => self.modes.insert = on,
+            Mode::AlternateScreen(extras) => self.use_alternate_screen(on, extras),
+        }
+    }
+
+    /// Moves drawing to the alternate page or back to the main one. The
+    /// cursor stays where it is unless `extras` says otherwise. Does nothing,
+    /// extras included, when drawing is already on the page asked for.
+    fn use_alternate_screen(&mut self, alternate: bool, extras: AlternateScreen) {
+        if alternate == self.screen.on_alt() {
+            return;
+        }
+        if alternate {
+            if let AlternateScreen::WithSavedCursor = extras {
+                self.save_cursor();
+            }
+            self.screen.enter_alt(self.cursor.row);
+            if let AlternateScreen::WithSavedCursor = extras {
+                self.erase_display(Extent::Whole);
+            }
+        } else {
+            if let AlternateScreen::ErasedOnExit = extras {
+                self.erase_display(Extent::Whole);
+            }
+            self.screen.leave_alt();
+            if let AlternateScreen::WithSavedCursor = extras {
+                self.restore_cursor();
+            }
+        }
+    }
+
+    /// Remembers the cursor's position, the pen, the character sets and
+    /// origin mode. Each page has its own memory.
+    pub fn save_cursor(&mut self) {
+        self.saved[self.page()] = Some(SavedCursor {
+            position: self.cursor,
+            pen: self.pen,
+            charsets: self.charsets,
+            origin: self.modes.origin,
+        });
+    }
+
+    /// Brings back what `save_cursor` remembered for the page in use. With
+    /// nothing remembered, the cursor goes home and the rest to its defaults.
+    pub fn restore_cursor(&mut self) {
+        let saved = self.saved[self.page()].unwrap_or_default();
+        self.pen = saved.pen;
+        self.charsets = saved.charsets;
+        self.modes.origin = saved.origin;
+        self.place(saved.position.row, saved.position.col);
+        self.cursor.wrap_pending = saved.position.wrap_pending && self.modes.autowrap;
+    }
+
+    pub fn set_cursor_shape(&mut self, shape: CursorShape) {
+        self.shape = shape;
+    }
+
+    /// Sets the window title. Control characters are left out, and a title
+    /// of absurd length is cut short.
+    pub fn set_title(&mut self, title: &str) {
+        self.title.clear();
+        self.title
+            .extend(title.chars().filter(|c| !c.is_control()).take(TITLE_LIMIT));
+    }
+}
+
+/// Answering the child.
+impl Emulator {
+    /// Tells the child that the terminal is working.
+    pub fn report_status(&mut self) {
+        self.reply(b"\x1b[0n");
+    }
+
+    /// Tells the child where the cursor is, counted the way `goto` counts.
+    pub fn report_cursor_position(&mut self) {
+        let top = if self.modes.origin {
+            self.region.top
+        } else {
+            0
+        };
+        let row = self.cursor.row.saturating_sub(top) + 1;
+        let col = self.cursor.col + 1;
+        self.reply(format!("\x1b[{row};{col}R").as_bytes());
+    }
+
+    /// Tells the child what kind of terminal this is: a VT102.
+    pub fn report_device_attributes(&mut self) {
+        self.reply(b"\x1b[?6c");
+    }
+
+    fn reply(&mut self, bytes: &[u8]) {
+        if self.replies.len() + bytes.len() <= REPLY_LIMIT {
+            self.replies.extend_from_slice(bytes);
+        }
     }
 }

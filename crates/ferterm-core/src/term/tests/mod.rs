@@ -3,8 +3,11 @@
 
 mod editing;
 mod erase;
+mod modes;
 mod movement;
 mod printing;
+mod replies;
+mod screens;
 mod scrolling;
 mod sgr;
 

@@ -167,8 +167,14 @@ impl Terminal {
     }
 
     /// Returns the bytes queued for the child process and clears the queue.
+    ///
+    /// The queue holds answers to the few questions the terminal answers:
+    /// whether it is there, where the cursor is, what kind of terminal it is.
+    /// Text supplied by the child is never sent back to it. The queue is
+    /// small; answers that do not fit because nobody took the earlier ones
+    /// are dropped.
     pub fn take_replies(&mut self) -> Vec<u8> {
-        todo!()
+        self.emulator.take_replies()
     }
 
     /// The bytes a key press sends to the child process. Depends on the modes
@@ -185,8 +191,9 @@ impl Terminal {
     }
 
     /// The window title set by the child process; empty if it never set one.
+    /// Contains no control characters.
     pub fn title(&self) -> &str {
-        todo!()
+        self.emulator.title()
     }
 
     /// Moves the viewport through scrollback. Positive `lines` moves back into

@@ -7,8 +7,9 @@
 
 use vte::{Params, Parser, Perform};
 
+use super::CursorShape;
 use super::charset::Charset;
-use super::emulator::{Emulator, Extent};
+use super::emulator::{AlternateScreen, Emulator, Extent, Mode};
 
 /// Turns the child's output into calls on an emulator, remembering the
 /// unfinished sequence, if any, between one piece of output and the next.
@@ -94,17 +95,34 @@ impl Perform for Performer<'_> {
             ([], 'X') => emulator.erase_chars(args.count(0)),
             ([], 'Z') => emulator.back_tab(args.count(0)),
             ([], 'b') => emulator.repeat(args.count(0)),
+            ([], 'c') if args.number(0) == 0 => emulator.report_device_attributes(),
             ([], 'd') => emulator.set_row(args.count(0) - 1),
             ([], 'g') => match args.number(0) {
                 0 => emulator.clear_tab_stop(),
                 3 => emulator.clear_all_tab_stops(),
                 _ => {}
             },
+            ([], 'h') => args.set_modes(emulator, ansi_mode, true),
+            ([], 'l') => args.set_modes(emulator, ansi_mode, false),
+            ([b'?'], 'h') => args.set_modes(emulator, private_mode, true),
+            ([b'?'], 'l') => args.set_modes(emulator, private_mode, false),
             ([], 'm') => emulator.select_graphic_rendition(params.iter()),
+            ([], 'n') => match args.number(0) {
+                5 => emulator.report_status(),
+                6 => emulator.report_cursor_position(),
+                _ => {}
+            },
+            ([b' '], 'q') => {
+                if let Some(shape) = cursor_shape(args.number(0)) {
+                    emulator.set_cursor_shape(shape);
+                }
+            }
             ([], 'r') => {
                 let bottom = args.number(1).checked_sub(1).map(usize::from);
                 emulator.set_scroll_region(args.count(0) - 1, bottom);
             }
+            ([], 's') => emulator.save_cursor(),
+            ([], 'u') => emulator.restore_cursor(),
             _ => {}
         }
     }
@@ -115,13 +133,28 @@ impl Perform for Performer<'_> {
         }
         let emulator = &mut *self.0;
         match (intermediates, byte) {
+            ([], b'7') => emulator.save_cursor(),
+            ([], b'8') => emulator.restore_cursor(),
             ([], b'D') => emulator.index(),
             ([], b'E') => emulator.next_line(),
             ([], b'H') => emulator.set_tab_stop(),
             ([], b'M') => emulator.reverse_index(),
+            ([], b'c') => emulator.reset(),
             ([b'('], set) => emulator.designate_charset(0, charset(set)),
             ([b')'], set) => emulator.designate_charset(1, charset(set)),
             _ => {}
+        }
+    }
+
+    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+        // Commands 0 and 2 set the title. No command is ever answered, since
+        // an answer would carry text of the child's choosing back to it.
+        if let [b"0" | b"2", text @ ..] = params
+            && !text.is_empty()
+        {
+            // The text was split wherever it contains the parameter separator.
+            let text = text.join(&b';');
+            self.0.set_title(&String::from_utf8_lossy(&text));
         }
     }
 }
@@ -144,6 +177,39 @@ impl Args<'_> {
     fn count(&self, index: usize) -> usize {
         usize::from(self.number(index).max(1))
     }
+
+    /// Turns on or off every mode that the parameters name, `mode` being
+    /// what tells which mode a number stands for.
+    fn set_modes(&self, emulator: &mut Emulator, mode: fn(u16) -> Option<Mode>, on: bool) {
+        for param in self.0 {
+            if let Some(mode) = param.first().copied().and_then(mode) {
+                emulator.set_mode(mode, on);
+            }
+        }
+    }
+}
+
+/// The mode a number names when there is no marker before it.
+fn ansi_mode(number: u16) -> Option<Mode> {
+    match number {
+        4 => Some(Mode::Insert),
+        _ => None,
+    }
+}
+
+/// The mode a number names after the `?` marker.
+fn private_mode(number: u16) -> Option<Mode> {
+    Some(match number {
+        1 => Mode::ApplicationCursorKeys,
+        6 => Mode::Origin,
+        7 => Mode::AutoWrap,
+        25 => Mode::CursorVisible,
+        47 => Mode::AlternateScreen(AlternateScreen::Plain),
+        1047 => Mode::AlternateScreen(AlternateScreen::ErasedOnExit),
+        1049 => Mode::AlternateScreen(AlternateScreen::WithSavedCursor),
+        2004 => Mode::BracketedPaste,
+        _ => return None,
+    })
 }
 
 /// What the parameter of an erase function asks to be erased.
@@ -152,6 +218,17 @@ fn extent(number: u16) -> Option<Extent> {
         0 => Some(Extent::ToEnd),
         1 => Some(Extent::ToStart),
         2 => Some(Extent::Whole),
+        _ => None,
+    }
+}
+
+/// The cursor shape a number asks for. Blinking and steady variants of a
+/// shape are the same shape here.
+fn cursor_shape(number: u16) -> Option<CursorShape> {
+    match number {
+        0..=2 => Some(CursorShape::Block),
+        3 | 4 => Some(CursorShape::Underline),
+        5 | 6 => Some(CursorShape::Bar),
         _ => None,
     }
 }
