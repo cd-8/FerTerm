@@ -12,6 +12,7 @@
 //! - `scrollback`: the bounded history.
 //! - `sgr`, `charset`, `tabs`: the pen, the character sets, the tab stops.
 //! - `input`: what keys and pastes send to the child.
+//! - `text`: the text that the lines hold, read across lines.
 
 mod charset;
 mod dispatch;
@@ -22,6 +23,7 @@ mod screen;
 mod scrollback;
 mod sgr;
 mod tabs;
+mod text;
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +58,32 @@ pub struct Cursor {
     /// into history and the cursor's row is off screen.
     pub visible: bool,
     pub shape: CursorShape,
+}
+
+/// A cell that stays the same cell while output arrives and the viewport
+/// moves: a column of a numbered line. `Terminal::lines` tells how long a
+/// line's number stays good.
+///
+/// Points are ordered the way text is read: by line, then by column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Point {
+    pub line: u64,
+    pub col: u16,
+}
+
+impl Point {
+    pub const fn new(line: u64, col: u16) -> Self {
+        Self { line, col }
+    }
+}
+
+/// A run of cells from `start` to `end`, both included, in the order text is
+/// read: from `start` to the end of its line, the lines between, and the
+/// line of `end` up to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Span {
+    pub start: Point,
+    pub end: Point,
 }
 
 /// The viewport rows that changed since damage was last taken.
@@ -194,6 +222,23 @@ impl Terminal {
     /// on the live screen, `viewport_top() + size().rows` is `lines().end`.
     pub fn viewport_top(&self) -> u64 {
         self.emulator.screen().viewport_top()
+    }
+
+    /// The text of a span, as copying it should give it.
+    ///
+    /// A double-width character is one character, and it is included whole
+    /// when the span starts or ends on either half of it. Lines are joined
+    /// with `\n`, except that a line that wrapped is joined to the next with
+    /// nothing, the two being one line of text. The blank cells after the
+    /// last character of a line that did not wrap are padding and are left
+    /// out.
+    ///
+    /// Never fails. A point on a line that has left stands for the first
+    /// cell held, and one past the last line for the last cell held. A column
+    /// past the last one stands for the last, and a span whose start comes
+    /// after its end is read as if the two were exchanged.
+    pub fn text(&self, span: Span) -> String {
+        text::text(self.emulator.screen(), span)
     }
 
     /// The cursor's place in the viewport.

@@ -16,8 +16,9 @@ mod robustness;
 mod screens;
 mod scrolling;
 mod sgr;
+mod text;
 
-use crate::{Attrs, Cell, Damage, Size, Terminal};
+use crate::{Attrs, Cell, Damage, Point, Size, Span, Terminal};
 
 fn term(cols: u16, rows: u16) -> Terminal {
     Terminal::new(Size::new(cols, rows))

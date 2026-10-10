@@ -287,11 +287,16 @@ fn extreme_parameters_are_survived() {
     }
 }
 
+/// A size at which a little output already wraps and scrolls.
+fn random_small_size(rng: &mut Lcg) -> Size {
+    Size::new(1 + rng.below(12) as u16, 1 + rng.below(6) as u16)
+}
+
 #[test]
 fn a_number_never_comes_to_mean_another_line() {
     for seed in 0..60 {
         let mut rng = Lcg(seed);
-        let size = Size::new(1 + rng.below(12) as u16, 1 + rng.below(6) as u16);
+        let size = random_small_size(&mut rng);
         let mut term = Terminal::with_scrollback(size, rng.pick(&[0, 1, 5, 40]));
         // The lines seen in scrollback, where nothing writes to them any
         // more, by number.
@@ -301,7 +306,7 @@ fn a_number_never_comes_to_mean_another_line() {
         for step in 0..400 {
             match rng.below(10) {
                 0 => {
-                    let size = Size::new(1 + rng.below(12) as u16, 1 + rng.below(6) as u16);
+                    let size = random_small_size(&mut rng);
                     if size.cols != term.size().cols {
                         // A new width cuts or pads every line.
                         seen.clear();
@@ -327,6 +332,77 @@ fn a_number_never_comes_to_mean_another_line() {
                 let known = seen.entry(line).or_insert_with(|| cells.to_vec());
                 assert_eq!(known, cells, "line {line}, seed {seed}, step {step}");
             }
+        }
+    }
+}
+
+/// The text of every line held, put together from the cells a line at a
+/// time.
+fn text_from_cells(term: &Terminal) -> String {
+    let held = term.lines();
+    let mut text = String::new();
+    for line in held.clone() {
+        let cells = term.line(line).iter();
+        let row: String = cells
+            .filter(|cell| !cell.attrs.contains(Attrs::WIDE_SPACER))
+            .map(|cell| cell.ch)
+            .collect();
+        if term.line_wrapped(line) {
+            text.push_str(&row);
+        } else {
+            text.push_str(row.trim_end_matches(' '));
+            if line + 1 < held.end {
+                text.push('\n');
+            }
+        }
+    }
+    text
+}
+
+#[test]
+fn the_text_is_what_the_cells_hold_whatever_the_output() {
+    for seed in 0..40 {
+        let mut rng = Lcg(seed);
+        let mut term = Terminal::with_scrollback(random_small_size(&mut rng), 30);
+
+        for step in 0..150 {
+            if rng.below(8) == 0 {
+                term.resize(random_small_size(&mut rng));
+            } else {
+                let len = 1 + rng.below(80) as usize;
+                term.advance(&random_output(&mut rng, len));
+            }
+
+            let everything = term.text(Span {
+                start: Point::new(0, 0),
+                end: Point::new(u64::MAX, u16::MAX),
+            });
+            assert_eq!(
+                everything,
+                text_from_cells(&term),
+                "seed {seed}, step {step}"
+            );
+
+            // Any span, also one that reaches outside what is held, reads a
+            // part of that text, and the same part in either direction.
+            let held = term.lines();
+            let mut point = || {
+                let line = held.start.saturating_sub(2) + u64::from(rng.below(40));
+                Point::new(line, rng.below(15) as u16)
+            };
+            let (start, end) = (point(), point());
+            let part = term.text(Span { start, end });
+            assert_eq!(
+                part,
+                term.text(Span {
+                    start: end,
+                    end: start
+                })
+            );
+            assert!(
+                everything.contains(&part),
+                "{start:?} to {end:?}, seed {seed}, step {step}"
+            );
         }
     }
 }
