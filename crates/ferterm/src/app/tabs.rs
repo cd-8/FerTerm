@@ -59,7 +59,7 @@ use crate::command::{Axis, Direction};
 ///
 /// Its owner keeps a shell for every pane held ([`Tabs::panes`]) and follows
 /// up on the [`Change`] that each operation returns.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Tabs {
     /// In the order they are shown in. None once the last pane has closed.
     tabs: Vec<Tab>,
@@ -68,7 +68,7 @@ pub struct Tabs {
     active: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Tab {
     splits: Splits,
     /// The pane with the focus, which is one of `splits`.

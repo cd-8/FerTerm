@@ -46,19 +46,19 @@ const WHOLE: u32 = 1 << 16;
 const HALF: u32 = WHOLE / 2;
 
 /// The panes of one tab, arranged by splits. There is always at least one.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Splits {
     root: Node,
 }
 
 /// A pane, or two parts of the tree with a line between them.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Node {
     Pane(PaneId),
     Split(Box<Split>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Split {
     /// The way the line between the two sides runs.
     axis: Axis,
