@@ -86,7 +86,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] PTY: spawn a shell under ConPTY, read, write, resize, notice exit.
   - [x] Render: draw cells into a pixel buffer with a glyph cache.
   - [x] Input: `Command`, `Mode`, and a keymap with multi-key sequences.
-- [ ] **M2 One usable pane.** `app` wires the blocks into a window running a shell.
+- [x] **M2 One usable pane.** `app` wires the blocks into a window running a shell.
 - [ ] **M3 Normal mode.** Scrollback movement, selection and copy, paste, search.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
 - [ ] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
