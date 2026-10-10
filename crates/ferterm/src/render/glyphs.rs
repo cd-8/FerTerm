@@ -1,11 +1,14 @@
 //! Glyph bitmaps, and the cell geometry that follows from the font.
 //!
-//! This is the only file that knows which rasteriser is in use.
+//! This is the only file that knows how a font file is read and how an
+//! outline becomes a bitmap: `ttf-parser` does the first and
+//! `ab_glyph_rasterizer` the second.
 
 use std::collections::HashMap;
 use std::fmt;
 
-use fontdue::{Font, FontSettings};
+use ab_glyph_rasterizer::{Point, Rasterizer};
+use ttf_parser::{FaceParsingError, GlyphId, OutlineBuilder};
 
 use super::fonts::Fonts;
 
@@ -13,6 +16,27 @@ use super::fonts::Fonts;
 /// end. Below it nothing is legible; above it one glyph costs too much memory.
 const MIN_FONT_PX: f32 = 4.0;
 const MAX_FONT_PX: f32 = 256.0;
+
+/// The most pixels one glyph's bitmap may have. A glyph that needs more is
+/// drawn as nothing. Even at the largest font size this is a few times the
+/// size of a character two cells wide, so only a damaged font has one.
+const MAX_GLYPH_PIXELS: usize = 1 << 18;
+
+/// How far from the pen position, in pixels, a point of an outline can be.
+/// The coordinates a font file can hold do not go beyond half of this at the
+/// largest font size, so it is only numbers that are no coordinates at all
+/// that are brought within it.
+const REACH: f32 = (1 << 20) as f32;
+
+/// How far, in pixels, the straight lines a curve is drawn as may stray from
+/// it. That keeps the error in a pixel's coverage to about a fiftieth, which
+/// is too little to see.
+const FLATNESS: f32 = 0.02;
+
+/// The most lines one curve is drawn as. A curve has to span thousands of
+/// pixels to need more, and without a limit a damaged font could ask for
+/// endless work.
+const MAX_CURVE_LINES: f32 = 256.0;
 
 /// Why a renderer could not be created: the bytes of the regular face are not
 /// a font it can read, or the font lacks the measurements a grid needs.
@@ -129,22 +153,24 @@ impl GlyphCache {
     /// Prepares to draw `fonts` at `font_px` pixels per em, a size that is
     /// first brought into the supported range.
     ///
-    /// Only the regular face is parsed here. The others are parsed when
-    /// first needed, since parsing a face takes several milliseconds.
+    /// This checks that the files are fonts and measures the regular face,
+    /// in microseconds. No glyph is read out of a file before it is drawn.
     pub fn new(fonts: Fonts, font_px: f32) -> Result<GlyphCache, FontError> {
         let px = if font_px.is_nan() {
             MIN_FONT_PX
         } else {
             font_px.clamp(MIN_FONT_PX, MAX_FONT_PX)
         };
-        let regular = parse(&fonts.regular, px).map_err(|reason| FontError { reason })?;
+        let regular = Face::new(fonts.regular).map_err(|reason| FontError { reason })?;
         let (metrics, baseline) = measure(&regular, px)?;
+        // A styled face that is not a usable font is as good as absent.
+        let styled = |bytes: Option<Vec<u8>>| bytes.and_then(|bytes| Face::new(bytes).ok());
         Ok(GlyphCache {
             faces: Faces {
                 regular,
-                bold: Face::new(fonts.bold),
-                italic: Face::new(fonts.italic),
-                bold_italic: Face::new(fonts.bold_italic),
+                bold: styled(fonts.bold),
+                italic: styled(fonts.italic),
+                bold_italic: styled(fonts.bold_italic),
             },
             px,
             metrics,
@@ -194,108 +220,331 @@ impl GlyphCache {
 
     /// Rasterises `ch` and appends its bitmap to `coverage`.
     fn rasterize(&mut self, ch: char, style: Style) -> CachedGlyph {
-        let (placement, bitmap) = self.faces.get(style, self.px).rasterize(ch, self.px);
+        let face = self.faces.get(style).parsed();
+        let scale = self.px / f32::from(face.units_per_em());
+        let glyph = glyph_of(&face, ch);
+        let advance = f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
+        let outline = Outline::of(&face, glyph, scale);
+        let extent = outline.extent();
+
         let start = self.coverage.len();
-        self.coverage.extend_from_slice(&bitmap);
+        outline.fill(extent, &mut self.coverage);
         CachedGlyph {
             start,
-            width: placement.width,
-            // Not the height the rasteriser reports, so that the bitmap is
-            // certain to hold the rows claimed for it.
-            height: bitmap.len().checked_div(placement.width).unwrap_or(0),
-            bearing: placement.xmin,
-            // `ymin` is how far the bitmap's bottom edge is above the baseline.
-            top: self.baseline - placement.ymin - placement.height as i32,
-            advance: placement.advance_width.round() as i32,
+            width: extent.width,
+            height: extent.height,
+            bearing: extent.left,
+            top: self.baseline + extent.top,
+            advance: advance.round() as i32,
         }
     }
 }
 
-/// The parsed faces of a family.
+/// The faces of a family: the regular one, and whichever of the others the
+/// family has as usable fonts.
 struct Faces {
-    regular: Font,
-    bold: Face,
-    italic: Face,
-    bold_italic: Face,
+    regular: Face,
+    bold: Option<Face>,
+    italic: Option<Face>,
+    bold_italic: Option<Face>,
 }
 
 impl Faces {
-    /// The face to draw `style` in: its own if the family has a usable one,
-    /// otherwise the nearest that it does have.
-    fn get(&mut self, style: Style, px: f32) -> &Font {
+    /// The face to draw `style` in: its own if the family has one, otherwise
+    /// the nearest that it does have.
+    fn get(&self, style: Style) -> &Face {
         let Faces {
             regular,
             bold,
             italic,
             bold_italic,
         } = self;
-        // Best first. Losing the slant changes the look of text less than
-        // losing the weight.
-        let candidates = match style {
-            Style::Regular => [None, None, None],
-            Style::Bold => [Some(bold), None, None],
-            Style::Italic => [Some(italic), None, None],
-            Style::BoldItalic => [Some(bold_italic), Some(bold), Some(italic)],
+        let styled = match style {
+            Style::Regular => None,
+            Style::Bold => bold.as_ref(),
+            Style::Italic => italic.as_ref(),
+            // Best first. Losing the slant changes the look of text less
+            // than losing the weight.
+            Style::BoldItalic => bold_italic.as_ref().or(bold.as_ref()).or(italic.as_ref()),
         };
-        for face in candidates.into_iter().flatten() {
-            if let Some(font) = face.parsed(px) {
-                return font;
-            }
-        }
-        regular
+        styled.unwrap_or(regular)
     }
 }
 
-/// An optional face, parsed only once text needs it.
-enum Face {
-    Absent,
-    Unparsed(Vec<u8>),
-    Parsed(Font),
-}
+/// A font file that is known to hold a font.
+///
+/// Nothing read out of the file is kept beside it. What a glyph needs is
+/// looked up in the file when the glyph is first drawn, so a face costs the
+/// size of its file however many glyphs it has, and nothing to prepare.
+struct Face(Vec<u8>);
 
 impl Face {
-    fn new(bytes: Option<Vec<u8>>) -> Face {
-        bytes.map_or(Face::Absent, Face::Unparsed)
+    /// Fails, with the reason, if `bytes` are not a font. Of a collection of
+    /// fonts, the first is the one used.
+    fn new(bytes: Vec<u8>) -> Result<Face, &'static str> {
+        match ttf_parser::Face::parse(&bytes, 0) {
+            Ok(_) => Ok(Face(bytes)),
+            Err(error) => Err(reason(error)),
+        }
     }
 
-    /// The font, parsing it if this is its first use. A face whose bytes are
-    /// not a usable font is absent from then on.
-    fn parsed(&mut self, px: f32) -> Option<&Font> {
-        if let Face::Unparsed(bytes) = self {
-            *self = parse(bytes, px).map_or(Face::Absent, Face::Parsed);
+    /// The file as a font whose tables can be read.
+    ///
+    /// This only finds where the tables are, in a fraction of a microsecond.
+    /// That is why it is done for every glyph rather than once: the result
+    /// borrows the bytes, and keeping the two together would take `unsafe`.
+    fn parsed(&self) -> ttf_parser::Face<'_> {
+        ttf_parser::Face::parse(&self.0, 0).expect("these bytes parsed in `Face::new`")
+    }
+}
+
+/// Why a file is not a font, to follow "unusable font: ".
+fn reason(error: FaceParsingError) -> &'static str {
+    match error {
+        FaceParsingError::UnknownMagic => "it is not a TrueType or OpenType file",
+        FaceParsingError::FaceIndexOutOfBounds => "it is a collection with no font in it",
+        FaceParsingError::MalformedFont => "it is cut short or damaged",
+        FaceParsingError::NoHeadTable
+        | FaceParsingError::NoHheaTable
+        | FaceParsingError::NoMaxpTable => "it lacks a table that every font has",
+    }
+}
+
+/// The glyph `face` draws `ch` with, which for a character it lacks is its
+/// missing-glyph box.
+fn glyph_of(face: &ttf_parser::Face<'_>, ch: char) -> GlyphId {
+    face.glyph_index(ch).unwrap_or(GlyphId(0))
+}
+
+/// Which pixels a glyph's bitmap covers: `width` columns from `left`, counted
+/// rightwards from the pen position, and `height` rows from `top`, counted
+/// downwards from the baseline.
+#[derive(Clone, Copy, Default)]
+struct Extent {
+    left: i32,
+    top: i32,
+    width: usize,
+    height: usize,
+}
+
+/// A glyph's outline as the straight lines to fill between, each running
+/// from one point of a contour to the next. Coordinates are in pixels, x
+/// growing rightwards from the pen position and y downwards from the
+/// baseline.
+struct Outline {
+    lines: Vec<(Point, Point)>,
+    /// Pixels per font unit.
+    scale: f32,
+    /// Where the contour being traced began, and how far it has got.
+    start: Point,
+    pen: Point,
+}
+
+impl Outline {
+    /// An outline with nothing in it yet, to be traced at `scale` pixels per
+    /// font unit.
+    fn new(scale: f32) -> Outline {
+        let origin = Point { x: 0.0, y: 0.0 };
+        Outline {
+            // Room for most glyphs, so that the list seldom has to grow.
+            lines: Vec::with_capacity(128),
+            scale,
+            start: origin,
+            pen: origin,
         }
-        match self {
-            Face::Parsed(font) => Some(font),
-            _ => None,
+    }
+
+    /// The outline of `glyph` at `scale` pixels per font unit. It has no
+    /// lines if the glyph has no outline, as that of a space has not.
+    fn of(face: &ttf_parser::Face<'_>, glyph: GlyphId, scale: f32) -> Outline {
+        let mut outline = Outline::new(scale);
+        // What this returns is the parser's account of the glyph's bounds,
+        // which nothing here goes by.
+        face.outline_glyph(glyph, &mut outline);
+        outline.close();
+        outline
+    }
+
+    /// The point at (x, y) in font units, where y grows upwards.
+    ///
+    /// It is never further than `REACH` from the pen position either way,
+    /// whatever x and y are, so everything worked out from an outline's
+    /// points is an ordinary number.
+    fn place(&self, x: f32, y: f32) -> Point {
+        let within_reach = |pixels: f32| {
+            if pixels.is_nan() {
+                0.0
+            } else {
+                pixels.clamp(-REACH, REACH)
+            }
+        };
+        Point {
+            x: within_reach(x * self.scale),
+            y: within_reach(-y * self.scale),
+        }
+    }
+
+    /// Continues the contour with a straight line to `to`.
+    fn line(&mut self, to: Point) {
+        self.lines.push((self.pen, to));
+        self.pen = to;
+    }
+
+    /// Continues the contour to `to` along a curve, as straight lines that
+    /// stay within `FLATNESS` of it.
+    ///
+    /// `at` gives the point a fraction of the way along the curve, from 0 at
+    /// the pen to 1 at `to`. `bend` is the greatest length that the curve's
+    /// second derivative reaches.
+    fn curve(&mut self, to: Point, bend: f32, at: impl Fn(f32) -> Point) {
+        // Lines over equal steps of the fraction stray from the curve by at
+        // most `bend / (8 * steps * steps)`.
+        let steps = (bend / (8.0 * FLATNESS)).sqrt().ceil().min(MAX_CURVE_LINES) as usize;
+        for step in 1..steps {
+            self.line(at(step as f32 / steps as f32));
+        }
+        self.line(to);
+    }
+
+    /// The whole pixels the outline lies in, which are none if it has no
+    /// lines or would need more than `MAX_GLYPH_PIXELS`.
+    ///
+    /// Pixel edges are whole numbers of pixels from the pen position and
+    /// from the baseline, so the same edge of a stem, and the foot of every
+    /// letter, is as sharp in one glyph as in the next.
+    fn extent(&self) -> Extent {
+        let mut least = Point {
+            x: f32::INFINITY,
+            y: f32::INFINITY,
+        };
+        let mut greatest = Point {
+            x: f32::NEG_INFINITY,
+            y: f32::NEG_INFINITY,
+        };
+        // Every contour is closed, so each of its points ends a line.
+        for &(_, to) in &self.lines {
+            least = Point {
+                x: least.x.min(to.x),
+                y: least.y.min(to.y),
+            };
+            greatest = Point {
+                x: greatest.x.max(to.x),
+                y: greatest.y.max(to.y),
+            };
+        }
+        let (left, top) = (least.x.floor(), least.y.floor());
+        // Neither is above zero if there are no lines.
+        let width = (greatest.x.ceil() - left) as usize;
+        let height = (greatest.y.ceil() - top) as usize;
+        match width.checked_mul(height) {
+            Some(1..=MAX_GLYPH_PIXELS) => Extent {
+                left: left as i32,
+                top: top as i32,
+                width,
+                height,
+            },
+            _ => Extent::default(),
+        }
+    }
+
+    /// Appends to `coverage` how much of each pixel of `extent` the outline
+    /// covers, row by row: 0 for none of it, 255 for all.
+    fn fill(&self, extent: Extent, coverage: &mut Vec<u8>) {
+        let mut rasterizer = Rasterizer::new(extent.width, extent.height);
+        let corner = Point {
+            x: extent.left as f32,
+            y: extent.top as f32,
+        };
+        for &(from, to) in &self.lines {
+            rasterizer.draw_line(from - corner, to - corner);
+        }
+        coverage.reserve(extent.width * extent.height);
+        // Scaled by a little over 255, so that a covered pixel which adding
+        // up left a hair short of 1 is still 255. The cast stops at 255.
+        rasterizer.for_each_pixel(|_, amount| coverage.push((amount * 255.9) as u8));
+    }
+}
+
+impl OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.close();
+        self.start = self.place(x, y);
+        self.pen = self.start;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.line(self.place(x, y));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let (from, control, to) = (self.pen, self.place(x1, y1), self.place(x, y));
+        // The second derivative is the same all along this kind of curve.
+        let bend = 2.0 * turn(from, control, to);
+        self.curve(to, bend, |t| {
+            between(between(from, control, t), between(control, to, t), t)
+        });
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let (from, first, second) = (self.pen, self.place(x1, y1), self.place(x2, y2));
+        let to = self.place(x, y);
+        // The second derivative moves steadily from the one of these to the
+        // other, so it is longest at an end.
+        let bend = 6.0 * turn(from, first, second).max(turn(first, second, to));
+        self.curve(to, bend, |t| {
+            let (start, middle, end) = (
+                between(from, first, t),
+                between(first, second, t),
+                between(second, to, t),
+            );
+            between(between(start, middle, t), between(middle, end, t), t)
+        });
+    }
+
+    /// Ends the contour where it began. This is also done for a contour the
+    /// font left open, which would otherwise be filled as streaks running to
+    /// the edge of the bitmap.
+    fn close(&mut self) {
+        if self.pen != self.start {
+            self.line(self.start);
         }
     }
 }
 
-/// Parses a font file for drawing at `px` pixels per em.
-fn parse(bytes: &[u8], px: f32) -> Result<Font, &'static str> {
-    let settings = FontSettings {
-        scale: px,
-        // Substitutions such as ligatures need the neighbouring characters,
-        // which a grid of independent cells never supplies.
-        load_substitutions: false,
-        ..FontSettings::default()
-    };
-    Font::from_bytes(bytes, settings)
+/// The point a fraction `t` of the way from `from` to `to`.
+fn between(from: Point, to: Point, t: f32) -> Point {
+    Point {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+    }
+}
+
+/// How sharply a path from `a` through `b` to `c` turns at `b`: twice the
+/// distance from `b` to the point halfway between the other two.
+fn turn(a: Point, b: Point, c: Point) -> f32 {
+    let Point { x, y } = a - b - b + c;
+    (x * x + y * y).sqrt()
 }
 
 /// Derives the grid's geometry from the regular face, along with the
 /// distance from the top of a cell to the baseline.
-fn measure(font: &Font, px: f32) -> Result<(Metrics, i32), FontError> {
+fn measure(face: &Face, px: f32) -> Result<(Metrics, i32), FontError> {
     let unusable = FontError {
         reason: "it has no usable line height or character width",
     };
-    let Some(line) = font.horizontal_line_metrics(px) else {
-        return Err(unusable);
-    };
+    let face = face.parsed();
+    let scale = px / f32::from(face.units_per_em());
+    let (ascent, descent) = (
+        f32::from(face.ascender()) * scale,
+        f32::from(face.descender()) * scale,
+    );
+    let line_height =
+        i32::from(face.ascender()) - i32::from(face.descender()) + i32::from(face.line_gap());
     // '0' stands for a typical character. In a monospace font all of them
     // advance by the same amount.
-    let cell_width = font.metrics('0', px).advance_width.round();
-    let cell_height = line.new_line_size.round();
+    let advance = face.glyph_hor_advance(glyph_of(&face, '0')).unwrap_or(0);
+    let cell_width = (f32::from(advance) * scale).round();
+    let cell_height = (line_height as f32 * scale).round();
     // Phrased so that NaN fails as well.
     if !(cell_width >= 1.0 && cell_height >= 1.0) {
         return Err(unusable);
@@ -303,16 +552,20 @@ fn measure(font: &Font, px: f32) -> Result<(Metrics, i32), FontError> {
 
     // The line gap, and whatever rounding added or removed, is shared
     // between the top and the bottom of the cell.
-    let glyph_height = line.ascent - line.descent;
-    let baseline = ((cell_height - glyph_height) / 2.0 + line.ascent).round();
+    let glyph_height = ascent - descent;
+    let baseline = ((cell_height - glyph_height) / 2.0 + ascent).round();
 
     let stroke = (px / 16.0).round().max(1.0);
     // Lines must end inside the cell even in a font with odd metrics.
     let lowest_top = (cell_height - stroke).max(0.0);
     // Halfway down the room left for descenders.
-    let underline_top = baseline + (-line.descent / 2.0).round().max(1.0);
+    let underline_top = baseline + (-descent / 2.0).round().max(1.0);
     // Through the middle of the lower-case letters.
-    let x_height = font.metrics('x', px).bounds.height;
+    let x_height = face
+        .glyph_bounding_box(glyph_of(&face, 'x'))
+        .map_or(0.0, |bounds| {
+            (f32::from(bounds.y_max) - f32::from(bounds.y_min)) * scale
+        });
     let strikethrough_top = (baseline - (x_height + stroke) / 2.0).round();
 
     let metrics = Metrics {
@@ -496,5 +749,139 @@ mod tests {
         let mut cache = GlyphCache::new(fonts, 16.0).expect("the system font is usable");
         let bold = cache.glyph('H', Style::Bold, 1).coverage.to_vec();
         assert_eq!(cache.glyph('H', Style::BoldItalic, 1).coverage, bold);
+    }
+
+    /// The outline of a rectangle with corners at (left, bottom) and
+    /// (right, top) in font units, traced at one pixel per unit.
+    fn rectangle(left: f32, bottom: f32, right: f32, top: f32) -> Outline {
+        let mut outline = Outline::new(1.0);
+        outline.move_to(left, bottom);
+        outline.line_to(left, top);
+        outline.line_to(right, top);
+        outline.line_to(right, bottom);
+        outline.close();
+        outline
+    }
+
+    /// The bitmap of `outline`, with where it goes.
+    fn filled(outline: &Outline) -> (Extent, Vec<u8>) {
+        let (extent, mut coverage) = (outline.extent(), Vec::new());
+        outline.fill(extent, &mut coverage);
+        assert_eq!(coverage.len(), extent.width * extent.height);
+        (extent, coverage)
+    }
+
+    #[test]
+    fn an_outline_on_pixel_edges_fills_exactly_its_pixels() {
+        // Two pixels right of the pen and one above the baseline, 3 by 2.
+        let (extent, coverage) = filled(&rectangle(2.0, 1.0, 5.0, 3.0));
+        assert_eq!((extent.left, extent.top), (2, -3));
+        assert_eq!((extent.width, extent.height), (3, 2));
+        assert_eq!(coverage, [255; 6]);
+    }
+
+    #[test]
+    fn a_pixel_is_covered_by_as_much_as_the_outline_has_of_it() {
+        // Half a pixel in from each edge of a block of 3 by 3 pixels.
+        let (extent, coverage) = filled(&rectangle(0.5, -1.5, 2.5, 0.5));
+        assert_eq!((extent.left, extent.top), (0, -1));
+        assert_eq!((extent.width, extent.height), (3, 3));
+        let (corner, edge, middle) = (coverage[0], coverage[1], coverage[4]);
+        assert!((63..=64).contains(&corner), "{coverage:?}");
+        assert!((127..=128).contains(&edge), "{coverage:?}");
+        assert_eq!(middle, 255);
+        let rows = [[corner, edge, corner], [edge, middle, edge]];
+        assert_eq!(coverage, [rows[0], rows[1], rows[0]].concat());
+    }
+
+    #[test]
+    fn a_contour_left_open_is_closed() {
+        let mut outline = Outline::new(1.0);
+        outline.move_to(0.0, 0.0);
+        outline.line_to(0.0, 2.0);
+        outline.line_to(2.0, 0.0);
+        // The next contour begins without the first having been ended.
+        outline.move_to(5.0, 5.0);
+        assert_eq!(outline.lines.len(), 3);
+        let (first, last) = (outline.lines[0], outline.lines[2]);
+        assert_eq!(last.1, first.0, "the contour ends away from its start");
+    }
+
+    #[test]
+    fn an_outline_too_large_to_draw_has_no_pixels() {
+        let side = (MAX_GLYPH_PIXELS as f32).sqrt();
+        let (extent, coverage) = filled(&rectangle(0.0, 0.0, side, side));
+        assert_eq!(coverage.len(), MAX_GLYPH_PIXELS);
+        assert_eq!(extent.width * extent.height, MAX_GLYPH_PIXELS);
+
+        let (extent, coverage) = filled(&rectangle(0.0, 0.0, side + 1.0, side));
+        assert_eq!((extent.width, extent.height), (0, 0));
+        assert!(coverage.is_empty());
+        // So large that the number of its pixels cannot even be counted.
+        let (extent, _) = filled(&rectangle(-1e30, -1e30, 1e30, 1e30));
+        assert_eq!((extent.width, extent.height), (0, 0));
+    }
+
+    /// How far `point` is from the nearest of the outline's lines.
+    fn distance(outline: &Outline, point: Point) -> f32 {
+        let from_line = |&(from, to): &(Point, Point)| {
+            let (along, across) = (to - from, point - from);
+            let length_squared = along.x * along.x + along.y * along.y;
+            let t = ((across.x * along.x + across.y * along.y) / length_squared).clamp(0.0, 1.0);
+            let Point { x, y } = point - between(from, to, t);
+            (x * x + y * y).sqrt()
+        };
+        let distances = outline.lines.iter().map(from_line);
+        distances.fold(f32::INFINITY, f32::min)
+    }
+
+    #[test]
+    fn curves_are_followed_closely() {
+        // Small and large, since a larger curve needs more lines.
+        for scale in [0.5, 4.0, 64.0] {
+            let (from, first, second, to) = ((0.0, 0.0), (0.0, 6.0), (5.0, 9.0), (10.0, 2.0));
+            let place = |(x, y): (f32, f32)| Point {
+                x: x * scale,
+                y: -y * scale,
+            };
+            let (a, b, c, d) = (place(from), place(first), place(second), place(to));
+
+            let mut quadratic = Outline::new(scale);
+            quadratic.move_to(from.0, from.1);
+            quadratic.quad_to(first.0, first.1, to.0, to.1);
+            let mut cubic = Outline::new(scale);
+            cubic.move_to(from.0, from.1);
+            cubic.curve_to(first.0, first.1, second.0, second.1, to.0, to.1);
+
+            for step in 0..=1000 {
+                let t = step as f32 / 1000.0;
+                let on_quadratic = between(between(a, b, t), between(b, d, t), t);
+                let on_cubic = {
+                    let (start, middle) = (between(a, b, t), between(b, c, t));
+                    let end = between(c, d, t);
+                    between(between(start, middle, t), between(middle, end, t), t)
+                };
+                // A little is allowed for the arithmetic of this check.
+                let allowed = FLATNESS + 1e-3;
+                assert!(distance(&quadratic, on_quadratic) <= allowed, "{scale} {t}");
+                assert!(distance(&cubic, on_cubic) <= allowed, "{scale} {t}");
+            }
+            // And not with far more lines than that takes.
+            assert!(quadratic.lines.len() <= 2 + (40.0 * scale.sqrt()) as usize);
+            assert!(cubic.lines.len() <= 2 + (40.0 * scale.sqrt()) as usize);
+        }
+    }
+
+    #[test]
+    fn a_curve_of_any_size_is_a_limited_number_of_lines() {
+        let mut outline = Outline::new(1.0);
+        outline.move_to(0.0, 0.0);
+        outline.quad_to(1e9, 1e9, 2e9, 0.0);
+        outline.curve_to(1e9, -1e9, f32::INFINITY, f32::NAN, 0.0, 0.0);
+        assert!(outline.lines.len() <= 2 * MAX_CURVE_LINES as usize);
+        // Nothing of it can be drawn, and nothing goes wrong trying.
+        let (extent, coverage) = filled(&outline);
+        assert_eq!((extent.width, extent.height), (0, 0));
+        assert!(coverage.is_empty());
     }
 }

@@ -74,9 +74,8 @@ impl Renderer {
     /// Creates a renderer that draws `fonts` at `font_px` pixels per em, a
     /// size that is first brought into the range 4 to 256.
     ///
-    /// Fails if the regular face is not a usable font. This parses that face,
-    /// which takes several milliseconds; the bold and italic faces are parsed
-    /// when text first needs them.
+    /// Fails if the regular face is not a usable font. Nothing else is done
+    /// with the fonts until text is drawn, so this takes microseconds.
     pub fn new(fonts: Fonts, font_px: f32, theme: Theme) -> Result<Self, FontError> {
         Ok(Renderer {
             theme,
