@@ -40,6 +40,7 @@ mod normal;
 mod pane;
 mod session;
 mod strip;
+mod tabs;
 mod window;
 
 use std::ffi::OsString;
