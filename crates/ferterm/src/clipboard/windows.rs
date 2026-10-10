@@ -33,7 +33,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GlobalFree, HGLOBAL};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     SetClipboardData,
@@ -66,9 +66,10 @@ const OPEN_PAUSE: Duration = Duration::from_millis(5);
 ///
 /// # Errors
 ///
-/// Fails if another program keeps the clipboard open for longer than a moment,
-/// or if Windows does not take the text, for lack of memory for example. In
-/// the second case the clipboard may be left empty.
+/// `ResourceBusy` means that another program kept the clipboard open for
+/// longer than a moment; nothing has changed then. Any other error means that
+/// Windows did not take the text, for lack of memory for example. The
+/// clipboard may then be left empty.
 pub fn set_text(text: &str) -> io::Result<()> {
     // The block is made first, so that the clipboard is open no longer than it
     // takes to exchange its content.
@@ -92,8 +93,9 @@ pub fn set_text(text: &str) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Fails if another program keeps the clipboard open for longer than a moment,
-/// or if the clipboard announces text that it then does not provide.
+/// `ResourceBusy` means that another program kept the clipboard open for
+/// longer than a moment. Any other error means that the clipboard announces
+/// text and then does not provide it.
 pub fn get_text() -> io::Result<String> {
     // The clipboard is closed again at the end of this statement: the text is
     // only copied while it is open, and converted afterwards.
@@ -127,7 +129,8 @@ impl Clipboard {
                 0 => Err(io::Error::last_os_error()),
                 _ => Ok(()),
             }
-        })?;
+        })
+        .map_err(busy_if_denied)?;
         Ok(Self { _in_use: in_use })
     }
 
@@ -233,6 +236,18 @@ impl Drop for Block {
         // again.
         unsafe { GlobalFree(self.0) };
     }
+}
+
+/// Says what a failure to open the clipboard means. "Access denied" is what
+/// Windows answers while another program has the clipboard open.
+fn busy_if_denied(err: io::Error) -> io::Error {
+    if err.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+        return err;
+    }
+    io::Error::new(
+        io::ErrorKind::ResourceBusy,
+        "another program is keeping the clipboard open",
+    )
 }
 
 /// Calls `attempt` until it succeeds, at most `OPEN_ATTEMPTS` times and with a
@@ -541,6 +556,19 @@ mod tests {
         for text in ["", "one line", "two\r\nlines\r\n", "é 中 😀 𝄞 🦀"] {
             assert_eq!(decode(&encode(text)), text);
         }
+    }
+
+    #[test]
+    fn a_clipboard_that_is_open_elsewhere_is_reported_as_busy() {
+        let denied = io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
+        assert_eq!(busy_if_denied(denied).kind(), io::ErrorKind::ResourceBusy);
+    }
+
+    #[test]
+    fn other_failures_to_open_are_reported_as_they_are() {
+        // The number of "not enough memory", which is no sign of being busy.
+        let other = busy_if_denied(io::Error::from_raw_os_error(8));
+        assert_eq!(other.raw_os_error(), Some(8));
     }
 
     #[test]

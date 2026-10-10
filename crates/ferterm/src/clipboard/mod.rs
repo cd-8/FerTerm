@@ -18,8 +18,9 @@
 //! - A clipboard without text, be it empty or holding a picture or files, is
 //!   not an error. `get_text` returns an empty string.
 //! - Another program may be using the clipboard at that very moment. Both
-//!   functions wait for it, for some tens of milliseconds at most, and fail
-//!   only if the clipboard is still not free then.
+//!   functions wait for it, for some tens of milliseconds at most. Only if the
+//!   clipboard is still not free then do they fail, with an error of the kind
+//!   `ResourceBusy`.
 //! - No window is needed, and the functions may be called from any thread.
 //!
 //! Each platform has its own implementation of the same functions, chosen at
