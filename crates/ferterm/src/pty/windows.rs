@@ -425,8 +425,16 @@ impl PseudoConsole {
 
 impl Drop for PseudoConsole {
     fn drop(&mut self) {
+        // Tests can ask for a close that blocks the way it does on older versions
+        // of Windows, whatever this one does.
+        #[cfg(test)]
+        let host = tests::host_to_wait_for(self.0);
         // SAFETY: the console is open, owned by `self` and not used again.
         unsafe { ClosePseudoConsole(self.0) };
+        #[cfg(test)]
+        if let Some(host) = host {
+            host.wait(Duration::MAX);
+        }
     }
 }
 
@@ -685,9 +693,13 @@ mod tests {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Instant;
 
-    use windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT;
+    use windows_sys::Win32::Foundation::{
+        DUPLICATE_SAME_ACCESS, DuplicateHandle, STATUS_CONTROL_C_EXIT,
+    };
     use windows_sys::Win32::System::Console::FreeConsole;
-    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetExitCodeProcess, GetProcessId,
+    };
 
     /// Longer than any step of a test should take, even on a busy machine.
     const TIMEOUT: Duration = Duration::from_secs(30);
@@ -701,7 +713,73 @@ mod tests {
     }
 
     fn spawn(shell: &Shell) -> (Pty, PtyReader) {
-        Pty::spawn(shell, Size::new(80, 24)).unwrap()
+        spawn_closing(Close::Native, shell)
+    }
+
+    /// How closing the console behaves in a test session.
+    #[derive(Clone, Copy, Debug)]
+    enum Close {
+        /// The way this version of Windows does it.
+        Native,
+        /// Not returning until the console host has exited, the way older
+        /// versions of Windows do it. Emulated where the system does not.
+        Blocking,
+    }
+
+    /// Runs `test` once for each way of closing the console.
+    fn with_each_close(test: impl Fn(Close)) {
+        for close in [Close::Native, Close::Blocking] {
+            // Shown only if the test fails.
+            println!("with a {close:?} close:");
+            test(close);
+        }
+    }
+
+    /// The open consoles whose close has to block.
+    static BLOCKING_CLOSES: Mutex<Vec<HPCON>> = Mutex::new(Vec::new());
+
+    fn spawn_closing(close: Close, shell: &Shell) -> (Pty, PtyReader) {
+        let (pty, reader) = Pty::spawn(shell, Size::new(80, 24)).unwrap();
+        if let Close::Blocking = close {
+            // While this lock is held the watcher cannot close the console, so
+            // the console is either listed in time or closed already.
+            if let Some(console) = pty.session.console().as_ref() {
+                assert!(
+                    console_host(console.0).is_some(),
+                    "the console host cannot be found, so a blocking close cannot be emulated"
+                );
+                BLOCKING_CLOSES.lock().unwrap().push(console.0);
+            }
+        }
+        (pty, reader)
+    }
+
+    /// Called just before a console is closed. Returns the console host process
+    /// if the close has to wait for it to exit.
+    pub(super) fn host_to_wait_for(console: HPCON) -> Option<Handle> {
+        let mut blocking = BLOCKING_CLOSES.lock().unwrap();
+        let listed = blocking.iter().position(|&listed| listed == console)?;
+        blocking.swap_remove(listed);
+        console_host(console)
+    }
+
+    /// The console host process behind an open pseudoconsole.
+    fn console_host(console: HPCON) -> Option<Handle> {
+        // SAFETY: this relies on something Windows does not document, though it
+        // has not changed since pseudoconsoles were introduced and is public in
+        // Microsoft's terminal sources: the value points to three handles, the
+        // third being the console host process. The handle is only duplicated,
+        // and the copy is checked to be a process.
+        unsafe {
+            let host = *(console as *const HANDLE).add(2);
+            let this = GetCurrentProcess();
+            let mut copy = ptr::null_mut();
+            if DuplicateHandle(this, host, this, &mut copy, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+                return None;
+            }
+            let copy = Handle(copy);
+            (GetProcessId(copy.0) != 0).then_some(copy)
+        }
     }
 
     /// Runs `step` on another thread and fails the test if it does not finish
@@ -732,27 +810,34 @@ mod tests {
 
     #[test]
     fn output_ends_once_the_child_has_exited() {
-        let (_pty, reader) = spawn(&shell("cmd.exe", &["/c", "echo", "hello"]));
-        assert!(read_to_end(reader).contains("hello"));
+        with_each_close(|close| {
+            let (_pty, reader) = spawn_closing(close, &shell("cmd.exe", &["/c", "echo", "hello"]));
+            assert!(read_to_end(reader).contains("hello"));
+        });
     }
 
     #[test]
     fn all_output_arrives_before_the_end() {
-        let count = "for /l %i in (1,1,3000) do @echo line%i";
-        let (_pty, reader) = spawn(&shell("cmd.exe", &["/c", count]));
-        let output = read_to_end(reader);
-        assert!(output.contains("line1\r"), "the first line is missing");
-        assert!(output.contains("line3000"), "the last line is missing");
+        with_each_close(|close| {
+            let count = "for /l %i in (1,1,3000) do @echo line%i";
+            let (_pty, reader) = spawn_closing(close, &shell("cmd.exe", &["/c", count]));
+            let output = read_to_end(reader);
+            assert!(output.contains("line1\r"), "the first line is missing");
+            assert!(output.contains("line3000"), "the last line is missing");
+        });
     }
 
     #[test]
     fn written_input_reaches_the_child() {
-        let (mut pty, reader) = spawn(&shell("cmd.exe", &[]));
-        // `cmd` drops the caret when it runs the command, so the marker without
-        // one is the command's output and not the echo of what was typed.
-        pty.write_all(b"echo marker^123\r\n").unwrap();
-        pty.write_all(b"exit\r\n").unwrap();
-        assert!(read_to_end(reader).contains("marker123"));
+        with_each_close(|close| {
+            let (mut pty, reader) = spawn_closing(close, &shell("cmd.exe", &[]));
+            // `cmd` drops the caret when it runs the command, so the marker
+            // without one is the command's output and not the echo of what was
+            // typed.
+            pty.write_all(b"echo marker^123\r\n").unwrap();
+            pty.write_all(b"exit\r\n").unwrap();
+            assert!(read_to_end(reader).contains("marker123"));
+        });
     }
 
     #[test]
@@ -793,8 +878,8 @@ mod tests {
     }
 
     /// Starts an interactive `cmd` and waits until it is taking input.
-    fn spawn_idle() -> (Pty, PtyReader) {
-        let (mut pty, reader) = spawn(&shell("cmd.exe", &[]));
+    fn spawn_idle(close: Close) -> (Pty, PtyReader) {
+        let (mut pty, reader) = spawn_closing(close, &shell("cmd.exe", &[]));
         pty.write_all(b"echo rea^dy\r\n").unwrap();
         (pty, read_until(reader, "ready"))
     }
@@ -802,9 +887,9 @@ mod tests {
     /// Starts a child that prints without end and waits until it has begun.
     /// Unless its output is read it soon blocks, with every buffer on the way
     /// full.
-    fn spawn_flood() -> (Pty, PtyReader) {
+    fn spawn_flood(close: Close) -> (Pty, PtyReader) {
         let forever = "for /l %i in () do @echo flooding the terminal";
-        let (pty, reader) = spawn(&shell("cmd.exe", &["/c", forever]));
+        let (pty, reader) = spawn_closing(close, &shell("cmd.exe", &["/c", forever]));
         (pty, read_until(reader, "flooding"))
     }
 
@@ -853,40 +938,48 @@ mod tests {
 
     #[test]
     fn dropping_the_pty_closes_an_idle_child_and_ends_its_output() {
-        let (pty, reader) = spawn_idle();
-        assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
-        read_to_end(reader);
+        with_each_close(|close| {
+            let (pty, reader) = spawn_idle(close);
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+            read_to_end(reader);
+        });
     }
 
     #[test]
     fn dropping_the_pty_closes_a_child_whose_output_is_being_read() {
-        let (pty, reader) = spawn_flood();
-        let (done, output) = mpsc::channel();
-        thread::spawn(move || done.send(read_to_end(reader)));
-        assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
-        output
-            .recv_timeout(TIMEOUT)
-            .expect("the output did not end");
+        with_each_close(|close| {
+            let (pty, reader) = spawn_flood(close);
+            let (done, output) = mpsc::channel();
+            thread::spawn(move || done.send(read_to_end(reader)));
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+            output
+                .recv_timeout(TIMEOUT)
+                .expect("the output did not end");
+        });
     }
 
     #[test]
     fn dropping_the_pty_closes_a_child_blocked_on_output_nobody_reads() {
-        let (pty, reader) = spawn_flood();
-        let_output_pile_up();
-        // A child that could not be told to close would be stopped by force and
-        // exit with a different code.
-        assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
-        // The reader was there all along without reading. All that is left for it
-        // is the end of the stream.
-        read_to_end(reader);
+        with_each_close(|close| {
+            let (pty, reader) = spawn_flood(close);
+            let_output_pile_up();
+            // A child that could not be told to close would be stopped by force
+            // and exit with a different code.
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+            // The reader was there all along without reading. All that is left
+            // for it is the end of the stream.
+            read_to_end(reader);
+        });
     }
 
     #[test]
     fn dropping_the_pty_closes_a_child_whose_reader_is_gone() {
-        let (pty, reader) = spawn_flood();
-        let_output_pile_up();
-        drop(reader);
-        assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+        with_each_close(|close| {
+            let (pty, reader) = spawn_flood(close);
+            let_output_pile_up();
+            drop(reader);
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+        });
     }
 
     #[test]
@@ -894,11 +987,13 @@ mod tests {
         // A child that is still starting may be closed with its console, fail to
         // start without one, or miss the close and be stopped by force. Whichever
         // it is, it must not survive.
-        for _ in 0..5 {
-            let (pty, reader) = spawn(&shell("cmd.exe", &[]));
-            drop_and_wait_for_the_child(pty);
-            read_to_end(reader);
-        }
+        with_each_close(|close| {
+            for _ in 0..3 {
+                let (pty, reader) = spawn_closing(close, &shell("cmd.exe", &[]));
+                drop_and_wait_for_the_child(pty);
+                read_to_end(reader);
+            }
+        });
     }
 
     #[test]
@@ -920,12 +1015,51 @@ mod tests {
 
     #[test]
     fn dropping_the_pty_after_the_child_has_exited_is_harmless() {
-        let (pty, reader) = spawn(&shell("cmd.exe", &["/c", "echo", "hello"]));
+        with_each_close(|close| {
+            let (pty, reader) = spawn_closing(close, &shell("cmd.exe", &["/c", "echo", "hello"]));
+            let session = Arc::clone(&pty.session);
+            assert!(within_timeout("waiting for the child", move || {
+                session.process.wait(TIMEOUT / 2)
+            }));
+            within_timeout("dropping the Pty", move || drop(pty));
+            read_to_end(reader);
+        });
+    }
+
+    #[test]
+    fn an_emulated_blocking_close_waits_for_unread_output() {
+        // The tests above prove little unless a `Close::Blocking` close really
+        // does block while the console host is stuck with output.
+        let (pty, reader) = spawn_flood(Close::Blocking);
+        let_output_pile_up();
         let session = Arc::clone(&pty.session);
-        assert!(within_timeout("waiting for the child", move || {
-            session.process.wait(TIMEOUT / 2)
-        }));
-        within_timeout("dropping the Pty", move || drop(pty));
+        let (done, closed) = mpsc::channel();
+        thread::spawn(move || {
+            session.close_console();
+            let _ = done.send(());
+        });
+        assert!(
+            closed.recv_timeout(Duration::from_secs(1)).is_err(),
+            "the close returned with output still unread"
+        );
+        read_to_end(reader);
+        closed
+            .recv_timeout(TIMEOUT)
+            .expect("the close did not return");
+        drop(pty);
+    }
+
+    #[test]
+    fn both_halves_can_move_to_another_thread() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Pty>();
+        assert_send::<PtyReader>();
+    }
+
+    #[test]
+    fn the_default_shell_runs_until_told_to_exit() {
+        let (mut pty, reader) = spawn(&Shell::platform_default());
+        pty.write_all(b"exit\r").unwrap();
         read_to_end(reader);
     }
 
