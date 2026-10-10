@@ -269,7 +269,9 @@ pub enum BindError {
         /// The keys that were to be bound, as given.
         keys: String,
         /// The binding in the way, in key notation. When there are several,
-        /// the one bound first.
+        /// the one bound first. Once a binding has been unbound it can be
+        /// a later one, behind the keys the unbound one started with; it
+        /// is still the same one every time.
         existing: String,
     },
 }
@@ -749,8 +751,8 @@ mod tests {
         assert_eq!(feed(&mut keymap, Mode::Normal, "x"), Outcome::Command(QUIT));
     }
 
-    /// A conflict names the binding that was made first. Taking a binding
-    /// away must not shuffle the ones that stay.
+    /// A conflict names the first binding in the way. Taking a binding away
+    /// must not shuffle the ones that stay behind the same keys.
     #[test]
     fn unbinding_keeps_the_order_of_the_other_bindings() {
         let mut keymap = normal(&[("g a", TOP), ("g b", DOWN), ("g c", QUIT)]);
@@ -764,6 +766,18 @@ mod tests {
             keymap.bind(Mode::Normal, "g", TOP),
             Err(conflict("g", "g c"))
         );
+
+        // A prefix keeps its place for as long as a binding is behind it.
+        // The binding named here is therefore not the oldest that is left,
+        // `g b`, but it is the same one every time.
+        let mut keymap = normal(&[("g a x", TOP), ("g b", DOWN), ("g a y", QUIT)]);
+        assert_eq!(keymap.unbind(Mode::Normal, "g a x"), Ok(Some(TOP)));
+        for _ in 0..2 {
+            assert_eq!(
+                keymap.bind(Mode::Normal, "g", TOP),
+                Err(conflict("g", "g a y"))
+            );
+        }
     }
 
     /// What a refused binding names as being in the way can be unbound as it
