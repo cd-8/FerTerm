@@ -117,6 +117,11 @@ impl Damage {
 /// those lines fall off the far end of scrollback. Scrollback belongs to the
 /// main screen: while the child uses the alternate screen, as full-screen
 /// programs do, the viewport stays on the live screen.
+///
+/// Every line held also has a number that does not depend on where the
+/// viewport is and that it keeps while output arrives: see `lines`. A place
+/// to come back to later, such as the end of a selection, is a `Point` on a
+/// numbered line.
 pub struct Terminal {
     interpreter: Interpreter,
     emulator: Emulator,
@@ -192,6 +197,11 @@ impl Terminal {
     /// below `lines().start` is that of a line that is gone. Only a screen
     /// made shorter loses lines at the end, the rows below the cursor, and
     /// the rows that are added there later take their numbers.
+    ///
+    /// A line in scrollback no longer changes, unless a resize cuts or pads
+    /// it. A line on the live screen is a row that the child can still write
+    /// to: its number stays with it as the screen scrolls, but not with text
+    /// that the child moves from one row to another.
     ///
     /// The alternate screen has no scrollback: while the child uses it, the
     /// lines held are its rows alone, numbered after every line held before.
