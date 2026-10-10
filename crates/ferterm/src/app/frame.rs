@@ -75,7 +75,8 @@ pub struct Frame {
     /// The cursor the pixels show, if they show one: the overlay's or the
     /// shell's.
     cursor: Option<Cursor>,
-    /// The highlight the pixels show on each cell of the grid.
+    /// The highlight the pixels show on each cell of the grid: what the runs
+    /// of `shown` come to there.
     marks: Marks,
 
     // What follows is working memory of a draw, kept from one to the next
@@ -205,7 +206,7 @@ impl Frame {
                 let cells = terminal.row(row);
                 let cells = &cells[..cells.len().min(usize::from(cols))];
                 let (marks, scratch) = (self.marks.row(row), &mut self.row_marks);
-                draw_cells(&mut self.renderer, &mut canvas, top, cells, marks, scratch);
+                draw_marked(&mut self.renderer, &mut canvas, top, cells, marks, scratch);
                 let cursor = cursor.filter(|cursor| cursor.row == row);
                 (cells, cursor.map(|cursor| (cursor.col, cursor.shape)))
             };
@@ -251,13 +252,16 @@ impl Frame {
             self.cursor = cursor;
         }
 
-        // Compared as marks and not as lists of runs, so that only rows that
-        // look different count. The marks follow the size of the grid too.
-        mem::swap(&mut self.marks, &mut self.old_marks);
-        self.marks.set(grid, &overlay.highlights);
-        let (marks, old_marks) = (&self.marks, &self.old_marks);
-        let changed = (0..rows).filter(|&row| marks.row(row) != old_marks.row(row));
-        changed.for_each(&mut mark);
+        // The marks are what the runs come to on the grid, whose size only
+        // changes when everything is repainted. Rows are compared as marks
+        // and not as runs, so that only those that look different count.
+        if self.stale || overlay.highlights != self.shown.highlights {
+            mem::swap(&mut self.marks, &mut self.old_marks);
+            self.marks.set(grid, &overlay.highlights);
+            let (marks, old_marks) = (&self.marks, &self.old_marks);
+            let changed = (0..rows).filter(|&row| marks.row(row) != old_marks.row(row));
+            changed.for_each(&mut mark);
+        }
 
         if overlay.prompt != self.shown.prompt {
             // The prompt is on the last row.
@@ -312,7 +316,7 @@ fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
 ///
 /// A double-width character is highlighted whole, in the stronger of what
 /// its two cells are marked with. `scratch` is working memory.
-fn draw_cells(
+fn draw_marked(
     renderer: &mut Renderer,
     canvas: &mut Canvas<'_>,
     top: i32,
@@ -786,12 +790,17 @@ mod tests {
             return;
         };
         terminal.advance(b"text");
-        let overlay = cursor_at(2, 0);
-        frame.draw(&mut terminal, &overlay);
-        mark_everything(&mut frame);
-        frame.draw(&mut terminal, &overlay);
-        frame.draw(&mut terminal, &overlay.clone());
-        assert!(all(&frame.pixels, MARK));
+        let without_prompt = Overlay {
+            prompt: None,
+            ..full_overlay()
+        };
+        for overlay in [cursor_at(2, 0), without_prompt, full_overlay()] {
+            frame.draw(&mut terminal, &overlay);
+            mark_everything(&mut frame);
+            frame.draw(&mut terminal, &overlay);
+            frame.draw(&mut terminal, &overlay.clone());
+            assert!(all(&frame.pixels, MARK), "{overlay:?}");
+        }
     }
 
     #[test]
@@ -1100,6 +1109,20 @@ mod tests {
         assert!(all(&margins(&frame), background()));
         assert!(all(&row(&frame, 1), background()));
         assert!(all(&row(&frame, 2), found));
+
+        // And when it has grown, with its terminal: more of the runs shows.
+        let grid = Size::new(30, 6);
+        let (width, height) = frame.size_of(grid);
+        frame.resize(width + 5, height + 3);
+        terminal.resize(grid);
+        frame.draw(&mut terminal, &overlay);
+        assert!(all(&margins(&frame), background()));
+        assert!(all(&cell(&frame, 17, 1), background()));
+        assert!(all(&cell(&frame, 29, 1), found));
+        assert!(all(&row(&frame, 2), found));
+        assert!(all(&cell(&frame, 19, 4), found));
+        assert!(all(&cell(&frame, 20, 4), background()));
+        assert!(all(&row(&frame, 5), background()));
     }
 
     #[test]
