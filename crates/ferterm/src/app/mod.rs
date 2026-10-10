@@ -31,6 +31,7 @@
 //! mouse ─► View ─► a button of the strip, or the window moved or resized; never the shell
 //! ```
 
+mod area;
 mod args;
 mod frame;
 mod keys;
