@@ -59,9 +59,11 @@ pub enum HighlightKind {
 /// Turns cells into pixels, in one font at one size and with one theme.
 ///
 /// A character's glyph is rasterised the first time it is drawn in a given
-/// style (regular, bold, italic or bold italic) and then kept for as long as
-/// the renderer lives, so drawing text that has been seen before only copies
-/// pixels. Nothing is ever dropped from that cache.
+/// style (regular, bold, italic or bold italic) and then kept, so drawing
+/// text that has been seen before only copies pixels. The glyphs kept never
+/// take more than a few megabytes: output with tens of thousands of distinct
+/// characters makes the renderer drop them all and rasterise again what is
+/// drawn from then on.
 ///
 /// A character the font lacks is drawn as the font's missing-glyph box; no
 /// other font is consulted.

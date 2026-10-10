@@ -17,6 +17,17 @@ use super::fonts::Fonts;
 const MIN_FONT_PX: f32 = 4.0;
 const MAX_FONT_PX: f32 = 256.0;
 
+/// How many bytes of glyphs the cache holds before it is emptied to start
+/// again: their bitmaps, and the record of each glyph outside printable
+/// ASCII. The memory taken can be up to about twice this, because of how
+/// buffers grow.
+///
+/// At 16 pixels per em it is room for some twenty-five thousand glyphs of a
+/// Latin font, or half as many ideographs, and ordinary use fills a few
+/// hundredths of it. A screen with more distinct characters than fit is
+/// still drawn right, only slowly, as glyphs are rasterised over and over.
+const MAX_CACHED_BYTES: usize = 4 << 20;
+
 /// The most pixels one glyph's bitmap may have. A glyph that needs more is
 /// drawn as nothing. Even at the largest font size this is a few times the
 /// size of a character two cells wide, so only a damaged font has one.
@@ -100,11 +111,13 @@ pub(super) struct Glyph<'a> {
     pub coverage: &'a [u8],
 }
 
-/// Every glyph drawn so far, each rasterised once.
+/// The glyphs drawn so far, kept so that each is rasterised once.
 ///
 /// A character is rasterised the first time it is asked for in a style and
-/// kept for the life of the cache; nothing is ever evicted. A character the
-/// font lacks yields the font's missing-glyph box, or nothing if it has none.
+/// then kept. Nothing is dropped until the cache holds `MAX_CACHED_BYTES`,
+/// and then everything is, to be rasterised again as it is next asked for. A
+/// character the font lacks yields the font's missing-glyph box, or nothing
+/// if it has none.
 pub(super) struct GlyphCache {
     faces: Faces,
     px: f32,
@@ -135,6 +148,9 @@ struct CachedGlyph {
     /// cells to be.
     advance: i32,
 }
+
+/// What the record of one glyph outside printable ASCII takes.
+const ENTRY_BYTES: usize = size_of::<((char, Style), CachedGlyph)>();
 
 /// Printable ASCII: the characters whose glyphs are found by index rather
 /// than by hashing, because they are most of what a terminal shows.
@@ -218,7 +234,8 @@ impl GlyphCache {
         }
     }
 
-    /// Rasterises `ch` and appends its bitmap to `coverage`.
+    /// Rasterises `ch` and appends its bitmap to `coverage`, after emptying
+    /// the cache if it has no room left for another glyph.
     fn rasterize(&mut self, ch: char, style: Style) -> CachedGlyph {
         let face = self.faces.get(style).parsed();
         let scale = self.px / f32::from(face.units_per_em());
@@ -227,6 +244,11 @@ impl GlyphCache {
         let outline = Outline::of(&face, glyph, scale);
         let extent = outline.extent();
 
+        // One glyph is far smaller than the whole cache may be, so an empty
+        // cache always has room.
+        if self.held() + ENTRY_BYTES + extent.width * extent.height > MAX_CACHED_BYTES {
+            self.clear();
+        }
         let start = self.coverage.len();
         outline.fill(extent, &mut self.coverage);
         CachedGlyph {
@@ -237,6 +259,19 @@ impl GlyphCache {
             top: self.baseline + extent.top,
             advance: advance.round() as i32,
         }
+    }
+
+    /// How many bytes of glyphs the cache holds, counted as
+    /// `MAX_CACHED_BYTES` counts them.
+    fn held(&self) -> usize {
+        self.coverage.len() + self.others.len() * ENTRY_BYTES
+    }
+
+    /// Forgets every glyph and gives back the memory they took.
+    fn clear(&mut self) {
+        self.ascii.fill(None);
+        self.others = HashMap::new();
+        self.coverage = Vec::new();
     }
 }
 
@@ -749,6 +784,37 @@ mod tests {
         let mut cache = GlyphCache::new(fonts, 16.0).expect("the system font is usable");
         let bold = cache.glyph('H', Style::Bold, 1).coverage.to_vec();
         assert_eq!(cache.glyph('H', Style::BoldItalic, 1).coverage, bold);
+    }
+
+    #[test]
+    fn a_full_cache_is_emptied_and_filled_again() {
+        // At the largest size, a few hundred glyphs are more than it holds.
+        let Some(mut cache) = system_cache(MAX_FONT_PX) else {
+            return;
+        };
+        let first = cache.glyph('A', Style::Regular, 1).coverage.to_vec();
+        assert!(!first.is_empty());
+
+        let styles = [
+            Style::Regular,
+            Style::Bold,
+            Style::Italic,
+            Style::BoldItalic,
+        ];
+        let mut times_emptied = 0;
+        for ch in ('!'..='~').chain('\u{a1}'..='\u{ff}') {
+            for style in styles {
+                let held = cache.held();
+                let drawn = cache.glyph(ch, style, 1).coverage.to_vec();
+                assert!(cache.held() <= MAX_CACHED_BYTES, "{ch:?} {style:?}");
+                times_emptied += u32::from(cache.held() < held);
+                // The glyph just drawn is there, whatever was dropped for it.
+                assert_eq!(cache.glyph(ch, style, 1).coverage, drawn);
+            }
+        }
+        assert!(times_emptied > 0, "the cache was never full");
+        // What was dropped is rasterised again when it is next asked for.
+        assert_eq!(cache.glyph('A', Style::Regular, 1).coverage, first);
     }
 
     /// The outline of a rectangle with corners at (left, bottom) and
