@@ -218,20 +218,29 @@ impl Session {
                 focused.map_or(Change::NONE, |pane| tabs.close(pane))
             }),
 
+            Command::NewTab => self.change(Tabs::new_tab),
+            Command::NextTab => self.change(|tabs, _| tabs.next_tab()),
+            Command::PreviousTab => self.change(|tabs, _| tabs.previous_tab()),
+            Command::CloseTab => self.change(|tabs, _| tabs.close_tab()),
+
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
             Command::ResetFontSize => self.set_font_px(DEFAULT_FONT_PX),
 
             Command::Quit => self.quit = true,
-
-            // Not built yet, and listed one by one so that a new command
-            // cannot be forgotten here.
-            Command::NewTab | Command::NextTab | Command::PreviousTab | Command::CloseTab => {}
         }
         // A command may have changed the mode, and with it all of the
         // overlay and what the tab is called.
         self.overlay_stale = true;
         self.titles_stale = true;
+    }
+
+    /// Shows the tab at `index`, counted from 0 in the order of
+    /// [`Session::tab_titles`], which is what a click on a tab asks for.
+    /// Does nothing if that tab is the one on show, or there is no such
+    /// tab.
+    pub fn select_tab(&mut self, index: usize) {
+        self.change(|tabs, _| tabs.select_tab(index));
     }
 
     /// Notes that `pane` has output to apply or that its shell has exited,
@@ -1779,6 +1788,222 @@ mod tests {
         session.resize(SMALL);
         assert_eq!(drawn(&mut session), both);
         assert_eq!(focused(&mut session), Some(1));
+        close(session);
+    }
+
+    // Tabs.
+
+    /// What the tabs are called, and which of them is the active one.
+    fn tabs(session: &mut Session) -> (Vec<String>, usize) {
+        (session.tab_titles().to_vec(), session.active_tab())
+    }
+
+    /// What `tabs` gives for tabs of these names.
+    fn named<const N: usize>(titles: [&str; N], active: usize) -> (Vec<String>, usize) {
+        (titles.map(str::to_owned).to_vec(), active)
+    }
+
+    #[test]
+    fn a_new_tab_starts_a_shell_and_the_keys_go_round_the_tabs() {
+        let (mut session, _shells) = session_in(SMALL);
+        assert_eq!(tabs(&mut session), named(["FerTerm"], 0));
+
+        // Opened to type in, like a split.
+        press(&mut session, "ctrl+shift+space ctrl+w T");
+        assert_eq!(tabs(&mut session), named(["FerTerm", "FerTerm"], 1));
+        assert_eq!(drawn(&mut session), ["111111111111111111111"; 7]);
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Insert);
+
+        // The keys go on to the next tab and back to the one before, round
+        // the row of them, and the mode goes along.
+        press(&mut session, "ctrl+shift+space g T");
+        let first = named(["FerTerm [NORMAL]", "FerTerm"], 0);
+        assert_eq!(tabs(&mut session), first);
+        assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
+        assert_eq!(focused(&mut session), Some(0));
+        press(&mut session, "g T");
+        let second = named(["FerTerm", "FerTerm [NORMAL]"], 1);
+        assert_eq!(tabs(&mut session), second);
+        press(&mut session, "g t");
+        assert_eq!(session.active_tab(), 0);
+        press(&mut session, "g t");
+        assert_eq!(session.active_tab(), 1);
+        assert_eq!(session.title(), "FerTerm [NORMAL]");
+
+        // A new tab opens after the one on show.
+        press(&mut session, "g t ctrl+w T");
+        assert_eq!(tabs(&mut session).1, 1);
+        assert_eq!(focused(&mut session), Some(2));
+        press(&mut session, "ctrl+shift+space g t");
+        assert_eq!(focused(&mut session), Some(1));
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_is_shown_by_its_place_and_keeps_its_own_focus() {
+        let (mut session, _shells) = three_panes();
+        session.execute(Command::FocusPane(Up));
+        session.execute(Command::NewTab);
+        assert_eq!(drawn(&mut session), ["333333333333333333333"; 7]);
+
+        // What a click on the first tab asks for.
+        press(&mut session, "ctrl+shift+space");
+        session.select_tab(0);
+        assert_eq!(session.active_tab(), 0);
+        assert_eq!(drawn(&mut session)[3], "0000000000|----------");
+        // The focus is where it was left in that tab, and normal mode
+        // starts over on that pane's shell cursor.
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Normal);
+        assert_eq!(cursor(&mut session), Some((2, 1)));
+
+        // The tab on show, and tabs there are none of.
+        press(&mut session, "k");
+        for index in [0, 2, usize::MAX] {
+            session.select_tab(index);
+            assert_eq!(session.active_tab(), 0, "{index}");
+            assert_eq!(cursor(&mut session), Some((2, 0)), "{index}");
+        }
+        session.select_tab(1);
+        assert_eq!(focused(&mut session), Some(3));
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_is_called_after_the_shell_of_its_focused_pane() {
+        let (mut session, _shells) = session_in(SMALL);
+        print(&mut session, "\x1b]0;build\x07");
+        session.execute(Command::NewTab);
+        print(&mut session, "\x1b]2;logs\x07");
+        assert_eq!(tabs(&mut session), named(["build", "logs"], 1));
+
+        // A shell that has set no title leaves the program's name.
+        session.execute(Command::Split(Vertical));
+        assert_eq!(tabs(&mut session), named(["build", "FerTerm"], 1));
+        press(&mut session, "ctrl+shift+space ctrl+w h");
+        assert_eq!(tabs(&mut session), named(["build", "logs [NORMAL]"], 1));
+        assert_eq!(session.title(), "logs [NORMAL]");
+
+        // The mode is shown with the active tab, which is where it is.
+        press(&mut session, "V g t");
+        assert_eq!(session.mode(), Mode::Visual, "nothing binds it there");
+        let selecting = named(["build", "logs [VISUAL LINE]"], 1);
+        assert_eq!(tabs(&mut session), selecting);
+        session.execute(Command::NextTab);
+        assert_eq!(tabs(&mut session), named(["build [NORMAL]", "logs"], 0));
+        assert_eq!(session.title(), "build [NORMAL]");
+        close(session);
+    }
+
+    #[test]
+    fn closing_a_tab_ends_every_shell_in_it() {
+        let (mut session, _shells) = three_panes();
+        session.execute(Command::NewTab);
+        session.execute(Command::PreviousTab);
+        press(&mut session, "ctrl+shift+space ctrl+w C");
+        assert!((0..3).all(|pane| !is_open(&session, pane)));
+        assert_eq!(tabs(&mut session), named(["FerTerm [NORMAL]"], 0));
+        assert_eq!(drawn(&mut session), ["333333333333333333333"; 7]);
+        assert_eq!(focused(&mut session), Some(3));
+
+        // The last tab leaves nothing to show.
+        press(&mut session, "ctrl+w C");
+        assert!(session.is_over());
+        assert_eq!(tabs(&mut session), named([], 0));
+        // Three shells were told to go with their tab and one after them,
+        // and all of them are gone at the end.
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_whose_shell_cannot_be_started_is_not_opened() {
+        let (mut session, shells) = session_in(SMALL);
+        session.execute(Command::NewTab);
+        session.execute(Command::NewTab);
+        session.select_tab(0);
+        press(&mut session, "ctrl+shift+space v");
+        let before = (tabs(&mut session), drawn(&mut session));
+        let on_first = named(["FerTerm [VISUAL]", "FerTerm", "FerTerm"], 0);
+        assert_eq!(before.0, on_first);
+
+        // The tab on show stays on show, with tabs after it or without.
+        shells.fail();
+        session.execute(Command::NewTab);
+        assert_eq!((tabs(&mut session), drawn(&mut session)), before);
+        assert_eq!(session.mode(), Mode::Visual);
+        session.select_tab(2);
+        session.execute(Command::NewTab);
+        let on_last = named(["FerTerm", "FerTerm", "FerTerm [NORMAL]"], 2);
+        assert_eq!(tabs(&mut session), on_last);
+        assert_eq!(focused(&mut session), Some(2));
+        assert_eq!(session.panes.next_id(), PaneId(3));
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_that_is_not_on_show_takes_output_and_keeps_its_size() {
+        let (mut session, shells) = session();
+        type_line(&mut session, "echo hidden-7");
+        session.execute(Command::NewTab);
+        let printed = |session: &mut Session| {
+            let rows = rows(pane_of(session, 0));
+            rows.iter().any(|row| row == "hidden-7")
+        };
+        pump_until(&mut session, &shells, "the echo", printed);
+        assert_eq!(session.active_tab(), 1);
+
+        // A terminal that nobody sees is no reason to draw.
+        session.take_changed();
+        pane_of(&mut session, 0).scroll(1);
+        assert!(!session.take_changed());
+        pane_of(&mut session, 1).scroll(1);
+        assert!(session.take_changed());
+
+        // The window changes size: only what is on show follows, and the
+        // rest when it is shown.
+        let larger = Size::new(100, 30);
+        session.resize(larger);
+        assert_eq!(pane_of(&mut session, 1).terminal().size(), larger);
+        assert_eq!(pane_of(&mut session, 0).terminal().size(), GRID);
+        session.execute(Command::PreviousTab);
+        assert_eq!(pane_of(&mut session, 0).terminal().size(), larger);
+        assert!(session.take_changed());
+
+        // A shell that exits out of sight takes its pane and its tab along.
+        type_line(&mut session, "exit");
+        session.execute(Command::NextTab);
+        let closed = |session: &mut Session| !is_open(session, 0);
+        pump_until(&mut session, &shells, "the tab to close", closed);
+        assert_eq!(tabs(&mut session).1, 0);
+        assert_eq!(session.tab_titles().len(), 1);
+        assert_eq!(focused(&mut session), Some(1));
+        assert!(!session.is_over());
+        close(session);
+    }
+
+    #[test]
+    fn what_a_shell_prints_changes_no_pane_and_no_tab() {
+        let (mut session, _shells) = session_in(SMALL);
+        session.execute(Command::Split(Vertical));
+        session.execute(Command::NewTab);
+        session.execute(Command::PreviousTab);
+        let before = (tabs(&mut session), drawn(&mut session));
+
+        // Requests a terminal may get to move, size, raise or close its
+        // window, to report on it, and to leave the screen it is on.
+        let requests = [
+            "\x1b[3;0;0t\x1b[8;5;5t\x1b[5t\x1b[6t\x1b[1t\x1b[2t\x1b[18t\x1b[21t",
+            "\x1b[?1049h\x1b[2J\x1bc",
+            "\x04\x03\x1a\x1b[201~exit\r\n",
+        ];
+        for request in requests {
+            print(&mut session, request);
+            assert_eq!((tabs(&mut session), drawn(&mut session)), before);
+            assert_eq!(session.mode(), Mode::Insert);
+            assert!(!session.is_over());
+        }
+        assert_eq!(session.panes.next_id(), PaneId(3));
         close(session);
     }
 }

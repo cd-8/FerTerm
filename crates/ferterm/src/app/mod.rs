@@ -253,9 +253,7 @@ impl Ui {
                     // The close button asks for what the system asks for.
                     Some(Request::Close) => self.window_event(WindowEvent::CloseRequested),
                     Some(Request::NewTab) => self.session.execute(Command::NewTab),
-                    // Nothing shows a tab by its place among the tabs yet:
-                    // this is where what does is to be called.
-                    Some(Request::SelectTab(_tab)) => {}
+                    Some(Request::SelectTab(tab)) => self.session.select_tab(tab),
                     None => {}
                 }
             }
@@ -330,10 +328,12 @@ impl Ui {
         }
 
         // The window follows the session: its font size, which changes the
-        // grid, its title and its mode.
+        // grid, its title, its tabs and its mode.
         self.view.set_font_px(self.session.font_px());
         self.fit_panes();
         self.view.set_title(self.session.title());
+        let active = self.session.active_tab();
+        self.view.set_tabs(self.session.tab_titles(), active);
         // An input method composes text. Where key presses are not text but
         // belong to the bindings, it would only swallow them.
         self.view.set_ime_allowed(self.session.takes_text());
