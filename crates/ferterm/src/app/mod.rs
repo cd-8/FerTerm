@@ -22,10 +22,12 @@
 //!   where there are fewer.
 //! - `strip`: the strip along the top of the window that stands in for a
 //!   title bar: what is in it, where, and how it looks.
-//! - `frame`: the pixels, where the strip, the panes and their cells are in
-//!   them, and which of them a change touches.
-//! - `window`: the window and the surface that puts a frame on the screen,
-//!   and what the mouse does to the window.
+//! - `frame`: the picture: where the strip, the panes and their cells are in
+//!   it, which of its pixels a change touches, and the painting of those,
+//!   in pixels it is lent.
+//! - `window`: the window, the surface that lends the frame its pixels and
+//!   puts on the screen what was painted in them, and what the mouse does
+//!   to the window.
 //!
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
