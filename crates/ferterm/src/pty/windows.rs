@@ -216,7 +216,7 @@ impl Read for PtyReader {
     }
 }
 
-/// What a `Pty` shares with its watcher thread.
+/// What a `Pty` shares with the threads that end its session.
 struct Session {
     /// `None` once the console has been closed, which ends the session.
     console: Mutex<Option<PseudoConsole>>,
