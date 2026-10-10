@@ -1,0 +1,239 @@
+//! What a user can set, and what each setting is when the file does not say.
+
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+
+use ferterm_core::Size;
+
+use crate::command::{Command, Mode};
+
+/// Everything a user can set.
+///
+/// [`Settings::default`] is the program with no config file at all: a file
+/// only ever changes the settings it names.
+///
+/// The settings are plain values, cheap to compare. After the file has
+/// changed, comparing a part with the same part of the earlier settings
+/// tells whether that part has to be applied again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub font: Font,
+    /// The grid a new window is sized for, in cells.
+    pub grid: Size,
+    /// How many lines that have scrolled off the top of the screen each
+    /// pane keeps. With zero, none are kept.
+    pub scrollback: usize,
+    pub shell: Shell,
+    pub colors: Colors,
+    /// The changes to the built-in key bindings, in the order to make them:
+    /// every removal comes before any binding, so that a prefix freed by
+    /// the removals can be bound. Otherwise they are in the order of the
+    /// file.
+    pub keys: Vec<Binding>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            font: Font::default(),
+            grid: Size::new(100, 30),
+            scrollback: 10_000,
+            shell: Shell::default(),
+            colors: Colors::default(),
+            keys: Vec::new(),
+        }
+    }
+}
+
+/// The font the text is drawn in.
+///
+/// The font is found by trying, in order, the file, the family, and the
+/// platform's usual monospace family.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Font {
+    /// The name of a family to look for among the installed fonts. `None`
+    /// means the platform's usual monospace family.
+    pub family: Option<String>,
+    /// A font file to draw with in place of an installed family.
+    pub file: Option<PathBuf>,
+    /// The size a window starts with and `reset_font_size` returns to, in
+    /// pixels per em on a display at 100% scale. Within [`Font::SIZES`] in
+    /// settings that were loaded.
+    pub size: f32,
+}
+
+impl Font {
+    /// The sizes text can have, in the unit of [`Font::size`].
+    pub const SIZES: RangeInclusive<f32> = 6.0..=72.0;
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        Font {
+            family: None,
+            file: None,
+            size: 16.0,
+        }
+    }
+}
+
+/// The program that runs in every pane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shell {
+    /// The executable: a path, or a file name to search for the way the
+    /// platform does. `None` means the platform's default shell, which is
+    /// for the app to look up.
+    pub program: Option<String>,
+    /// The arguments passed to the program, one each. They are for the
+    /// platform's default shell too when no program is named.
+    pub args: Vec<String>,
+}
+
+/// An opaque colour: red, green and blue.
+pub type Rgb = [u8; 3];
+
+/// The colours of the terminal and of the window around it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Colors {
+    /// Text that asks for no colour of its own.
+    pub foreground: Rgb,
+    /// What lies behind text that asks for no background of its own.
+    pub background: Rgb,
+    /// The cursor.
+    pub cursor: Rgb,
+    /// The sixteen colours that programs ask for by number: black, red,
+    /// green, yellow, blue, magenta, cyan and white, then the bright
+    /// variant of each in the same order.
+    pub ansi: [Rgb; 16],
+    /// What selected text is tinted with.
+    pub selection: Rgb,
+    /// What lies behind text that a search found.
+    pub search_match: Rgb,
+    /// The same for the one match the search is at.
+    pub current_match: Rgb,
+    /// The strip along the top of the window: what lies behind its tabs
+    /// and its buttons.
+    pub strip: Rgb,
+    /// The titles in the strip and the icons of its buttons.
+    pub strip_text: Rgb,
+    /// What lies behind the close button while the pointer is on it.
+    pub close_hover: Rgb,
+    /// The lines between the panes of a window and between the tabs in its
+    /// strip.
+    pub separator: Rgb,
+    /// What marks the pane and the tab that the keyboard is in.
+    pub accent: Rgb,
+}
+
+impl Default for Colors {
+    /// A dark theme: light grey text on near-black.
+    fn default() -> Self {
+        Colors {
+            foreground: [0xCC, 0xCC, 0xCC],
+            background: [0x0C, 0x0C, 0x0C],
+            cursor: [0xFF, 0xFF, 0xFF],
+            ansi: [
+                [0x0C, 0x0C, 0x0C],
+                [0xC5, 0x0F, 0x1F],
+                [0x13, 0xA1, 0x0E],
+                [0xC1, 0x9C, 0x00],
+                [0x00, 0x37, 0xDA],
+                [0x88, 0x17, 0x98],
+                [0x3A, 0x96, 0xDD],
+                [0xCC, 0xCC, 0xCC],
+                [0x76, 0x76, 0x76],
+                [0xE7, 0x48, 0x56],
+                [0x16, 0xC6, 0x0C],
+                [0xF9, 0xF1, 0xA5],
+                [0x3B, 0x78, 0xFF],
+                [0xB4, 0x00, 0x9E],
+                [0x61, 0xD6, 0xD6],
+                [0xF2, 0xF2, 0xF2],
+            ],
+            selection: [0x2C, 0x54, 0xA4],
+            search_match: [0xC1, 0x9C, 0x00],
+            current_match: [0xFF, 0x9E, 0x3B],
+            strip: [0x1A, 0x1A, 0x1A],
+            strip_text: [0xA6, 0xA6, 0xA6],
+            close_hover: [0xC4, 0x2B, 0x1C],
+            separator: [0x3A, 0x3A, 0x3A],
+            accent: [0x4C, 0x9A, 0xE8],
+        }
+    }
+}
+
+/// One change to the built-in key bindings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    /// The mode the change is made in.
+    pub mode: Mode,
+    /// The key sequence, as the file has it: `g g`, `ctrl+w v`. Whether it
+    /// is valid key notation is for the keymap that takes it to say.
+    pub keys: String,
+    /// The command the keys are to run, replacing the one they run now if
+    /// there is one. `None` unbinds the keys.
+    pub command: Option<Command>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the program did before it read a config file. An empty or
+    /// missing file has to leave all of it as it was.
+    #[test]
+    fn the_defaults_are_the_program_without_a_config_file() {
+        let settings = Settings::default();
+        assert_eq!(settings.font.family, None);
+        assert_eq!(settings.font.file, None);
+        assert_eq!(settings.font.size, 16.0);
+        assert_eq!(settings.grid, Size::new(100, 30));
+        assert_eq!(settings.scrollback, 10_000);
+        assert_eq!(settings.shell.program, None);
+        assert!(settings.shell.args.is_empty());
+        assert!(settings.keys.is_empty());
+
+        let colors = settings.colors;
+        assert_eq!(colors.foreground, [0xCC, 0xCC, 0xCC]);
+        assert_eq!(colors.background, [0x0C, 0x0C, 0x0C]);
+        assert_eq!(colors.cursor, [0xFF, 0xFF, 0xFF]);
+        assert_eq!(colors.ansi[0], colors.background);
+        assert_eq!(colors.ansi[1], [0xC5, 0x0F, 0x1F]);
+        assert_eq!(colors.ansi[7], colors.foreground);
+        assert_eq!(colors.ansi[15], [0xF2, 0xF2, 0xF2]);
+        assert_eq!(colors.selection, [0x2C, 0x54, 0xA4]);
+        assert_eq!(colors.search_match, colors.ansi[3]);
+        assert_eq!(colors.current_match, [0xFF, 0x9E, 0x3B]);
+        assert_eq!(colors.strip, [0x1A, 0x1A, 0x1A]);
+        assert_eq!(colors.strip_text, [0xA6, 0xA6, 0xA6]);
+        assert_eq!(colors.close_hover, [0xC4, 0x2B, 0x1C]);
+        assert_eq!(colors.separator, [0x3A, 0x3A, 0x3A]);
+        assert_eq!(colors.accent, [0x4C, 0x9A, 0xE8]);
+    }
+
+    #[test]
+    fn the_default_font_size_is_one_text_can_have() {
+        assert!(Font::SIZES.contains(&Font::default().size));
+    }
+
+    #[test]
+    fn settings_tell_which_part_changed() {
+        let before = Settings::default();
+        let mut after = before.clone();
+        assert_eq!(before, after);
+
+        after.colors.ansi[4] = [0, 0, 0xFF];
+        after.keys.push(Binding {
+            mode: Mode::Normal,
+            keys: "g t".to_owned(),
+            command: None,
+        });
+        assert_ne!(before, after);
+        assert_eq!(before.font, after.font);
+        assert_eq!(before.grid, after.grid);
+        assert_eq!(before.scrollback, after.scrollback);
+        assert_eq!(before.shell, after.shell);
+        assert_ne!(before.colors, after.colors);
+        assert_ne!(before.keys, after.keys);
+    }
+}
