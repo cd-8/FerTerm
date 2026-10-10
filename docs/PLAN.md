@@ -100,7 +100,11 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 - [ ] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
 - [ ] **M6 Config.** TOML file for font, colours and key bindings.
 - [ ] **M7 Hint mode and command palette.**
-- [ ] **M8 Linux and macOS.** POSIX PTY, font discovery, packaging.
+- [ ] **M8 Record and replay.** A session is a log of what the terminal was fed: output bytes and resizes, in the order they were applied, each with a time offset. The screen at any moment is rebuilt by replaying the log.
+  - [ ] Record and play back: a command starts and stops recording to a file, shown in the title strip while it runs; a player pane replays a file with pause, speed and seeking.
+  - [ ] Restore after restart, opt-in: scrollback comes back with a fresh shell under it. Processes are not restored.
+  - Rules: off by default; keystrokes are never recorded; the log has a size cap; writing happens off the main thread; no cost while off. Seeking replays from the start, with in-memory checkpoints only if that proves slow. No snapshots of internal state on disk. Look at the asciinema format first.
+- [ ] **M9 Linux and macOS.** POSIX PTY, font discovery, packaging.
 
 ## Working agreements
 
