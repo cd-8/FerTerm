@@ -1,5 +1,6 @@
 //! The event loop. Owns every pane and moves data between the other modules.
 
+mod frame;
 mod keys;
 mod pane;
 
