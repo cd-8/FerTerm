@@ -70,6 +70,13 @@ pub struct Theme {
     /// What lies behind the close button while the pointer is on it. Its
     /// icon is white then, so this wants to be a strong colour.
     pub close_hover: Rgb,
+    /// The lines that part things: the panes of a window from each other,
+    /// and the tabs in its strip. They are there to be seen when looked for
+    /// and not otherwise, so this wants to be near `background`.
+    pub separator: Rgb,
+    /// What marks the one of several that the keyboard is in: the lines
+    /// along the focused pane, and the active tab in the strip.
+    pub accent: Rgb,
 }
 
 impl Default for Theme {
@@ -106,6 +113,8 @@ impl Default for Theme {
             strip_text: Rgb(0xA6, 0xA6, 0xA6),
             // The red Windows gives its own close button.
             close_hover: Rgb(0xC4, 0x2B, 0x1C),
+            separator: Rgb(0x3A, 0x3A, 0x3A),
+            accent: Rgb(0x4C, 0x9A, 0xE8),
         }
     }
 }
@@ -178,6 +187,21 @@ mod tests {
         // terminal's text, and so is the white icon on the close button.
         assert!(theme.strip_text.contrast(theme.strip) * 2 > text);
         assert!(Rgb(255, 255, 255).contrast(theme.close_hover) * 2 > text);
+    }
+
+    #[test]
+    fn a_separator_is_faint_and_the_accent_is_not_wherever_they_are_drawn() {
+        let theme = Theme::default();
+        let text = theme.foreground.contrast(theme.background);
+        // Both are drawn on the terminal's background and on the strip.
+        for ground in [theme.background, theme.strip] {
+            let line = theme.separator.contrast(ground);
+            let mark = theme.accent.contrast(ground);
+            assert!(line > 0, "a separator cannot be seen on {ground:?}");
+            assert!(line * 3 < text, "a separator is as loud as text");
+            assert!(mark > 2 * line, "the accent is as faint as a separator");
+            assert!(mark * 2 > text, "the accent is faint on {ground:?}");
+        }
     }
 
     #[test]
