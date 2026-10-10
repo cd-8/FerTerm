@@ -16,7 +16,8 @@
 //!   title bar: what is in it, where, and how it looks.
 //! - `frame`: the pixels, where the strip and the cells are in them, and
 //!   which of them a change touches.
-//! - `window`: the window and the surface that puts a frame on the screen.
+//! - `window`: the window and the surface that puts a frame on the screen,
+//!   and what the mouse does to the window.
 //!
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
@@ -26,6 +27,8 @@
 //! key press ─► keys::translate ─► Session::key_press ─► command, or bytes to the shell
 //!
 //! reader thread ─► Wake ─► Session::pump, a slice at a time ─► redraw, once per frame
+//!
+//! mouse ─► View ─► a button of the strip, or the window moved or resized; never the shell
 //! ```
 
 mod args;
