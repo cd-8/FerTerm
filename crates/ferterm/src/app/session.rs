@@ -211,6 +211,13 @@ impl Session {
             Command::SearchNext => self.browse(Normal::next_match),
             Command::SearchPrevious => self.browse(Normal::previous_match),
 
+            Command::Split(axis) => self.change(|tabs, new| tabs.split(axis, new)),
+            Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
+            Command::ClosePane => self.change(|tabs, _| {
+                let focused = tabs.focused();
+                focused.map_or(Change::NONE, |pane| tabs.close(pane))
+            }),
+
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
             Command::ResetFontSize => self.set_font_px(DEFAULT_FONT_PX),
@@ -218,14 +225,8 @@ impl Session {
             Command::Quit => self.quit = true,
 
             // Not built yet, and listed one by one so that a new command
-            // cannot be forgotten here. M5 brings splits and tabs.
-            Command::Split(_)
-            | Command::FocusPane(_)
-            | Command::ClosePane
-            | Command::NewTab
-            | Command::NextTab
-            | Command::PreviousTab
-            | Command::CloseTab => {}
+            // cannot be forgotten here.
+            Command::NewTab | Command::NextTab | Command::PreviousTab | Command::CloseTab => {}
         }
         // A command may have changed the mode, and with it all of the
         // overlay and what the tab is called.
@@ -648,6 +649,8 @@ mod tests {
     use super::super::pane::tests::{TIMEOUT, rows, screen};
     use super::super::panes::tests::{Shells, spawner};
     use super::*;
+    use crate::command::Axis::{Horizontal, Vertical};
+    use crate::command::Direction::{Left, Right, Up};
     use crate::command::Motion;
     use std::time::Instant;
 
@@ -656,11 +659,20 @@ mod tests {
     /// The cells that the sessions of these tests have for their panes.
     const GRID: Size = Size::new(80, 24);
 
+    /// A grid small enough to draw in a test: the panes of two splits are
+    /// ten cells across and three down.
+    const SMALL: Size = Size::new(21, 7);
+
     /// A session with `cmd.exe` in its one pane, and what its panes are
     /// started with.
     fn session() -> (Session, Shells) {
+        session_in(GRID)
+    }
+
+    /// As `session`, in a window with `grid` cells for its panes.
+    fn session_in(grid: Size) -> (Session, Shells) {
         let (spawn, shells) = spawner();
-        (Session::new(GRID, spawn).unwrap(), shells)
+        (Session::new(grid, spawn).unwrap(), shells)
     }
 
     /// The pane the keyboard is for.
@@ -671,6 +683,81 @@ mod tests {
 
     fn pane_mut(session: &mut Session) -> &mut Pane {
         session.focus().expect("no pane is left").0
+    }
+
+    /// The pane with this number, wherever it is.
+    fn pane_of(session: &mut Session, number: u32) -> &mut Pane {
+        let pane = session.panes.get_mut(PaneId(number));
+        pane.unwrap_or_else(|| panic!("pane {number} is not open"))
+    }
+
+    fn is_open(session: &Session, number: u32) -> bool {
+        session.panes.get(PaneId(number)).is_some()
+    }
+
+    /// What the session has on show, as text: a string for each row of its
+    /// grid, in which a cell of a pane shows the pane's number and a cell
+    /// of a line between panes shows `|` or `-`. A cell that nothing is
+    /// shown in is a `?`.
+    ///
+    /// Fails the test if two things are shown in one cell, or the terminal
+    /// of a pane is not the size of the pane's cells.
+    fn drawn(session: &mut Session) -> Vec<String> {
+        let grid = session.grid;
+        let mut cells = vec![vec!['?'; usize::from(grid.cols)]; usize::from(grid.rows)];
+        let mut paint = |area: Area, mark: char| {
+            for row in area.row..area.row + area.rows {
+                for col in area.col..area.col + area.cols {
+                    let cell = &mut cells[usize::from(row)][usize::from(col)];
+                    assert_eq!(*cell, '?', "column {col} of row {row} is taken twice");
+                    *cell = mark;
+                }
+            }
+        };
+        let (panes, separators) = session.scene(true);
+        for (view, terminal) in panes {
+            assert_eq!(terminal.size(), view.area.size(), "{:?}", view.id);
+            paint(view.area, char::from_digit(view.id.0, 36).unwrap());
+        }
+        for &line in separators {
+            paint(line, if line.cols == 1 { '|' } else { '-' });
+        }
+        cells.into_iter().map(String::from_iter).collect()
+    }
+
+    /// The number of the pane that is shown as having the keyboard.
+    fn focused(session: &mut Session) -> Option<u32> {
+        let (panes, _) = session.scene(true);
+        let mut focused = panes.filter(|(view, _)| view.focused);
+        let first = focused.next().map(|(view, _)| view.id.0);
+        assert!(focused.next().is_none(), "two panes have the keyboard");
+        first
+    }
+
+    /// A session of three panes in `SMALL`, in insert mode in the last:
+    ///
+    /// ```text
+    /// 0000000000|1111111111
+    /// 0000000000|1111111111
+    /// 0000000000|1111111111
+    /// 0000000000|----------
+    /// 0000000000|2222222222
+    /// 0000000000|2222222222
+    /// 0000000000|2222222222
+    /// ```
+    ///
+    /// Each terminal shows something else, as if its shell had printed it,
+    /// with the shell's cursor after it: in pane 0 at (3, 0), in pane 1 at
+    /// (2, 1) and in pane 2 at (1, 0).
+    fn three_panes() -> (Session, Shells) {
+        let (mut session, shells) = session_in(SMALL);
+        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Horizontal));
+        for (number, text) in [(0, "abc"), (1, "hello\r\nxy"), (2, "q")] {
+            let terminal = pane_of(&mut session, number).terminal_mut();
+            terminal.advance(text.as_bytes());
+        }
+        (session, shells)
     }
 
     /// Presses the keys that type `text`, which must need no Shift, and then
@@ -1388,6 +1475,310 @@ mod tests {
         for &command in Command::ALL {
             session.execute(command);
         }
+        close(session);
+    }
+
+    // Panes.
+
+    #[test]
+    fn a_split_starts_a_shell_beside_or_below_and_puts_the_keyboard_in_it() {
+        let (mut session, _shells) = session_in(SMALL);
+        assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
+        assert_eq!(focused(&mut session), Some(0));
+
+        // The keys for it are those of normal mode. A shell is opened to
+        // type in it, so the keyboard is in insert mode there.
+        press(&mut session, "ctrl+shift+space ctrl+w v");
+        assert_eq!(drawn(&mut session), ["0000000000|1111111111"; 7]);
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Insert);
+
+        // The pane with the keyboard is the one divided next.
+        press(&mut session, "ctrl+shift+space ctrl+w s");
+        assert_eq!(
+            drawn(&mut session),
+            [
+                "0000000000|1111111111",
+                "0000000000|1111111111",
+                "0000000000|1111111111",
+                "0000000000|----------",
+                "0000000000|2222222222",
+                "0000000000|2222222222",
+                "0000000000|2222222222",
+            ]
+        );
+        assert_eq!(focused(&mut session), Some(2));
+        assert_eq!(session.mode(), Mode::Insert);
+        assert!(session.takes_text());
+        close(session);
+    }
+
+    #[test]
+    fn what_is_typed_reaches_the_focused_pane_and_no_other() {
+        let (mut session, shells) = session();
+        session.execute(Command::Split(Vertical));
+        type_line(&mut session, "echo right-1");
+        wait_for_line(&mut session, &shells, "right-1");
+
+        // Insert mode stays with the keyboard when the focus moves.
+        session.execute(Command::FocusPane(Left));
+        assert_eq!(
+            (focused(&mut session), session.mode()),
+            (Some(0), Mode::Insert)
+        );
+        session.type_text("echo ");
+        type_line(&mut session, "left-2");
+        wait_for_line(&mut session, &shells, "left-2");
+
+        let left = screen(pane_of(&mut session, 0));
+        assert!(!left.contains("right-1"), "{left}");
+        let right = screen(pane_of(&mut session, 1));
+        assert!(
+            right.contains("right-1") && !right.contains("left-2"),
+            "{right}"
+        );
+        close(session);
+    }
+
+    #[test]
+    fn the_focus_moves_by_direction_and_normal_mode_starts_over_where_it_comes_to() {
+        let (mut session, _shells) = three_panes();
+        let before = drawn(&mut session);
+        press(&mut session, "ctrl+shift+space");
+        assert_eq!(cursor(&mut session), Some((1, 0)));
+
+        // The keys can be pressed one after the other: the mode stays, and
+        // the cursor is on the shell's cursor of each pane in turn.
+        let walk = [
+            ("ctrl+w k", 1, (2, 1)),
+            ("ctrl+w h", 0, (3, 0)),
+            // Of the two panes beside it, the one level with its top.
+            ("ctrl+w l", 1, (2, 1)),
+            ("ctrl+w j", 2, (1, 0)),
+            ("ctrl+w h", 0, (3, 0)),
+        ];
+        for (keys, pane, shell_cursor) in walk {
+            press(&mut session, keys);
+            assert_eq!(focused(&mut session), Some(pane), "{keys}");
+            assert_eq!(session.mode(), Mode::Normal, "{keys}");
+            assert_eq!(cursor(&mut session), Some(shell_cursor), "{keys}");
+        }
+        assert_eq!(session.title(), "FerTerm [NORMAL]");
+        // Only the focus has moved.
+        assert_eq!(drawn(&mut session), before);
+
+        // At an edge of the tab there is nowhere to go, and nothing
+        // changes, the place of the cursor included.
+        press(&mut session, "h");
+        for keys in ["ctrl+w h", "ctrl+w k", "ctrl+w j"] {
+            press(&mut session, keys);
+            assert_eq!(focused(&mut session), Some(0), "{keys}");
+            assert_eq!(cursor(&mut session), Some((2, 0)), "{keys}");
+        }
+        close(session);
+    }
+
+    #[test]
+    fn normal_mode_leaves_nothing_behind_in_the_pane_the_focus_leaves() {
+        let (mut session, _shells) = session_in(SMALL);
+        for line in 0..30 {
+            print(&mut session, &format!("l-{line}\r\n"));
+        }
+        session.execute(Command::Split(Vertical));
+        print(&mut session, "one\r\ntwo");
+        session.execute(Command::FocusPane(Left));
+        assert_eq!(top_row(&session), "l-24");
+
+        // A search, a selection, and a view that is scrolled back.
+        press(&mut session, "ctrl+shift+space ? l - 2 enter g g V");
+        assert_eq!(session.mode(), Mode::Visual);
+        assert_eq!(top_row(&session), "l-0");
+        assert!(session.overlay().highlights.len() > 1);
+
+        // Nothing binds a move of the focus in visual mode, but a shell
+        // that exits moves it in any mode.
+        session.execute(Command::FocusPane(Right));
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Normal);
+        let on_shell_cursor = Overlay {
+            cursor: Some((3, 1)),
+            ..Overlay::default()
+        };
+        assert_eq!(*session.overlay(), on_shell_cursor);
+        // The pane that was left is back on its live screen.
+        assert_eq!(rows(pane_of(&mut session, 0))[0], "l-24");
+
+        // And back in it there is no selection, and nothing to search for.
+        press(&mut session, "ctrl+w h");
+        assert_eq!(session.mode(), Mode::Normal);
+        assert_eq!(cursor(&mut session), Some((0, 6)));
+        press(&mut session, "n");
+        assert_eq!(cursor(&mut session), Some((0, 6)));
+        assert!(session.overlay().highlights.is_empty());
+
+        // A move that goes nowhere takes nothing away.
+        press(&mut session, "v k");
+        session.execute(Command::FocusPane(Left));
+        assert_eq!(session.mode(), Mode::Visual);
+        assert_eq!(cursor(&mut session), Some((0, 5)));
+        close(session);
+    }
+
+    #[test]
+    fn closing_a_pane_gives_its_cells_and_the_focus_to_its_neighbour() {
+        let (mut session, _shells) = three_panes();
+        press(&mut session, "ctrl+shift+space ctrl+w c");
+        assert!(!is_open(&session, 2));
+        assert_eq!(drawn(&mut session), ["0000000000|1111111111"; 7]);
+        // The focus is on the pane that was above, and the mode came along.
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Normal);
+        assert_eq!(cursor(&mut session), Some((2, 1)));
+
+        // The other key for it. A wake of the shell that is ending comes to
+        // nothing.
+        press(&mut session, "ctrl+w q");
+        assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
+        assert_eq!(focused(&mut session), Some(0));
+        assert_eq!(cursor(&mut session), Some((3, 0)));
+        session.woken(PaneId(1));
+        assert!(!session.has_output());
+        assert!(!session.is_over());
+
+        // The last pane takes its tab with it, and the session is over.
+        press(&mut session, "ctrl+w c");
+        assert!(session.is_over());
+        assert_eq!(drawn(&mut session), ["?????????????????????"; 7]);
+        assert_eq!(session.mode(), Mode::Insert);
+        assert_eq!(session.title(), "FerTerm");
+        // What is typed now goes nowhere.
+        type_line(&mut session, "echo unseen");
+        session.type_text("unseen");
+        press(&mut session, "ctrl+shift+space");
+        assert_eq!(session.mode(), Mode::Insert);
+        close(session);
+    }
+
+    #[test]
+    fn a_shell_that_exits_closes_its_pane_wherever_the_focus_is() {
+        let (mut session, shells) = session();
+        session.execute(Command::Split(Vertical));
+        type_line(&mut session, "exit");
+        let closed = |pane: u32| move |session: &mut Session| !is_open(session, pane);
+        pump_until(&mut session, &shells, "the pane to close", closed(1));
+        // The pane beside it has the window to itself, and the keyboard.
+        let whole = [(PaneId(0), Area::of(GRID), true)];
+        let shown = |session: &mut Session| -> Vec<_> {
+            let panes = session.scene(true).0;
+            panes
+                .map(|(view, _)| (view.id, view.area, view.focused))
+                .collect()
+        };
+        assert_eq!(shown(&mut session), whole);
+        assert_eq!(session.mode(), Mode::Insert);
+        assert!(!session.is_over());
+
+        // A shell that exits while the keyboard is elsewhere: the focus
+        // stays, and normal mode keeps what it has.
+        session.execute(Command::Split(Horizontal));
+        type_line(&mut session, "exit");
+        session.execute(Command::FocusPane(Up));
+        session.execute(Command::EnterMode(Mode::Visual));
+        pump_until(&mut session, &shells, "the pane to close", closed(2));
+        assert_eq!(shown(&mut session), whole);
+        assert_eq!(session.mode(), Mode::Visual);
+        close(session);
+    }
+
+    #[test]
+    fn a_split_that_the_window_has_no_room_for_does_not_happen() {
+        // Three rows: a pane, a line, a pane.
+        let (mut session, _shells) = session_in(Size::new(20, 3));
+        session.execute(Command::Split(Horizontal));
+        let two = [
+            "00000000000000000000",
+            "--------------------",
+            "11111111111111111111",
+        ];
+        assert_eq!(drawn(&mut session), two);
+
+        // Not even the mode changes, and no shell is started.
+        press(&mut session, "ctrl+shift+space ctrl+w s");
+        assert_eq!(drawn(&mut session), two);
+        assert_eq!(session.mode(), Mode::Normal);
+        press(&mut session, "v");
+        session.execute(Command::Split(Horizontal));
+        assert_eq!(drawn(&mut session), two);
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Visual);
+        assert_eq!(session.panes.next_id(), PaneId(2));
+
+        // Side by side there is room.
+        session.execute(Command::Split(Vertical));
+        assert_eq!(drawn(&mut session)[2], "1111111111|222222222");
+        assert_eq!(session.mode(), Mode::Insert);
+        close(session);
+    }
+
+    #[test]
+    fn a_shell_that_cannot_be_started_leaves_everything_as_it_was() {
+        let (mut session, shells) = session_in(SMALL);
+        session.execute(Command::Split(Vertical));
+        print(&mut session, "one two");
+        session.execute(Command::FocusPane(Left));
+        press(&mut session, "ctrl+shift+space v");
+        let before = (drawn(&mut session), session.overlay().clone());
+
+        shells.fail();
+        for command in [Command::Split(Vertical), Command::Split(Horizontal)] {
+            session.execute(command);
+            let after = (drawn(&mut session), session.overlay().clone());
+            assert_eq!(after, before, "{command:?}");
+            assert_eq!(focused(&mut session), Some(0), "{command:?}");
+            assert_eq!(session.mode(), Mode::Visual, "{command:?}");
+            assert_eq!(session.tab_titles(), ["FerTerm [VISUAL]"], "{command:?}");
+        }
+        assert_eq!(session.panes.next_id(), PaneId(2));
+        close(session);
+
+        // Without a first shell there is no session.
+        let (spawn, shells) = spawner();
+        shells.fail();
+        let error = Session::new(GRID, spawn)
+            .err()
+            .expect("a session without a shell");
+        assert!(error.starts_with("cannot start a shell"), "{error}");
+    }
+
+    #[test]
+    fn a_pane_without_room_in_the_window_is_left_out_and_keeps_its_size() {
+        let (mut session, _shells) = session_in(SMALL);
+        session.execute(Command::Split(Horizontal));
+        let both = [
+            "000000000000000000000",
+            "000000000000000000000",
+            "000000000000000000000",
+            "---------------------",
+            "111111111111111111111",
+            "111111111111111111111",
+            "111111111111111111111",
+        ];
+        assert_eq!(drawn(&mut session), both);
+
+        // Two rows are a pane and a line, with no row left for a second
+        // pane: the first has them both.
+        session.resize(Size::new(21, 2));
+        assert_eq!(drawn(&mut session), ["000000000000000000000"; 2]);
+        assert_eq!(pane_of(&mut session, 1).terminal().size(), Size::new(21, 3));
+        // The pane that is not shown still has the keyboard.
+        assert_eq!(focused(&mut session), None);
+        assert_eq!(session.tabs.focused(), Some(PaneId(1)));
+        press(&mut session, "ctrl+shift+space");
+        assert_eq!(session.mode(), Mode::Normal);
+
+        session.resize(SMALL);
+        assert_eq!(drawn(&mut session), both);
+        assert_eq!(focused(&mut session), Some(1));
         close(session);
     }
 }
