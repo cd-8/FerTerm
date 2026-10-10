@@ -23,6 +23,7 @@ use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes};
 
 use self::pointer::{Action, Pointer};
+use super::area::Area;
 use super::frame::{Edge, Frame, PaneView};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
@@ -233,15 +234,19 @@ impl View {
 
     /// True when the window has to be drawn even if no terminal changed: it
     /// is new, its size, scale or font changed, its strip looks different,
-    /// or `panes` are not the ones it was last drawn with, each with the
-    /// area, the overlay and the focus it had then.
+    /// or `panes` and `separators` are not what it was last drawn with, each
+    /// pane with the area, the overlay and the focus it had then.
     ///
-    /// Ask with the panes the next draw will be given, in the same order.
-    /// That draw makes the answer false, so a change is drawn once. Asking
-    /// costs a comparison of each pane with what was drawn, and builds
-    /// nothing.
-    pub fn is_stale<'a>(&self, panes: impl IntoIterator<Item = PaneView<'a>>) -> bool {
-        self.frame.is_stale(panes)
+    /// Ask with what the next draw will be given, the panes in the same
+    /// order. That draw makes the answer false, so a change is drawn once.
+    /// Asking costs a comparison of each pane with what was drawn, and
+    /// builds nothing.
+    pub fn is_stale<'a>(
+        &self,
+        panes: impl IntoIterator<Item = PaneView<'a>>,
+        separators: &[Area],
+    ) -> bool {
+        self.frame.is_stale(panes, separators)
     }
 
     /// `None` if the window may be drawn now. Otherwise the time to wait
@@ -257,15 +262,21 @@ impl View {
         self.window().request_redraw();
     }
 
-    /// Brings the picture up to date with the strip and with `panes`, those
-    /// of the tab that is shown, each with its terminal, whose damage is
-    /// taken, and puts it on the screen.
+    /// Brings the picture up to date with the strip, with `panes`, those of
+    /// the tab that is shown, each with its terminal, whose damage is taken,
+    /// and with the `separators` between them, and puts it on the screen.
     ///
-    /// Pass all of every pane's look each time, and always the same terminal
-    /// for the same id: the view works out what changed, and repaints that
-    /// and nothing else. A pane that is left out is no longer shown.
-    pub fn draw<'a>(&mut self, panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>) {
-        self.frame.draw(panes);
+    /// A separator is an area one cell thick that no pane has, where a line
+    /// is drawn. Pass all of every pane's look each time, and always the
+    /// same terminal for the same id: the view works out what changed, and
+    /// repaints that and nothing else. A pane that is left out is no longer
+    /// shown.
+    pub fn draw<'a>(
+        &mut self,
+        panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
+        separators: &[Area],
+    ) {
+        self.frame.draw(panes, separators);
         self.drawn = Some(Instant::now());
         // Nothing can be done about a failure but to try again next frame.
         if let Err(error) = self.present() {

@@ -18,6 +18,12 @@ const QUARTERS: [Area; 4] = [
     Area::new(21, 5, 20, 4),
 ];
 
+/// The cells left between them: the column between the halves, and of the
+/// row between the quarters the part in each half.
+const DOWN: Area = Area::new(20, 0, 1, 9);
+const ACROSS: [Area; 2] = [Area::new(0, 4, 20, 1), Area::new(21, 4, 20, 1)];
+const CROSS: [Area; 3] = [DOWN, ACROSS[0], ACROSS[1]];
+
 /// No rows: what a pane that was not painted has to show for it.
 const NONE: Vec<u16> = Vec::new();
 
@@ -93,12 +99,21 @@ fn quarters() -> [Tile; 4] {
     tiles
 }
 
+/// Draws `tiles` with nothing between them.
 fn draw_tiles(frame: &mut Frame, tiles: &mut [Tile]) {
-    frame.draw(tiles.iter_mut().map(Tile::picture));
+    draw_scene(frame, tiles, &[]);
+}
+
+fn draw_scene(frame: &mut Frame, tiles: &mut [Tile], separators: &[Area]) {
+    frame.draw(tiles.iter_mut().map(Tile::picture), separators);
 }
 
 fn tiles_are_stale(frame: &Frame, tiles: &[Tile]) -> bool {
-    frame.is_stale(tiles.iter().map(Tile::view))
+    scene_is_stale(frame, tiles, &[])
+}
+
+fn scene_is_stale(frame: &Frame, tiles: &[Tile], separators: &[Area]) -> bool {
+    frame.is_stale(tiles.iter().map(Tile::view), separators)
 }
 
 /// The pixels of the cells of `cells`, which must be on the grid.
@@ -181,7 +196,7 @@ fn alone_cells(tile: &mut Tile) -> Vec<u32> {
         overlay: &tile.overlay,
         focused: tile.focused,
     };
-    frame.draw([(view, &mut tile.terminal)]);
+    frame.draw([(view, &mut tile.terminal)], &[]);
     cells_of(&frame, Area::of(size))
 }
 
@@ -550,11 +565,11 @@ fn what_a_pane_that_is_gone_leaves_uncovered_becomes_background() {
     assert!(all(&margins(&frame), MARK));
 
     // And with no pane at all, the grid is blank.
-    frame.draw([]);
+    frame.draw([], &[]);
     assert!(all(&cells_of(&frame, Area::of(GRID)), background()));
     assert!(all(&margins(&frame), MARK));
-    assert!(frame.is_stale([tiles[0].view()]));
-    assert!(!frame.is_stale([]));
+    assert!(tiles_are_stale(&frame, &tiles));
+    assert!(!tiles_are_stale(&frame, &[]));
 }
 
 #[test]
@@ -763,4 +778,289 @@ fn panes_that_make_no_sense_together_are_survived() {
         assert!(all(&margins(&frame), background()));
         assert!(frame.panes.len() <= 4);
     }
+}
+
+fn line_color() -> u32 {
+    pixel(Theme::default().separator)
+}
+
+fn accent() -> u32 {
+    pixel(Theme::default().accent)
+}
+
+/// Where the lines of `CROSS` are in a picture of `GRID`: the column of
+/// pixels of the one that runs down, and the row of pixels of the two that
+/// run across.
+fn cross_at(frame: &Frame) -> (u32, u32) {
+    let down = frame.layout.line(DOWN, &CROSS);
+    let across = frame.layout.line(ACROSS[0], &CROSS);
+    (down.left as u32, across.top as u32)
+}
+
+/// How many pixels the lines of `CROSS` have between them.
+fn cross_pixels(frame: &Frame) -> usize {
+    let below_strip = frame.height - frame.layout.strip_height();
+    (frame.width + below_strip - 1) as usize
+}
+
+#[test]
+fn a_separator_is_a_thin_line_through_the_middle_of_its_cells() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let below_strip = frame.layout.strip_height()..frame.height;
+
+    // Down the cells between two panes side by side: one pixel wide, with
+    // four of the nine its column has on either side of it.
+    let mut tiles = [Tile::new(1, LEFT), Tile::new(2, RIGHT)];
+    draw_scene(&mut frame, &mut tiles, &[DOWN]);
+    let left = frame.layout.col_left(20) as u32;
+    let line = area(&frame, left + 4..left + 5, below_strip.clone());
+    assert!(all(&line, line_color()));
+    // It runs from the strip to the bottom of the picture, through the
+    // space around the grid, and is all there is between the panes.
+    let outside = around(&frame, &[LEFT, RIGHT]);
+    assert_eq!(count(&outside, line_color()), line.len());
+    assert_eq!(count(&outside, background()), outside.len() - line.len());
+    assert!(none(&strip(&frame), line_color()));
+    for pane in [LEFT, RIGHT] {
+        assert!(all(&cells_of(&frame, pane), background()));
+    }
+
+    // Along the cells between two panes one above the other: one pixel
+    // tall, with nine of the nineteen its row has on either side of it.
+    let (upper, lower) = (Area::new(0, 0, 41, 4), Area::new(0, 5, 41, 4));
+    let mut tiles = [Tile::new(3, upper), Tile::new(4, lower)];
+    draw_scene(&mut frame, &mut tiles, &[Area::new(0, 4, 41, 1)]);
+    let top = frame.layout.row_top(4) as u32;
+    let line = area(&frame, 0..frame.width, top + 9..top + 10);
+    assert!(all(&line, line_color()));
+    let outside = around(&frame, &[upper, lower]);
+    assert_eq!(count(&outside, line_color()), line.len());
+    assert_eq!(count(&outside, background()), outside.len() - line.len());
+}
+
+#[test]
+fn lines_that_meet_are_joined() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let below_strip = frame.layout.strip_height()..frame.height;
+    let mut tiles = quarters();
+    tiles[0].focused = false;
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+
+    // A cross without a gap in it, from edge to edge both ways.
+    let (x, y) = cross_at(&frame);
+    assert_eq!((x, y), (8 + 20 * 9 + 4, 38 + 4 * 19 + 9));
+    assert!(all(&area(&frame, 0..frame.width, y..y + 1), line_color()));
+    assert!(all(&area(&frame, x..x + 1, below_strip), line_color()));
+    let outside = around(&frame, &QUARTERS);
+    let lines = cross_pixels(&frame);
+    assert_eq!(count(&outside, line_color()), lines);
+    assert_eq!(count(&outside, background()), outside.len() - lines);
+
+    // A line that ends at another one reaches it and goes no further.
+    let [_, upper, _, lower] = QUARTERS;
+    let mut tiles = vec![Tile::new(1, LEFT), Tile::new(2, upper), Tile::new(3, lower)];
+    draw_scene(&mut frame, &mut tiles, &[DOWN, ACROSS[1]]);
+    assert!(all(&area(&frame, x..frame.width, y..y + 1), line_color()));
+    assert!(all(&cells_of(&frame, LEFT), background()));
+
+    // One that ends at a pane stops where its own cells do.
+    tiles[0].move_to(Area::new(0, 0, 21, 9));
+    draw_scene(&mut frame, &mut tiles, &[ACROSS[1]]);
+    let own = frame.layout.col_left(21) as u32;
+    assert!(all(&area(&frame, own..frame.width, y..y + 1), line_color()));
+    assert!(all(&area(&frame, 0..own, y..y + 1), background()));
+}
+
+#[test]
+fn the_lines_along_the_pane_with_the_keyboard_are_in_the_accent() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let (top, bottom) = (frame.layout.strip_height(), frame.height);
+    let mut tiles = quarters();
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let (x, y) = cross_at(&frame);
+    let across = |frame: &Frame, columns: Range<u32>| area(frame, columns, y..y + 1);
+    let down = |frame: &Frame, rows: Range<u32>| area(frame, x..x + 1, rows);
+
+    // The first pane is the upper left one: the lines to its right and
+    // below it, as far as where they cross, and no other part of them.
+    assert!(all(&across(&frame, 0..x + 1), accent()));
+    assert!(all(&down(&frame, top..y + 1), accent()));
+    assert!(all(&across(&frame, x + 1..frame.width), line_color()));
+    assert!(all(&down(&frame, y + 1..bottom), line_color()));
+    let outside = around(&frame, &QUARTERS);
+    let marked = ((x + 1) + (y + 1 - top) - 1) as usize;
+    assert_eq!(count(&outside, accent()), marked);
+    assert_eq!(count(&outside, line_color()), cross_pixels(&frame) - marked);
+
+    // The last is the lower right one: the other two arms of the cross.
+    tiles[0].focused = false;
+    tiles[3].focused = true;
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert!(all(&across(&frame, x..frame.width), accent()));
+    assert!(all(&down(&frame, y..bottom), accent()));
+    assert!(all(&across(&frame, 0..x), line_color()));
+    assert!(all(&down(&frame, top..y), line_color()));
+
+    // With the keyboard in none of them, no line is set apart.
+    tiles[3].focused = false;
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let outside = around(&frame, &QUARTERS);
+    assert_eq!(count(&outside, accent()), 0);
+    assert_eq!(count(&outside, line_color()), cross_pixels(&frame));
+
+    // The line between two panes runs along both, so it is set apart
+    // whichever of them has the keyboard: there the cursor tells them apart.
+    for focus in [0, 1] {
+        let mut tiles = [Tile::new(5, LEFT), Tile::new(6, RIGHT)];
+        tiles[focus].focused = true;
+        draw_scene(&mut frame, &mut tiles, &[DOWN]);
+        assert!(all(&down(&frame, top..bottom), accent()), "pane {focus}");
+    }
+}
+
+#[test]
+fn what_the_panes_show_leaves_the_lines_alone_and_a_change_of_focus_repaints_them() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    for tile in &mut tiles {
+        tile.print("some\r\ntext");
+    }
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert!(!scene_is_stale(&frame, &tiles, &CROSS));
+
+    // Output and an overlay: rows of their panes, and nothing between them.
+    mark_everything(&mut frame);
+    tiles[1].print("\x1b[4;1Hmore");
+    tiles[2].overlay = highlights([run(0, 0..=3, Selection)]);
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert_eq!(repainted(&frame, &tiles), [NONE, vec![3], vec![0], NONE]);
+
+    // Nothing at all when nothing changed.
+    mark_everything(&mut frame);
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert!(all(&frame.pixels, MARK));
+
+    // The keyboard moves to another pane: the lines, to the pixel, and not
+    // a cell of a pane that has no cursor to show.
+    mark_everything(&mut frame);
+    tiles[0].focused = false;
+    tiles[3].focused = true;
+    assert!(scene_is_stale(&frame, &tiles, &CROSS));
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let outside = around(&frame, &QUARTERS);
+    let lines = cross_pixels(&frame);
+    assert_eq!(outside.len() - count(&outside, MARK), lines);
+    let drawn = count(&outside, line_color()) + count(&outside, accent());
+    assert_eq!(drawn, lines);
+    for pane in QUARTERS {
+        assert!(all(&cells_of(&frame, pane), MARK));
+    }
+    assert!(all(&strip(&frame), MARK));
+}
+
+#[test]
+fn lines_that_are_gone_leave_nothing_behind_and_new_ones_are_drawn() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let light = pixel(Theme::default().foreground);
+    let mut tiles = vec![Tile::new(1, LEFT), Tile::new(2, RIGHT)];
+    tiles.iter_mut().for_each(Tile::fill);
+    draw_scene(&mut frame, &mut tiles, &[DOWN]);
+    let (x, y) = cross_at(&frame);
+    let grid_right = frame.layout.col_left(GRID.cols) as u32;
+    let grid_bottom = frame.layout.row_top(GRID.rows) as u32;
+
+    // The right pane is split, and a line comes between its two halves,
+    // where its own cells were.
+    let [_, upper, _, lower] = QUARTERS;
+    let split = [DOWN, ACROSS[1]];
+    mark_everything(&mut frame);
+    tiles[1].move_to(upper);
+    tiles[1].fill();
+    tiles.push(Tile::new(3, lower));
+    assert!(scene_is_stale(&frame, &tiles, &split));
+    draw_scene(&mut frame, &mut tiles, &split);
+    assert!(!scene_is_stale(&frame, &tiles, &split));
+    assert!(all(&area(&frame, x..frame.width, y..y + 1), line_color()));
+    let between = cells_of(&frame, ACROSS[1]);
+    assert_eq!(count(&between, line_color()), 20 * 9);
+    assert_eq!(count(&between, background()), between.len() - 20 * 9);
+    assert!(all(&cells_of(&frame, LEFT), MARK));
+
+    // The lower one is closed: the line goes, out of the space right of
+    // the grid too, and the pane that takes its cells back is all there.
+    mark_everything(&mut frame);
+    tiles.pop();
+    tiles[1].move_to(RIGHT);
+    tiles[1].fill();
+    assert!(scene_is_stale(&frame, &tiles, &[DOWN]));
+    draw_scene(&mut frame, &mut tiles, &[DOWN]);
+    assert!(all(&cells_of(&frame, RIGHT), light));
+    let was_line = area(&frame, grid_right..frame.width, y..y + 1);
+    assert!(all(&was_line, background()));
+    assert!(all(&cells_of(&frame, LEFT), MARK));
+
+    // One pane is left, and of the line that ran down the middle nothing
+    // is: not in the space above the grid, nor in that below it.
+    mark_everything(&mut frame);
+    tiles.pop();
+    tiles[0].move_to(Area::of(GRID));
+    tiles[0].fill();
+    draw_scene(&mut frame, &mut tiles, &[]);
+    assert!(all(&cells_of(&frame, Area::of(GRID)), light));
+    let top = frame.layout.strip_height();
+    let above = area(&frame, x..x + 1, top..frame.layout.row_top(0) as u32);
+    let below = area(&frame, x..x + 1, grid_bottom..frame.height);
+    assert!(all(&above, background()) && all(&below, background()));
+    let around_grid = margins(&frame);
+    let painted = around_grid.len() - count(&around_grid, MARK);
+    assert_eq!(painted, above.len() + below.len());
+    assert!(all(&strip(&frame), MARK));
+}
+
+#[test]
+fn separators_of_any_shape_and_place_are_survived() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let strip_before = strip(&frame);
+    let odd = [
+        // Off the grid, in part and whole, and of no size.
+        Area::new(30, 4, 30, 1),
+        Area::new(41, 0, 1, 9),
+        Area::new(0, 9, 41, 1),
+        Area::new(u16::MAX, u16::MAX, u16::MAX, u16::MAX),
+        Area::new(3, 3, 0, 0),
+        // More than a cell thick, a single cell, and the same one twice.
+        Area::new(5, 1, 6, 3),
+        Area::new(12, 6, 1, 1),
+        Area::new(12, 6, 1, 1),
+        Area::new(0, 0, u16::MAX, u16::MAX),
+    ];
+    for focus in 0..4 {
+        for (index, tile) in tiles.iter_mut().enumerate() {
+            tile.focused = index == focus;
+        }
+        draw_scene(&mut frame, &mut tiles, &odd);
+        assert!(!scene_is_stale(&frame, &tiles, &odd));
+        assert!(strip(&frame) == strip_before);
+        draw_scene(&mut frame, &mut tiles, &odd[focus..]);
+        draw_scene(&mut frame, &mut tiles, &CROSS);
+        assert!(strip(&frame) == strip_before);
+    }
+    // And the picture is whole again afterwards.
+    let (mut again, _) = frame_of(GRID).unwrap();
+    draw_scene(&mut again, &mut tiles, &CROSS);
+    assert!(frame.pixels == again.pixels);
 }

@@ -122,6 +122,11 @@ pub struct Frame {
     /// order that draw was given them. A pane that is not in a draw is
     /// forgotten by it.
     panes: Vec<Shown>,
+    /// The separators whose lines the pixels show, and the area of the pane
+    /// along which those lines are drawn set apart: the one the keyboard
+    /// was in.
+    separators: Vec<Area>,
+    focus: Option<Area>,
     /// Working memory of a draw.
     scratch: Scratch,
 }
@@ -152,6 +157,8 @@ impl Frame {
             height: 0,
             stale: true,
             panes: Vec::new(),
+            separators: Vec::new(),
+            focus: None,
             scratch: Scratch::new(),
         })
     }
@@ -222,17 +229,22 @@ impl Frame {
         self.strip.set_maximized(maximized);
     }
 
-    /// True when a draw of `panes` is due whether or not a terminal changed:
-    /// the frame is new, its size, scale or font changed since it was drawn,
-    /// the strip looks different, or the panes are not the ones last drawn,
-    /// each with the area, the overlay and the focus it had then.
+    /// True when a draw of `panes` and `separators` is due whether or not a
+    /// terminal changed: the frame is new, its size, scale or font changed
+    /// since it was drawn, the strip looks different, the separators are not
+    /// those last drawn, or the panes are not, each with the area, the
+    /// overlay and the focus it had then.
     ///
     /// This is cheap enough to ask after every event: it compares what it is
     /// given with what was drawn and stops at the first difference. Give it
     /// the panes in the order the draws get them, which saves it looking
     /// for each.
-    pub fn is_stale<'a>(&self, panes: impl IntoIterator<Item = PaneView<'a>>) -> bool {
-        if self.stale || self.strip.is_stale() {
+    pub fn is_stale<'a>(
+        &self,
+        panes: impl IntoIterator<Item = PaneView<'a>>,
+        separators: &[Area],
+    ) -> bool {
+        if self.stale || self.strip.is_stale() || separators != self.separators {
             return true;
         }
         let mut count = 0;
@@ -269,9 +281,9 @@ impl Frame {
         self.layout.target_at(x, y, self.maximized)
     }
 
-    /// Brings the picture up to date with the strip as it has been set and
-    /// with `panes`: those of the tab that is shown, each with its terminal,
-    /// whose damage is taken.
+    /// Brings the picture up to date with the strip as it has been set, with
+    /// `panes`, those of the tab that is shown, each with its terminal,
+    /// whose damage is taken, and with the `separators` between them.
     ///
     /// Only what changed is repainted. The strip is, when its title, its
     /// marked button or the maximised state is not what was drawn before,
@@ -290,7 +302,19 @@ impl Frame {
     ///
     /// Each pane is painted in its own area and nowhere else, and only as
     /// far as that area is on the grid: see [`PaneView::area`].
-    pub fn draw<'a>(&mut self, panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>) {
+    ///
+    /// A separator is an area one cell thick that no pane has. A thin line
+    /// is drawn through the middle of it, down it if it is one column wide
+    /// and along it otherwise, and lines that meet are joined. The parts of
+    /// the lines that run along the pane with the keyboard are drawn in the
+    /// theme's accent. The lines are painted again when the separators are
+    /// not those of the draw before or the keyboard is in a pane somewhere
+    /// else, and not otherwise.
+    pub fn draw<'a>(
+        &mut self,
+        panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
+        separators: &[Area],
+    ) {
         let strip_height = self.layout.strip_height().min(self.height);
         if self.stale || self.strip.is_stale() {
             // On a canvas that ends where the strip does, so that whatever
@@ -299,14 +323,26 @@ impl Frame {
             self.strip.draw(&mut canvas, self.width);
         }
 
-        let background = self.renderer.theme().background;
+        let theme = self.renderer.theme();
+        let (background, plain, accent) = (theme.background, theme.separator, theme.accent);
         let layout = self.layout;
         let mut canvas = Canvas::new(&mut self.pixels, self.width, self.height);
         if self.stale {
             let below = self.height - strip_height;
             canvas.fill(0, strip_height as i32, self.width, below, background);
-            // Nothing of any pane is in the pixels now.
+            // Nothing of any pane or line is in the pixels now.
             self.panes.clear();
+            self.separators.clear();
+            self.focus = None;
+        }
+        // Lines that are no longer wanted go first of all. A pane that takes
+        // their place is painted after, and nothing else would rid the
+        // space around the grid of them.
+        let lines_moved = separators != self.separators;
+        if lines_moved {
+            for &old in &self.separators {
+                fill(&mut canvas, layout.line(old, &self.separators), background);
+            }
         }
 
         let mut painter = Painter {
@@ -317,7 +353,7 @@ impl Frame {
         };
         // The panes this draw has come to are the first `count` of the list,
         // in its order. What is behind them is left from the draw before.
-        let (mut count, mut rearranged) = (0, false);
+        let (mut count, mut rearranged, mut focus) = (0, lines_moved, None);
         for (view, terminal) in panes {
             let mut left = count..self.panes.len();
             match left.find(|&index| self.panes[index].id() == view.id) {
@@ -329,6 +365,9 @@ impl Frame {
                 }
             }
             rearranged |= self.panes[count].draw(&view, terminal, &mut painter);
+            if view.focused {
+                focus = Some(view.area);
+            }
             count += 1;
         }
         // A pane that was not in this draw is no longer shown, and what the
@@ -336,11 +375,33 @@ impl Frame {
         rearranged |= count < self.panes.len();
         self.panes.truncate(count);
 
-        // Where a pane was and none is now, its picture is still there. All
-        // is background already where everything was just painted.
+        // Where a pane was and neither a pane nor a separator is now, its
+        // picture is still there. Not where everything was just painted.
         if rearranged && !self.stale {
             let areas = self.panes.iter().map(Shown::area);
+            let areas = areas.chain(separators.iter().copied());
             layout.gaps(areas, |gap| fill(&mut canvas, gap, background));
+        }
+        if lines_moved {
+            // The cells of a separator may have been a pane's until now.
+            for &separator in separators {
+                let cells = layout.cells(layout.on_grid(separator));
+                fill(&mut canvas, cells, background);
+            }
+            self.separators.clear();
+            self.separators.extend_from_slice(separators);
+        }
+        if lines_moved || focus != self.focus {
+            // All of every line, and over that the parts along the pane the
+            // keyboard is in: those of a draw before are painted over.
+            for &separator in separators {
+                fill(&mut canvas, layout.line(separator, separators), plain);
+            }
+            let along = |&separator| layout.line_along(separator, separators, focus?);
+            for part in separators.iter().filter_map(along) {
+                fill(&mut canvas, part, accent);
+            }
+            self.focus = focus;
         }
         self.stale = false;
     }
@@ -434,12 +495,12 @@ mod tests {
     /// Draws `terminal` as the only pane of `frame`, with `overlay` over it.
     fn draw(frame: &mut Frame, terminal: &mut Terminal, overlay: &Overlay) {
         let view = alone(frame, overlay);
-        frame.draw([(view, terminal)]);
+        frame.draw([(view, terminal)], &[]);
     }
 
     /// Whether a draw of that one pane with `overlay` is due.
     fn is_stale(frame: &Frame, overlay: &Overlay) -> bool {
-        frame.is_stale([alone(frame, overlay)])
+        frame.is_stale([alone(frame, overlay)], &[])
     }
 
     fn pixel(Rgb(red, green, blue): Rgb) -> u32 {

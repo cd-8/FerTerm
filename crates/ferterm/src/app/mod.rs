@@ -168,8 +168,9 @@ impl ApplicationHandler<Wake> for App {
 }
 
 /// The one pane there is, as the window should show it: it fills the grid
-/// and has the keyboard. This stands in for the session's own account of its
-/// panes, which it will give once it has more than one.
+/// and has the keyboard, and no separators come with it. This stands in for
+/// the session's own account of its panes, which it will give once it has
+/// more than one.
 fn only_pane(id: PaneId, grid: Size, overlay: &Overlay) -> PaneView<'_> {
     PaneView {
         id,
@@ -274,7 +275,8 @@ impl Ui {
             WindowEvent::RedrawRequested => {
                 let (id, grid) = (self.session.pane().id(), self.view.grid_size());
                 let (terminal, overlay) = self.session.picture();
-                self.view.draw([(only_pane(id, grid, overlay), terminal)]);
+                self.view
+                    .draw([(only_pane(id, grid, overlay), terminal)], &[]);
                 // Whatever had changed is on the screen now.
                 self.session.take_changed();
                 self.redraw_wanted = false;
@@ -348,7 +350,7 @@ impl Ui {
         let changed = self.session.take_changed();
         let (id, grid) = (self.session.pane().id(), self.view.grid_size());
         let pane = only_pane(id, grid, self.session.overlay());
-        self.redraw_wanted |= changed || self.view.is_stale([pane]);
+        self.redraw_wanted |= changed || self.view.is_stale([pane], &[]);
 
         // A redraw that has to wait for the next frame is a time to wake up
         // at; one that does not is asked for now.
