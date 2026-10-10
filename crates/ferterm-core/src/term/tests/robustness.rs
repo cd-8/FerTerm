@@ -2,8 +2,10 @@
 //! depend on where the stream is cut, and nothing makes the terminal panic or
 //! leaves its grid in a state a renderer could not draw.
 
+use std::collections::BTreeMap;
+
 use super::*;
-use crate::{Cell, Cursor, Key, Mods};
+use crate::{Cursor, Key, Mods};
 
 /// A small linear congruential generator: enough to vary the input, and the
 /// same on every run.
@@ -212,6 +214,7 @@ fn torture(seed: u64, size: Size, scrollback: usize, steps: u32) {
             }
         }
         assert_drawable(&term);
+        assert_rows_are_lines(&term);
     }
 }
 
@@ -282,6 +285,254 @@ fn extreme_parameters_are_survived() {
         }
         assert!(term.take_replies().len() <= 1024);
     }
+}
+
+/// A size at which a little output already wraps and scrolls.
+fn random_small_size(rng: &mut Lcg) -> Size {
+    Size::new(1 + rng.below(12) as u16, 1 + rng.below(6) as u16)
+}
+
+#[test]
+fn a_number_never_comes_to_mean_another_line() {
+    for seed in 0..60 {
+        let mut rng = Lcg(seed);
+        let size = random_small_size(&mut rng);
+        let mut term = Terminal::with_scrollback(size, rng.pick(&[0, 1, 5, 40]));
+        // The lines seen in scrollback, where nothing writes to them any
+        // more, by number.
+        let mut seen: BTreeMap<u64, Vec<Cell>> = BTreeMap::new();
+        let mut oldest = 0;
+
+        for step in 0..400 {
+            match rng.below(10) {
+                0 => {
+                    let size = random_small_size(&mut rng);
+                    if size.cols != term.size().cols {
+                        // A new width cuts or pads every line.
+                        seen.clear();
+                    }
+                    term.resize(size);
+                }
+                1 => term.scroll_viewport(rng.below(21) as i32 - 10),
+                _ => {
+                    let len = 1 + rng.below(80) as usize;
+                    term.advance(&random_output(&mut rng, len));
+                }
+            }
+
+            let held = term.lines();
+            assert!(held.start >= oldest, "seed {seed}, step {step}");
+            oldest = held.start;
+            // The rows of the live screen can still change, and so can the
+            // lines that a taller screen took back from scrollback.
+            let screen_top = held.end - u64::from(term.size().rows);
+            seen.retain(|line, _| (held.start..screen_top).contains(line));
+            for line in held.start..screen_top {
+                let cells = term.line(line);
+                let known = seen.entry(line).or_insert_with(|| cells.to_vec());
+                assert_eq!(known, cells, "line {line}, seed {seed}, step {step}");
+            }
+        }
+    }
+}
+
+/// The text of every line held, put together from the cells a line at a
+/// time.
+fn text_from_cells(term: &Terminal) -> String {
+    let held = term.lines();
+    let mut text = String::new();
+    for line in held.clone() {
+        let cells = term.line(line).iter();
+        let row: String = cells
+            .filter(|cell| !cell.attrs.contains(Attrs::WIDE_SPACER))
+            .map(|cell| cell.ch)
+            .collect();
+        if term.line_wrapped(line) {
+            text.push_str(&row);
+        } else {
+            text.push_str(row.trim_end_matches(' '));
+            if line + 1 < held.end {
+                text.push('\n');
+            }
+        }
+    }
+    text
+}
+
+#[test]
+fn the_text_is_what_the_cells_hold_whatever_the_output() {
+    for seed in 0..40 {
+        let mut rng = Lcg(seed);
+        let mut term = Terminal::with_scrollback(random_small_size(&mut rng), 30);
+
+        for step in 0..150 {
+            if rng.below(8) == 0 {
+                term.resize(random_small_size(&mut rng));
+            } else {
+                let len = 1 + rng.below(80) as usize;
+                term.advance(&random_output(&mut rng, len));
+            }
+
+            let everything = term.text(Span {
+                start: Point::new(0, 0),
+                end: Point::new(u64::MAX, u16::MAX),
+            });
+            assert_eq!(
+                everything,
+                text_from_cells(&term),
+                "seed {seed}, step {step}"
+            );
+
+            // Any span, also one that reaches outside what is held, reads a
+            // part of that text, and the same part in either direction.
+            let held = term.lines();
+            let mut point = || {
+                let line = held.start.saturating_sub(2) + u64::from(rng.below(40));
+                Point::new(line, rng.below(15) as u16)
+            };
+            let (start, end) = (point(), point());
+            let part = term.text(Span { start, end });
+            assert_eq!(
+                part,
+                term.text(Span {
+                    start: end,
+                    end: start
+                })
+            );
+            assert!(
+                everything.contains(&part),
+                "{start:?} to {end:?}, seed {seed}, step {step}"
+            );
+        }
+    }
+}
+
+/// A character with its first and its last cell.
+type Placed = (char, Point, Point);
+
+/// The text from line `first` on as a search sees it, put together from the
+/// cells a line at a time: the characters between one line break and the
+/// next, for every such stretch.
+fn stretches_from_cells(term: &Terminal, first: u64) -> Vec<Vec<Placed>> {
+    let spacer = |cell: &Cell| cell.attrs.contains(Attrs::WIDE_SPACER);
+    let mut stretches: Vec<Vec<Placed>> = vec![Vec::new()];
+    for line in first..term.lines().end {
+        let (cells, wrapped) = (term.line(line), term.line_wrapped(line));
+        let len = if wrapped {
+            cells.len()
+        } else {
+            let last = cells
+                .iter()
+                .rposition(|cell| cell.ch != ' ' || spacer(cell));
+            last.map_or(0, |last| last + 1)
+        };
+        let stretch = stretches.last_mut().unwrap();
+        for (col, cell) in cells[..len].iter().enumerate() {
+            let at = Point::new(line, col as u16);
+            if spacer(cell) {
+                stretch.last_mut().unwrap().2 = at;
+            } else {
+                stretch.push((cell.ch, at, at));
+            }
+        }
+        if !wrapped {
+            stretches.push(Vec::new());
+        }
+    }
+    stretches
+}
+
+/// Where `needle` is found by trying every place in turn, among the places
+/// that start before line `end`.
+fn found_by_trying(stretches: &[Vec<Placed>], needle: &str, end: u64) -> Vec<Span> {
+    let needle: Vec<char> = needle.chars().collect();
+    let ignore_case = !needle.iter().any(|ch| ch.is_uppercase());
+    let same = |a: char, b: char| a == b || (ignore_case && a.to_lowercase().eq(b.to_lowercase()));
+    let mut found = Vec::new();
+    for stretch in stretches {
+        let mut at = 0;
+        while at + needle.len() <= stretch.len() && stretch[at].1.line < end {
+            let here = &stretch[at..at + needle.len()];
+            if here
+                .iter()
+                .zip(&needle)
+                .all(|(placed, &ch)| same(placed.0, ch))
+            {
+                found.push(Span {
+                    start: here[0].1,
+                    end: here[needle.len() - 1].2,
+                });
+                at += needle.len();
+            } else {
+                at += 1;
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_search_finds_what_trying_every_place_finds() {
+    let mut occurrences = 0;
+    for seed in 0..40 {
+        let mut rng = Lcg(seed);
+        let mut term = Terminal::with_scrollback(random_small_size(&mut rng), 30);
+
+        for step in 0..150 {
+            if rng.below(8) == 0 {
+                term.resize(random_small_size(&mut rng));
+            } else {
+                let len = 1 + rng.below(80) as usize;
+                term.advance(&random_output(&mut rng, len));
+            }
+
+            // Mostly a needle that is there, taken from the text itself and
+            // now and then across a line break, in its own case or in lower
+            // case.
+            let everything: Vec<char> = term
+                .text(Span {
+                    start: Point::new(0, 0),
+                    end: Point::new(u64::MAX, u16::MAX),
+                })
+                .chars()
+                .collect();
+            let len = 1 + rng.below(4) as usize;
+            let needle: String = if everything.is_empty() || rng.below(6) == 0 {
+                (0..len)
+                    .map(|_| (0x20 + rng.below(0x5f) as u8) as char)
+                    .collect()
+            } else {
+                let start = rng.below(everything.len() as u32) as usize;
+                let end = (start + len).min(everything.len());
+                everything[start..end].iter().collect()
+            };
+            let needle = if rng.below(2) == 0 {
+                needle.to_lowercase()
+            } else {
+                needle
+            };
+
+            // On any lines, also ones that are not held.
+            let held = term.lines();
+            let from = held.start.saturating_sub(2) + u64::from(rng.below(40));
+            let lines = from..from + u64::from(rng.below(40));
+
+            let found = term.find(&needle, lines.clone());
+            let stretches = stretches_from_cells(&term, from.max(held.start));
+            assert_eq!(
+                found,
+                found_by_trying(&stretches, &needle, lines.end),
+                "{needle:?} on {lines:?} of {held:?}, seed {seed}, step {step}"
+            );
+            for &span in &found {
+                assert_eq!(term.text(span).to_lowercase(), needle.to_lowercase());
+            }
+            occurrences += found.len();
+            assert_eq!(term.find("", lines), []);
+        }
+    }
+    // The comparison above compared something.
+    assert!(occurrences > 1000, "{occurrences} found");
 }
 
 /// How much scrollback the terminals compared below keep.

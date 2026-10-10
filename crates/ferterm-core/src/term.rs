@@ -12,6 +12,7 @@
 //! - `scrollback`: the bounded history.
 //! - `sgr`, `charset`, `tabs`: the pen, the character sets, the tab stops.
 //! - `input`: what keys and pastes send to the child.
+//! - `text`: the text that the lines hold, read across lines.
 
 mod charset;
 mod dispatch;
@@ -22,11 +23,13 @@ mod screen;
 mod scrollback;
 mod sgr;
 mod tabs;
+mod text;
 
 #[cfg(test)]
 mod tests;
 
 use std::mem;
+use std::ops::Range;
 
 use self::dispatch::Interpreter;
 use self::emulator::Emulator;
@@ -55,6 +58,32 @@ pub struct Cursor {
     /// into history and the cursor's row is off screen.
     pub visible: bool,
     pub shape: CursorShape,
+}
+
+/// A cell that stays the same cell while output arrives and the viewport
+/// moves: a column of a numbered line. `Terminal::lines` tells how long a
+/// line's number stays good.
+///
+/// Points are ordered the way text is read: by line, then by column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Point {
+    pub line: u64,
+    pub col: u16,
+}
+
+impl Point {
+    pub const fn new(line: u64, col: u16) -> Self {
+        Self { line, col }
+    }
+}
+
+/// A run of cells from `start` to `end`, both included, in the order text is
+/// read: from `start` to the end of its line, the lines between, and the
+/// line of `end` up to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Span {
+    pub start: Point,
+    pub end: Point,
 }
 
 /// The viewport rows that changed since damage was last taken.
@@ -88,6 +117,11 @@ impl Damage {
 /// those lines fall off the far end of scrollback. Scrollback belongs to the
 /// main screen: while the child uses the alternate screen, as full-screen
 /// programs do, the viewport stays on the live screen.
+///
+/// Every line held also has a number that does not depend on where the
+/// viewport is and that it keeps while output arrives: see `lines`. A place
+/// to come back to later, such as the end of a selection, is a `Point` on a
+/// numbered line.
 pub struct Terminal {
     interpreter: Interpreter,
     emulator: Emulator,
@@ -151,6 +185,86 @@ impl Terminal {
     /// copied from two such rows belongs together without a newline between.
     pub fn row_wrapped(&self, row: u16) -> bool {
         self.emulator.screen().visible_row_wrapped(row.into())
+    }
+
+    /// The numbers of the lines held: scrollback, oldest first, then the
+    /// rows of the live screen. Never empty.
+    ///
+    /// A line keeps its number for as long as it is held, whatever output
+    /// arrives and wherever the viewport is, so a number can be kept to come
+    /// back to the same line. Lines leave from the front, when scrollback is
+    /// full or is cleared, and their numbers are never used again: a number
+    /// below `lines().start` is that of a line that is gone. Only a screen
+    /// made shorter loses lines at the end, the rows below the cursor, and
+    /// the rows that are added there later take their numbers.
+    ///
+    /// A line in scrollback no longer changes, unless a resize cuts or pads
+    /// it. A line on the live screen is a row that the child can still write
+    /// to: its number stays with it as the screen scrolls, but not with text
+    /// that the child moves from one row to another.
+    ///
+    /// The alternate screen has no scrollback: while the child uses it, the
+    /// lines held are its rows alone, numbered after every line held before.
+    /// When the main screen comes back, it and its scrollback are numbered
+    /// anew in the same way, so no number from before a switch in either
+    /// direction is in `lines()` after it. A full reset by the child renumbers
+    /// likewise.
+    pub fn lines(&self) -> Range<u64> {
+        self.emulator.screen().lines()
+    }
+
+    /// The cells of the line numbered `line`. Always exactly `size().cols`
+    /// long. A line that is not held reads as blank.
+    ///
+    /// Viewport row `row` shows line `viewport_top() + row`.
+    pub fn line(&self, line: u64) -> &[Cell] {
+        self.emulator.screen().line(line).cells()
+    }
+
+    /// What `row_wrapped` tells of a viewport row, for the line numbered
+    /// `line`: true when its text continues on the next line rather than
+    /// ending with a line break. False for a line that is not held.
+    pub fn line_wrapped(&self, line: u64) -> bool {
+        self.emulator.screen().line(line).wrapped()
+    }
+
+    /// The number of the line shown on viewport row 0. While the viewport is
+    /// on the live screen, `viewport_top() + size().rows` is `lines().end`.
+    pub fn viewport_top(&self) -> u64 {
+        self.emulator.screen().viewport_top()
+    }
+
+    /// The text of a span, as copying it should give it.
+    ///
+    /// A double-width character is one character, and it is included whole
+    /// when the span starts or ends on either half of it. Lines are joined
+    /// with `\n`, except that a line that wrapped is joined to the next with
+    /// nothing, the two being one line of text. The blank cells after the
+    /// last character of a line that did not wrap are padding and are left
+    /// out.
+    ///
+    /// Never fails. A point on a line that has left stands for the first
+    /// cell held, and one past the last line for the last cell held. A column
+    /// past the last one stands for the last, and a span whose start comes
+    /// after its end is read as if the two were exchanged.
+    pub fn text(&self, span: Span) -> String {
+        text::text(self.emulator.screen(), span)
+    }
+
+    /// Every occurrence of `needle` that starts on one of `lines`, in
+    /// reading order. Each span runs from the first cell of the occurrence
+    /// to its last, the second half of a double-width character included,
+    /// so that `text` of it gives the needle back as it is written there.
+    ///
+    /// The search is by character: a double-width character is one. An
+    /// occurrence may run on from a line that wrapped into the next, also
+    /// past the end of `lines`, but never across a line break. Case is
+    /// ignored unless the needle has an upper-case letter. Occurrences do
+    /// not overlap: the search goes on after the end of each. An empty
+    /// needle occurs nowhere, and lines that are not held have nothing in
+    /// them.
+    pub fn find(&self, needle: &str, lines: Range<u64>) -> Vec<Span> {
+        text::find(self.emulator.screen(), needle, lines)
     }
 
     /// The cursor's place in the viewport.

@@ -4,6 +4,10 @@
 //! character and a `WIDE_SPACER` directly to its right. Every edit here leaves
 //! the row free of half pairs: when an edit would separate the two halves, the
 //! half that survives becomes an ordinary blank.
+//!
+//! Read as text, a row is its characters from left to right, a double-width
+//! one counting once. The blank cells after the last character are padding,
+//! unless the row wrapped: then the line goes on and they are part of it.
 
 use std::ops::Range;
 
@@ -40,6 +44,33 @@ impl Row {
 
     pub fn set_wrapped(&mut self, wrapped: bool) {
         self.wrapped = wrapped;
+    }
+
+    /// The characters of the row's text that have a cell in `cols`, left to
+    /// right. A double-width character is given whole when either of its
+    /// cells is in `cols`. `cols` is clipped to the row.
+    pub fn chars(&self, cols: Range<usize>) -> Chars<'_> {
+        let end = cols.end.min(self.text_len());
+        let mut start = cols.start.min(end);
+        if start < end && self.cells[start].attrs.contains(Attrs::WIDE_SPACER) {
+            start = start.saturating_sub(1);
+        }
+        Chars {
+            cells: &self.cells[start..end],
+            col: start,
+        }
+    }
+
+    /// How many cells the row's text takes up, counted from the left: all of
+    /// them when the row wrapped, and otherwise those up to the last
+    /// character.
+    fn text_len(&self) -> usize {
+        if self.wrapped {
+            return self.cells.len();
+        }
+        let padding = |cell: &Cell| cell.ch == ' ' && !cell.attrs.contains(Attrs::WIDE_SPACER);
+        let last = self.cells.iter().rposition(|cell| !padding(cell));
+        last.map_or(0, |last| last + 1)
     }
 
     /// Turns the row into `cols` copies of `blank`, reusing its storage.
@@ -161,6 +192,48 @@ impl Row {
                 }
             }
         }
+    }
+}
+
+/// The characters in part of a row, left to right, each with the columns of
+/// the cells it takes up: two for a double-width character.
+#[derive(Clone)]
+pub(super) struct Chars<'a> {
+    /// The cells still to be read.
+    cells: &'a [Cell],
+    /// The column of the first of them.
+    col: usize,
+}
+
+impl Chars<'_> {
+    /// Passes over the characters before the first one that `wanted`
+    /// accepts, which is then the next one read. Passes over them all when
+    /// it accepts none.
+    pub fn skip_until(&mut self, wanted: impl Fn(char) -> bool) {
+        // The second half of a double-width character holds a space, which
+        // is not a character of the text.
+        let found = |cell: &Cell| wanted(cell.ch) && !cell.attrs.contains(Attrs::WIDE_SPACER);
+        let skipped = self.cells.iter().position(found);
+        let skipped = skipped.unwrap_or(self.cells.len());
+        self.cells = &self.cells[skipped..];
+        self.col += skipped;
+    }
+}
+
+impl Iterator for Chars<'_> {
+    type Item = (char, Range<usize>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let cell = self.cells.first()?;
+        let width = if cell.attrs.contains(Attrs::WIDE) {
+            2
+        } else {
+            1
+        };
+        let cols = self.col..self.col + width;
+        self.cells = self.cells.get(width..).unwrap_or_default();
+        self.col = cols.end;
+        Some((cell.ch, cols))
     }
 }
 
@@ -333,6 +406,89 @@ mod tests {
         let mut row = Row::new(100);
         row.reset(101, Cell::default());
         assert!(row.cells.capacity() < 150);
+    }
+
+    /// The characters in `cols` of a row, each with its first column and
+    /// the one after its last.
+    fn chars(row: &Row, cols: Range<usize>) -> Vec<(char, usize, usize)> {
+        row.chars(cols)
+            .map(|(ch, cols)| (ch, cols.start, cols.end))
+            .collect()
+    }
+
+    #[test]
+    fn a_double_width_character_is_read_once_with_both_its_columns() {
+        assert_eq!(
+            chars(&sample(), 0..7),
+            [
+                ('a', 0, 1),
+                ('世', 1, 3),
+                ('b', 3, 4),
+                ('界', 4, 6),
+                ('c', 6, 7)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_double_width_character_half_in_the_columns_is_read_whole() {
+        let row = sample();
+        assert_eq!(chars(&row, 2..5), [('世', 1, 3), ('b', 3, 4), ('界', 4, 6)]);
+        assert_eq!(chars(&row, 2..3), [('世', 1, 3)]);
+        assert_eq!(chars(&row, 4..5), [('界', 4, 6)]);
+    }
+
+    #[test]
+    fn blanks_after_the_last_character_are_not_text_unless_the_row_wrapped() {
+        let mut row = Row::new(5);
+        row.put(1, narrow('a'));
+        assert_eq!(chars(&row, 0..5), [(' ', 0, 1), ('a', 1, 2)]);
+        assert_eq!(chars(&row, 2..5), []);
+
+        row.set_wrapped(true);
+        assert_eq!(chars(&row, 2..5), [(' ', 2, 3), (' ', 3, 4), (' ', 4, 5)]);
+
+        assert_eq!(chars(&Row::new(5), 0..5), []);
+    }
+
+    #[test]
+    fn a_double_width_character_at_the_end_of_the_text_keeps_both_columns() {
+        let mut row = Row::new(6);
+        row.put_wide(2, narrow('世'));
+        assert_eq!(chars(&row, 3..6), [('世', 2, 4)]);
+        assert_eq!(chars(&row, 4..6), []);
+    }
+
+    #[test]
+    fn columns_to_read_are_clipped_to_the_row() {
+        let row = sample();
+        assert_eq!(chars(&row, 6..1000), [('c', 6, 7)]);
+        assert_eq!(chars(&row, 7..1000), []);
+        assert_eq!(chars(&row, usize::MAX..usize::MAX), []);
+    }
+
+    #[test]
+    fn skipping_stops_before_the_first_character_asked_for() {
+        let row = sample();
+        let mut chars = row.chars(0..7);
+        chars.skip_until(|ch| ch == 'b');
+        assert_eq!(chars.next(), Some(('b', 3..4)));
+        chars.skip_until(|ch| ch == 'c');
+        assert_eq!(chars.next(), Some(('c', 6..7)));
+
+        let mut chars = row.chars(0..7);
+        chars.skip_until(|ch| ch == 'z');
+        assert_eq!(chars.next(), None);
+    }
+
+    #[test]
+    fn skipping_to_a_space_passes_the_second_half_of_a_double_width_character() {
+        let mut row = Row::new(5);
+        row.put_wide(0, narrow('世'));
+        row.put(3, narrow('x'));
+        let mut chars = row.chars(0..5);
+        chars.skip_until(|ch| ch == ' ');
+        assert_eq!(chars.next(), Some((' ', 2..3)));
     }
 
     #[test]

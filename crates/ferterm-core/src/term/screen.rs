@@ -5,8 +5,18 @@
 //! viewport is what the user sees: normally the page being drawn on, but it
 //! can be moved back over scrollback. Damage is recorded per viewport row,
 //! because that is what a renderer redraws.
+//!
+//! The lines within reach are numbered: history, oldest first, and then the
+//! rows of the page in use. A line keeps its number until it leaves. Lines
+//! leave at the old end, and their numbers are not given out again; only the
+//! rows that a page loses at the bottom when it is made shorter leave at the
+//! other end. The alternate page has no history, and while it is in use the
+//! main page and its history are out of reach. Changing pages therefore makes
+//! every line leave, and the lines of the page that comes into use are
+//! numbered after them.
 
 use std::mem;
+use std::ops::Range;
 
 use super::row::Row;
 use super::scrollback::Scrollback;
@@ -26,12 +36,18 @@ pub(super) struct Screen {
     /// this row on the page, as it does for the cursor of a page in use.
     parked_cursor_row: usize,
     history: Scrollback,
+    /// The number of the line on the top row of the page in use. Every other
+    /// number follows from it: the lines above the page count down from it
+    /// and the rows of the page count up. The lines that have left therefore
+    /// need no count of their own. Never less than the number of lines above
+    /// the page.
+    page_top: u64,
     /// How many lines the viewport is moved back into history.
     offset: usize,
     /// One flag per viewport row.
     dirty: Vec<bool>,
-    /// What `visible_row` hands out for rows outside the viewport.
-    filler: Vec<Cell>,
+    /// What is handed out in place of a line that is not there.
+    filler: Row,
 }
 
 impl Screen {
@@ -46,15 +62,21 @@ impl Screen {
             on_alt: false,
             parked_cursor_row: 0,
             history: Scrollback::new(scrollback),
+            page_top: 0,
             offset: 0,
             dirty: vec![true; rows],
-            filler: vec![Cell::default(); cols],
+            filler: Row::new(cols),
         }
     }
 
-    /// The most lines of history this screen keeps.
-    pub fn scrollback_limit(&self) -> usize {
-        self.history.limit()
+    /// A screen like a new one of the same size and scrollback limit, to
+    /// start over with. The lines of this screen have then all left, so the
+    /// lines of the new one are numbered after them.
+    pub fn successor(&self) -> Self {
+        Self {
+            page_top: self.lines().end,
+            ..Self::new(self.cols, self.page.len(), self.history.limit())
+        }
     }
 
     pub fn cols(&self) -> usize {
@@ -89,6 +111,7 @@ impl Screen {
         }
         let count = count.min(rows);
         let mut view_moved = false;
+        self.page_top += count as u64;
         self.page.rotate_left(count);
         for row in &mut self.page[rows - count..] {
             let mut spare = self.history.push(mem::take(row)).unwrap_or_default();
@@ -189,10 +212,14 @@ impl Screen {
                 row.set_cols(cols);
             }
             self.history.set_cols(cols);
-            self.filler.resize(cols, Cell::default());
+            self.filler.set_cols(cols);
             self.cols = cols;
         }
 
+        // Lines keep their numbers, so the top row of the page in use takes
+        // the number of the line that moved onto it.
+        let shift = if self.on_alt { alt_shift } else { main_shift };
+        self.page_top = self.page_top.saturating_add_signed(-(shift as i64));
         self.parked_cursor_row = main_cursor_row
             .saturating_add_signed(main_shift)
             .min(rows - 1);
@@ -206,16 +233,35 @@ impl Screen {
         [main_shift, alt_shift]
     }
 
+    // Reading. Lines are named by their numbers.
+
+    /// The numbers of the lines within reach, oldest first: history and then
+    /// the page in use, or the alternate page alone. Never empty.
+    pub fn lines(&self) -> Range<u64> {
+        self.page_top - self.above_page() as u64..self.page_top + self.page.len() as u64
+    }
+
+    /// The line with the given number; a blank line when it is not within
+    /// reach.
+    pub fn line(&self, line: u64) -> &Row {
+        self.held(line).unwrap_or(&self.filler)
+    }
+
+    /// The number of the line on the top row of the viewport.
+    pub fn viewport_top(&self) -> u64 {
+        self.page_top - self.offset as u64
+    }
+
     // Viewing. Rows are counted from the top of the viewport.
 
     /// The cells of a viewport row; blank cells for a row past the bottom.
     pub fn visible_row(&self, row: usize) -> &[Cell] {
-        self.visible(row).map_or(&self.filler, Row::cells)
+        self.visible(row).cells()
     }
 
     /// Whether a viewport row continues on the next one.
     pub fn visible_row_wrapped(&self, row: usize) -> bool {
-        self.visible(row).is_some_and(Row::wrapped)
+        self.visible(row).wrapped()
     }
 
     /// How many lines the viewport is moved back into history. The page in
@@ -258,14 +304,29 @@ impl Screen {
         rows
     }
 
-    fn visible(&self, row: usize) -> Option<&Row> {
-        if row >= self.page.len() {
-            None
-        } else if row < self.offset {
-            self.history.get(self.history.len() - self.offset + row)
+    /// The line on a viewport row; a blank line for a row past the bottom.
+    fn visible(&self, row: usize) -> &Row {
+        if row < self.page.len() {
+            self.line(self.viewport_top() + row as u64)
         } else {
-            self.page.get(row - self.offset)
+            &self.filler
         }
+    }
+
+    /// The line with the given number, if it is within reach.
+    fn held(&self, line: u64) -> Option<&Row> {
+        if let Some(row) = line.checked_sub(self.page_top) {
+            return self.page.get(usize::try_from(row).ok()?);
+        }
+        // How far above the page the line is, and so where in history.
+        let above = usize::try_from(self.page_top - line).ok()?;
+        self.history.get(self.above_page().checked_sub(above)?)
+    }
+
+    /// How many lines of history lie above the page in use. History belongs
+    /// to the main page, so the alternate page has none above it.
+    fn above_page(&self) -> usize {
+        if self.on_alt { 0 } else { self.history.len() }
     }
 
     /// Rows `top..=bottom` of the page in use, clipped to the page and marked
@@ -282,8 +343,12 @@ impl Screen {
     }
 
     fn swap_pages(&mut self) {
+        // Every line now within reach leaves, and the numbers go on after
+        // them with the oldest line of the other page.
+        let next_line = self.lines().end;
         mem::swap(&mut self.page, &mut self.parked);
         self.on_alt = !self.on_alt;
+        self.page_top = next_line + self.above_page() as u64;
         self.offset = 0;
         self.mark_all();
     }

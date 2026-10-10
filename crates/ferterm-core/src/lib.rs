@@ -13,4 +13,4 @@ mod term;
 pub use cell::{Attrs, Cell, Color};
 pub use key::{Key, Mods};
 pub use size::Size;
-pub use term::{Cursor, CursorShape, Damage, Terminal};
+pub use term::{Cursor, CursorShape, Damage, Point, Span, Terminal};
