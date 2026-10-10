@@ -189,6 +189,23 @@ impl Pane {
         self.send(text.as_bytes());
     }
 
+    /// Sends `text` to the shell as a paste and returns the viewport to the
+    /// live screen. The text is marked as pasted if the shell has asked for
+    /// that, and its line breaks are sent as the Enter key sends them
+    /// (`Terminal::encode_paste`). Empty text sends nothing.
+    ///
+    /// However long the text is, this does not wait for the shell to read
+    /// it.
+    pub fn paste(&mut self, text: &str) {
+        // A shell that wants pastes marked would otherwise get the two
+        // marks with nothing between them.
+        if text.is_empty() {
+            return;
+        }
+        let bytes = self.terminal.encode_paste(text);
+        self.send(&bytes);
+    }
+
     /// Moves the viewport through scrollback: positive `lines` towards older
     /// output, negative towards newer. Stops at either end.
     pub fn scroll(&mut self, lines: i32) {
@@ -377,6 +394,40 @@ pub(super) mod tests {
             rows(pane).iter().any(|row| row == "typed-9")
         });
         assert!(!pane.has_exited());
+        close(pane);
+    }
+
+    #[test]
+    fn a_paste_reaches_the_shell_with_its_line_breaks_as_enter() {
+        let (mut pane, wakes) = spawn(&shell("cmd.exe", &[]));
+        // Two lines, ended the two ways a clipboard may end them.
+        pane.paste("echo pasted-3\r\necho pasted-4\n");
+        pump_until(&mut pane, &wakes, "both echoes", |pane| {
+            let rows = rows(pane);
+            ["pasted-3", "pasted-4"]
+                .iter()
+                .all(|line| rows.iter().any(|row| row == line))
+        });
+        close(pane);
+    }
+
+    #[test]
+    fn a_paste_returns_a_scrolled_viewport_and_an_empty_one_does_nothing() {
+        let (mut pane, _wakes) = spawn(&shell("cmd.exe", &[]));
+        for line in 0..60 {
+            pane.terminal.advance(format!("line-{line}\r\n").as_bytes());
+        }
+        pane.scroll(10);
+        let scrolled_back = rows(&pane);
+        pane.take_changed();
+
+        pane.paste("");
+        assert!(!pane.take_changed());
+        assert_eq!(rows(&pane), scrolled_back);
+
+        pane.paste("x");
+        assert!(pane.take_changed());
+        assert_eq!(rows(&pane)[22], "line-59");
         close(pane);
     }
 

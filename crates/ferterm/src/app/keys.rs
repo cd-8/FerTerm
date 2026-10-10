@@ -20,7 +20,7 @@ pub enum Input<'a> {
 }
 
 /// The modifiers that make a press a chord rather than something typed.
-const CHORD: Mods = Mods::CTRL.union(Mods::ALT).union(Mods::SUPER);
+pub const CHORD: Mods = Mods::CTRL.union(Mods::ALT).union(Mods::SUPER);
 
 /// The function keys in order, F1 first.
 const FUNCTION_KEYS: [NamedKey; 24] = [
