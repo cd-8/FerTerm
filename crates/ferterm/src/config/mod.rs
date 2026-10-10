@@ -1,5 +1,6 @@
 //! User settings and their defaults.
 
+mod document;
 mod path;
 mod settings;
 
