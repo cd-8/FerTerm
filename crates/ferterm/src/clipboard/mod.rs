@@ -27,13 +27,24 @@
 //! compile time, and nothing platform-specific appears in their interface.
 //! Supporting a new platform means adding a file next to `windows.rs` that
 //! defines `set_text` and `get_text`.
+//!
+//! In test builds the two functions are a clipboard in memory instead (see
+//! `fake.rs`). The real clipboard belongs to whoever is working at the
+//! machine, so no test of the program can reach it through this module. The
+//! platform's implementation has tests of its own.
 
 #[cfg(windows)]
 mod windows;
-// Nothing copies or pastes yet. The allowance goes when the app does.
-#[cfg(windows)]
+// Nothing copies or pastes yet. The allowances go when the app does.
+#[cfg(all(windows, not(test)))]
 #[allow(unused_imports)]
 pub use windows::{get_text, set_text};
+
+#[cfg(test)]
+mod fake;
+#[cfg(test)]
+#[allow(unused_imports)]
+pub use fake::{get_text, set_text};
 
 #[cfg(not(windows))]
 compile_error!(

@@ -435,12 +435,22 @@ mod tests {
         );
     }
 
+    /// The variable that has to be set for the test below to do anything.
+    /// Being asked for with `--ignored` is not enough: that also happens to
+    /// whoever runs every ignored test at once.
+    const ALLOWED_BY: &str = "FERTERM_TEST_REAL_CLIPBOARD";
+
     /// The one test that uses the real clipboard, which belongs to whoever is
-    /// working at this machine. It does nothing unless the clipboard is empty
-    /// or holds plain text, and it puts that back when it ends.
+    /// working at this machine. It does nothing unless `ALLOWED_BY` is set and
+    /// the clipboard is empty or holds plain text, and it puts that back when
+    /// it ends.
     #[test]
-    #[ignore = "replaces the text on the real clipboard for a moment; run it on purpose, by name"]
+    #[ignore = "replaces the text on the real clipboard for a moment; set FERTERM_TEST_REAL_CLIPBOARD and run it by name"]
     fn text_set_on_the_real_clipboard_is_the_text_got_from_it() {
+        if std::env::var_os(ALLOWED_BY).is_none() {
+            println!("nothing was done: {ALLOWED_BY} is not set");
+            return;
+        }
         let Some(_put_back) = PutBack::remembering() else {
             println!(
                 "nothing was done: the clipboard holds more than plain text, which could not be put back"
