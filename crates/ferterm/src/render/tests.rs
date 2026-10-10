@@ -664,6 +664,68 @@ fn a_cursor_on_a_wide_character_is_two_cells_wide() {
     }
 }
 
+#[test]
+fn an_outline_cursor_runs_along_the_edges_and_leaves_the_text_inside() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let cursor = renderer.theme().cursor;
+    let (cell_width, cell_height) = renderer.cell_size();
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let (x, y) = (cell.x as i32, cell.y as i32);
+    let plain = Screen::showing(&mut renderer, 3, 3, 1, 1, &[letter('M')]);
+    let mut screen = Screen::showing(&mut renderer, 3, 3, 1, 1, &[letter('M')]);
+    renderer.draw_cursor_outline(&mut screen.canvas(), x, y, &letter('M'));
+
+    // A line along each side, thin enough to leave most of the cell.
+    let (rows, columns) = (
+        screen.solid_rows(cell, cursor),
+        screen.solid_columns(cell, cursor),
+    );
+    let thickness = rows.len() / 2;
+    assert!(thickness >= 1 && thickness < cell_width as usize / 4);
+    assert_eq!(columns.len(), 2 * thickness);
+    assert_eq!((rows[0], columns[0]), (0, 0));
+    assert_eq!(rows.last(), Some(&(cell_height - 1)));
+    assert_eq!(columns.last(), Some(&(cell_width - 1)));
+    // Inside them the letter is as it was.
+    let inset = thickness as u32;
+    let inside = Area {
+        x: cell.x + inset,
+        y: cell.y + inset,
+        width: cell.width - 2 * inset,
+        height: cell.height - 2 * inset,
+    };
+    assert_eq!(screen.colors(inside), plain.colors(inside));
+    assert!(has_ink(&screen.colors(inside), renderer.theme().background));
+    assert!(screen.is_untouched_outside(cell));
+}
+
+#[test]
+fn an_outline_cursor_on_a_wide_character_is_two_cells_wide() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let cursor = renderer.theme().cursor;
+    let (cell_width, cell_height) = renderer.cell_size();
+    let wide = with(Cell::default(), Attrs::WIDE);
+    let spacer = with(Cell::default(), Attrs::WIDE_SPACER);
+    let pair = cells_at(&renderer, 1, 1, 2);
+    let mut screen = Screen::showing(&mut renderer, 4, 3, 1, 1, &[wide, spacer]);
+    renderer.draw_cursor_outline(&mut screen.canvas(), pair.x as i32, pair.y as i32, &wide);
+
+    let columns = screen.solid_columns(pair, cursor);
+    assert_eq!(columns.first(), Some(&0));
+    assert_eq!(columns.last(), Some(&(2 * cell_width - 1)));
+    // Nothing of it between the two cells.
+    assert!(!columns.contains(&cell_width) && !columns.contains(&(cell_width - 1)));
+    assert_eq!(
+        screen.solid_rows(pair, cursor).last(),
+        Some(&(cell_height - 1))
+    );
+    assert!(screen.is_untouched_outside(pair));
+}
+
 const HIGHLIGHTS: [HighlightKind; 3] = [
     HighlightKind::Selection,
     HighlightKind::Match,
@@ -942,6 +1004,7 @@ fn drawing_off_the_canvas_is_harmless() {
             for shape in shapes {
                 renderer.draw_cursor(&mut screen.canvas(), x, y, &cells[5], shape);
             }
+            renderer.draw_cursor_outline(&mut screen.canvas(), x, y, &cells[5]);
             let on_canvas =
                 x > -run_width && x < width as i32 && y > -cell_height && y < height as i32;
             let drawn = screen.pixels.iter().any(|&pixel| pixel != UNTOUCHED);
@@ -964,6 +1027,7 @@ fn a_canvas_with_no_pixels_accepts_drawing() {
             for shape in [CursorShape::Block, CursorShape::Underline, CursorShape::Bar] {
                 renderer.draw_cursor(&mut canvas, x, y, &cells[0], shape);
             }
+            renderer.draw_cursor_outline(&mut canvas, x, y, &cells[0]);
             canvas.fill(x, y, 10, 10, RED);
         }
     }
@@ -1024,6 +1088,8 @@ fn no_cells_at_any_position_on_any_canvas_cause_a_panic() {
         renderer.draw_cells(&mut canvas, dice.position(), dice.position(), &cells);
         let (x, y, shape) = (dice.position(), dice.position(), dice.pick(&shapes));
         renderer.draw_cursor(&mut canvas, x, y, &under_cursor, shape);
+        let (x, y) = (dice.position(), dice.position());
+        renderer.draw_cursor_outline(&mut canvas, x, y, &under_cursor);
         let (width, height) = (dice.below(100), dice.below(100));
         canvas.fill(dice.position(), dice.position(), width, height, RED);
     }
