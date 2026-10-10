@@ -407,6 +407,134 @@ fn the_text_is_what_the_cells_hold_whatever_the_output() {
     }
 }
 
+/// A character with its first and its last cell.
+type Placed = (char, Point, Point);
+
+/// The text from line `first` on as a search sees it, put together from the
+/// cells a line at a time: the characters between one line break and the
+/// next, for every such stretch.
+fn stretches_from_cells(term: &Terminal, first: u64) -> Vec<Vec<Placed>> {
+    let spacer = |cell: &Cell| cell.attrs.contains(Attrs::WIDE_SPACER);
+    let mut stretches: Vec<Vec<Placed>> = vec![Vec::new()];
+    for line in first..term.lines().end {
+        let (cells, wrapped) = (term.line(line), term.line_wrapped(line));
+        let len = if wrapped {
+            cells.len()
+        } else {
+            let last = cells
+                .iter()
+                .rposition(|cell| cell.ch != ' ' || spacer(cell));
+            last.map_or(0, |last| last + 1)
+        };
+        let stretch = stretches.last_mut().unwrap();
+        for (col, cell) in cells[..len].iter().enumerate() {
+            let at = Point::new(line, col as u16);
+            if spacer(cell) {
+                stretch.last_mut().unwrap().2 = at;
+            } else {
+                stretch.push((cell.ch, at, at));
+            }
+        }
+        if !wrapped {
+            stretches.push(Vec::new());
+        }
+    }
+    stretches
+}
+
+/// Where `needle` is found by trying every place in turn, among the places
+/// that start before line `end`.
+fn found_by_trying(stretches: &[Vec<Placed>], needle: &str, end: u64) -> Vec<Span> {
+    let needle: Vec<char> = needle.chars().collect();
+    let ignore_case = !needle.iter().any(|ch| ch.is_uppercase());
+    let same = |a: char, b: char| a == b || (ignore_case && a.to_lowercase().eq(b.to_lowercase()));
+    let mut found = Vec::new();
+    for stretch in stretches {
+        let mut at = 0;
+        while at + needle.len() <= stretch.len() && stretch[at].1.line < end {
+            let here = &stretch[at..at + needle.len()];
+            if here
+                .iter()
+                .zip(&needle)
+                .all(|(placed, &ch)| same(placed.0, ch))
+            {
+                found.push(Span {
+                    start: here[0].1,
+                    end: here[needle.len() - 1].2,
+                });
+                at += needle.len();
+            } else {
+                at += 1;
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_search_finds_what_trying_every_place_finds() {
+    let mut occurrences = 0;
+    for seed in 0..40 {
+        let mut rng = Lcg(seed);
+        let mut term = Terminal::with_scrollback(random_small_size(&mut rng), 30);
+
+        for step in 0..150 {
+            if rng.below(8) == 0 {
+                term.resize(random_small_size(&mut rng));
+            } else {
+                let len = 1 + rng.below(80) as usize;
+                term.advance(&random_output(&mut rng, len));
+            }
+
+            // Mostly a needle that is there, taken from the text itself and
+            // now and then across a line break, in its own case or in lower
+            // case.
+            let everything: Vec<char> = term
+                .text(Span {
+                    start: Point::new(0, 0),
+                    end: Point::new(u64::MAX, u16::MAX),
+                })
+                .chars()
+                .collect();
+            let len = 1 + rng.below(4) as usize;
+            let needle: String = if everything.is_empty() || rng.below(6) == 0 {
+                (0..len)
+                    .map(|_| (0x20 + rng.below(0x5f) as u8) as char)
+                    .collect()
+            } else {
+                let start = rng.below(everything.len() as u32) as usize;
+                let end = (start + len).min(everything.len());
+                everything[start..end].iter().collect()
+            };
+            let needle = if rng.below(2) == 0 {
+                needle.to_lowercase()
+            } else {
+                needle
+            };
+
+            // On any lines, also ones that are not held.
+            let held = term.lines();
+            let from = held.start.saturating_sub(2) + u64::from(rng.below(40));
+            let lines = from..from + u64::from(rng.below(40));
+
+            let found = term.find(&needle, lines.clone());
+            let stretches = stretches_from_cells(&term, from.max(held.start));
+            assert_eq!(
+                found,
+                found_by_trying(&stretches, &needle, lines.end),
+                "{needle:?} on {lines:?} of {held:?}, seed {seed}, step {step}"
+            );
+            for &span in &found {
+                assert_eq!(term.text(span).to_lowercase(), needle.to_lowercase());
+            }
+            occurrences += found.len();
+            assert_eq!(term.find("", lines), []);
+        }
+    }
+    // The comparison above compared something.
+    assert!(occurrences > 1000, "{occurrences} found");
+}
+
 /// How much scrollback the terminals compared below keep.
 const HISTORY: usize = 60;
 

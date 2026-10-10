@@ -241,6 +241,22 @@ impl Terminal {
         text::text(self.emulator.screen(), span)
     }
 
+    /// Every occurrence of `needle` that starts on one of `lines`, in
+    /// reading order. Each span runs from the first cell of the occurrence
+    /// to its last, the second half of a double-width character included,
+    /// so that `text` of it gives the needle back as it is written there.
+    ///
+    /// The search is by character: a double-width character is one. An
+    /// occurrence may run on from a line that wrapped into the next, also
+    /// past the end of `lines`, but never across a line break. Case is
+    /// ignored unless the needle has an upper-case letter. Occurrences do
+    /// not overlap: the search goes on after the end of each. An empty
+    /// needle occurs nowhere, and lines that are not held have nothing in
+    /// them.
+    pub fn find(&self, needle: &str, lines: Range<u64>) -> Vec<Span> {
+        text::find(self.emulator.screen(), needle, lines)
+    }
+
     /// The cursor's place in the viewport.
     pub fn cursor(&self) -> Cursor {
         self.emulator.cursor()

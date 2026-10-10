@@ -205,6 +205,21 @@ pub(super) struct Chars<'a> {
     col: usize,
 }
 
+impl Chars<'_> {
+    /// Passes over the characters before the first one that `wanted`
+    /// accepts, which is then the next one read. Passes over them all when
+    /// it accepts none.
+    pub fn skip_until(&mut self, wanted: impl Fn(char) -> bool) {
+        // The second half of a double-width character holds a space, which
+        // is not a character of the text.
+        let found = |cell: &Cell| wanted(cell.ch) && !cell.attrs.contains(Attrs::WIDE_SPACER);
+        let skipped = self.cells.iter().position(found);
+        let skipped = skipped.unwrap_or(self.cells.len());
+        self.cells = &self.cells[skipped..];
+        self.col += skipped;
+    }
+}
+
 impl Iterator for Chars<'_> {
     type Item = (char, Range<usize>);
 
@@ -450,6 +465,30 @@ mod tests {
         assert_eq!(chars(&row, 6..1000), [('c', 6, 7)]);
         assert_eq!(chars(&row, 7..1000), []);
         assert_eq!(chars(&row, usize::MAX..usize::MAX), []);
+    }
+
+    #[test]
+    fn skipping_stops_before_the_first_character_asked_for() {
+        let row = sample();
+        let mut chars = row.chars(0..7);
+        chars.skip_until(|ch| ch == 'b');
+        assert_eq!(chars.next(), Some(('b', 3..4)));
+        chars.skip_until(|ch| ch == 'c');
+        assert_eq!(chars.next(), Some(('c', 6..7)));
+
+        let mut chars = row.chars(0..7);
+        chars.skip_until(|ch| ch == 'z');
+        assert_eq!(chars.next(), None);
+    }
+
+    #[test]
+    fn skipping_to_a_space_passes_the_second_half_of_a_double_width_character() {
+        let mut row = Row::new(5);
+        row.put_wide(0, narrow('世'));
+        row.put(3, narrow('x'));
+        let mut chars = row.chars(0..5);
+        chars.skip_until(|ch| ch == ' ');
+        assert_eq!(chars.next(), Some((' ', 2..3)));
     }
 
     #[test]

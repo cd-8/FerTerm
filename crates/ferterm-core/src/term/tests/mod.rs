@@ -15,6 +15,7 @@ mod resize;
 mod robustness;
 mod screens;
 mod scrolling;
+mod search;
 mod sgr;
 mod text;
 
