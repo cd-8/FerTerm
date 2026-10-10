@@ -45,7 +45,7 @@ impl Row {
     /// Turns the row into `cols` copies of `blank`, reusing its storage.
     pub fn reset(&mut self, cols: usize, blank: Cell) {
         self.cells.clear();
-        self.cells.resize(cols, blank);
+        self.grow(cols, blank);
         self.wrapped = false;
     }
 
@@ -56,8 +56,18 @@ impl Row {
             self.cut(cols);
             self.cells.truncate(cols);
         } else {
-            self.cells.resize(cols, Cell::default());
+            self.grow(cols, Cell::default());
         }
+    }
+
+    /// Lengthens the row to `cols` cells with copies of `fill`.
+    fn grow(&mut self, cols: usize, fill: Cell) {
+        // Asking for exactly the space needed matters: a vector left to grow
+        // by itself doubles, and with ten thousand rows in scrollback a
+        // window made one column wider would then take twice the memory.
+        self.cells
+            .reserve_exact(cols.saturating_sub(self.cells.len()));
+        self.cells.resize(cols, fill);
     }
 
     /// Writes a single-width cell at `col`.
@@ -312,6 +322,17 @@ mod tests {
         row.set_cols(4);
         assert_eq!(show(&row), "a   ");
         assert_no_half_pairs(&row);
+    }
+
+    #[test]
+    fn widening_does_not_double_the_storage() {
+        let mut row = Row::new(100);
+        row.set_cols(101);
+        assert!(row.cells.capacity() < 150);
+
+        let mut row = Row::new(100);
+        row.reset(101, Cell::default());
+        assert!(row.cells.capacity() < 150);
     }
 
     #[test]
