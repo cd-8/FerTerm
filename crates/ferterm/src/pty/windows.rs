@@ -1034,6 +1034,21 @@ mod tests {
         }
     }
 
+    /// Runs `test` for each way of closing the console, both at the same time.
+    /// For tests that spend seconds waiting.
+    fn with_each_close_at_once(test: impl Fn(Close) + Sync) {
+        let test = &test;
+        thread::scope(|scope| {
+            for close in [Close::Native, Close::Blocking] {
+                // The name is part of what a failure prints.
+                thread::Builder::new()
+                    .name(format!("with a {close:?} close"))
+                    .spawn_scoped(scope, move || test(close))
+                    .unwrap();
+            }
+        });
+    }
+
     /// The open consoles whose close has to block.
     static BLOCKING_CLOSES: Mutex<Vec<HPCON>> = Mutex::new(Vec::new());
 
@@ -1163,7 +1178,7 @@ mod tests {
 
     #[test]
     fn output_ends_even_if_a_process_left_behind_has_yet_to_attach() {
-        with_each_close(|close| {
+        with_each_close_at_once(|close| {
             let (mut pty, reader) = spawn_closing(close, &shell("cmd.exe", &[]));
             // One process that is running in the terminal when the child exits
             // and is told to close with the console. Every reply `ping` prints
@@ -1389,7 +1404,7 @@ mod tests {
 
     #[test]
     fn dropping_the_pty_ends_the_output_though_a_process_has_yet_to_attach() {
-        with_each_close(|close| {
+        with_each_close_at_once(|close| {
             let (pty, reader) = spawn_idle(close);
             // The close reaches the child and not this one, which keeps the
             // console host.
