@@ -13,6 +13,7 @@
 #![allow(dead_code)]
 
 mod app;
+mod clipboard;
 mod command;
 mod config;
 mod input;
