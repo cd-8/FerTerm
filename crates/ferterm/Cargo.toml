@@ -5,9 +5,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+ab_glyph_rasterizer = "0.1.10"
 ferterm-core = { path = "../ferterm-core" }
-fontdue = "0.9.4"
 softbuffer = "0.4.8"
+# Only what reading outlines and measurements out of a font file needs: no
+# layout tables, glyph names or variations.
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
 winit = "0.30.13"
 
 [target."cfg(windows)".dependencies]

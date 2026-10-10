@@ -59,9 +59,11 @@ pub enum HighlightKind {
 /// Turns cells into pixels, in one font at one size and with one theme.
 ///
 /// A character's glyph is rasterised the first time it is drawn in a given
-/// style (regular, bold, italic or bold italic) and then kept for as long as
-/// the renderer lives, so drawing text that has been seen before only copies
-/// pixels. Nothing is ever dropped from that cache.
+/// style (regular, bold, italic or bold italic) and then kept, so drawing
+/// text that has been seen before only copies pixels. The glyphs kept never
+/// take more than a few megabytes: output with tens of thousands of distinct
+/// characters makes the renderer drop them all and rasterise again what is
+/// drawn from then on.
 ///
 /// A character the font lacks is drawn as the font's missing-glyph box; no
 /// other font is consulted.
@@ -74,9 +76,8 @@ impl Renderer {
     /// Creates a renderer that draws `fonts` at `font_px` pixels per em, a
     /// size that is first brought into the range 4 to 256.
     ///
-    /// Fails if the regular face is not a usable font. This parses that face,
-    /// which takes several milliseconds; the bold and italic faces are parsed
-    /// when text first needs them.
+    /// Fails if the regular face is not a usable font. Nothing else is done
+    /// with the fonts until text is drawn, so this takes microseconds.
     pub fn new(fonts: Fonts, font_px: f32, theme: Theme) -> Result<Self, FontError> {
         Ok(Renderer {
             theme,
