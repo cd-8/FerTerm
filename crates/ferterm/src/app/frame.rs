@@ -95,7 +95,11 @@ impl Frame {
     ///
     /// Only the rows the terminal reports as changed are repainted, unless
     /// the picture is new, has been resized or has a new font; then all of it
-    /// is. A terminal with more cells than fit is cut off at the edges.
+    /// is.
+    ///
+    /// The terminal should have [`Frame::grid_size`] cells. One that is
+    /// larger is shown as far as that grid goes and no further, so nothing is
+    /// ever drawn outside the grid.
     ///
     /// Always draw the same terminal: the damage of one says nothing about
     /// what the frame shows of another.
@@ -105,26 +109,34 @@ impl Frame {
         let damage = terminal.take_damage();
         let background = self.renderer.theme().background;
         let (cell_width, cell_height) = self.renderer.cell_size();
+        // Whatever is painted beyond the grid would stay there: later draws
+        // repaint rows of the grid and nothing else.
+        let grid = self.grid_size();
+        let rows = grid.rows.min(terminal.size().rows);
         let mut canvas = Canvas::new(&mut self.pixels, self.width, self.height);
 
         if self.stale {
             canvas.fill(0, 0, self.width, self.height, background);
         }
         let mut draw_row = |row: u16| {
+            let cells = terminal.row(row);
+            let cells = &cells[..cells.len().min(usize::from(grid.cols))];
             let top = offset(row, cell_height);
-            self.renderer
-                .draw_cells(&mut canvas, 0, top, terminal.row(row));
+            self.renderer.draw_cells(&mut canvas, 0, top, cells);
         };
         if self.stale {
-            (0..terminal.size().rows).for_each(&mut draw_row);
+            (0..rows).for_each(&mut draw_row);
         } else {
-            damage.rows().for_each(&mut draw_row);
+            damage
+                .rows()
+                .filter(|&row| row < rows)
+                .for_each(&mut draw_row);
         }
 
         // A row that was repainted has lost its cursor, and a row that was
         // not still shows it: drawing it again changes nothing there.
         let cursor = terminal.cursor();
-        if cursor.visible {
+        if cursor.visible && cursor.row < rows {
             let cells = terminal.row(cursor.row);
             let mut col = cursor.col;
             let on_second_half = cells
@@ -135,9 +147,16 @@ impl Frame {
                 col -= 1;
             }
             if let Some(cell) = cells.get(usize::from(col)) {
-                let (left, top) = (offset(col, cell_width), offset(cursor.row, cell_height));
-                self.renderer
-                    .draw_cursor(&mut canvas, left, top, cell, cursor.shape);
+                let span = if cell.attrs.contains(Attrs::WIDE) {
+                    2
+                } else {
+                    1
+                };
+                if u32::from(col) + span <= u32::from(grid.cols) {
+                    let (left, top) = (offset(col, cell_width), offset(cursor.row, cell_height));
+                    self.renderer
+                        .draw_cursor(&mut canvas, left, top, cell, cursor.shape);
+                }
             }
         }
         self.stale = false;
@@ -381,11 +400,33 @@ mod tests {
             frame.draw(&mut terminal);
             assert_eq!(frame.pixels().len(), (width * height) as usize);
         }
-        // A terminal far larger than the picture is cut off, not a problem.
-        frame.resize(40, 30);
-        let mut terminal = Terminal::new(Size::new(200, 100));
-        terminal.advance(b"\x1b[100;200Hx");
+    }
+
+    #[test]
+    fn a_terminal_larger_than_the_grid_stays_out_of_the_margins() {
+        // What a window shows when it is drawn after it shrank and before
+        // its terminal did.
+        let Some((mut frame, _)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        let mut terminal = Terminal::new(Size::new(60, 12));
+        let full_row = "#".repeat(60);
+        for row in 1..=12 {
+            terminal.advance(format!("\x1b[{row};1H{full_row}").as_bytes());
+        }
+        // An inverse cell would show in the margin even where a glyph has no
+        // ink, and so would the cursor, which sits in the last column.
+        terminal.advance(b"\x1b[5;1H\x1b[7m     \x1b[0m\x1b[12;60H");
         frame.draw(&mut terminal);
+        assert!(!all(&row(&frame, 3), background()), "the last row is blank");
+        assert!(all(&margins(&frame), background()));
+
+        // The same when only the changed rows are repainted.
+        for row in 1..=12 {
+            terminal.advance(format!("\x1b[{row};1H\x1b[7m{full_row}\x1b[0m").as_bytes());
+        }
+        frame.draw(&mut terminal);
+        assert!(all(&margins(&frame), background()));
     }
 
     #[test]

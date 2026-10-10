@@ -214,9 +214,13 @@ impl Ui {
                 self.view.hide();
                 self.session.execute(Command::Quit);
             }
-            WindowEvent::Resized(size) => self.view.resized(size.width, size.height),
+            WindowEvent::Resized(size) => {
+                self.view.resized(size.width, size.height);
+                self.fit_terminal();
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.view.set_scale(scale_factor);
+                self.fit_terminal();
             }
             WindowEvent::RedrawRequested => {
                 let pane = self.session.pane_mut();
@@ -236,6 +240,16 @@ impl Ui {
             WindowEvent::Ime(Ime::Commit(text)) => self.session.type_text(&text),
             _ => {}
         }
+    }
+
+    /// Gives the terminal the grid that fits the window.
+    ///
+    /// Called right where that grid can have changed, not left for `settle`:
+    /// the window can be asked to draw before `settle` runs, and would then
+    /// show a terminal of the wrong size for a frame.
+    fn fit_terminal(&mut self) {
+        let grid = self.view.grid_size();
+        self.session.pane_mut().resize(grid);
     }
 
     /// Handles a key going down, repeats included.
@@ -272,18 +286,16 @@ impl Ui {
             return;
         }
 
-        // The window follows the session...
+        // The window follows the session: its font size, which changes the
+        // grid, its title and its mode.
         self.view.set_font_px(self.session.font_px());
+        self.fit_terminal();
         self.view.set_title(&self.session.title());
         // Key presses belong to the bindings outside insert mode, not to an
         // input method.
         self.view
             .set_ime_allowed(self.session.mode() == Mode::Insert);
-        // ...and the terminal fits the window.
-        let grid = self.view.grid_size();
-        let pane = self.session.pane_mut();
-        pane.resize(grid);
-        self.redraw_wanted |= pane.take_changed() || self.view.is_stale();
+        self.redraw_wanted |= self.session.pane_mut().take_changed() || self.view.is_stale();
 
         let mut flow = if self.output_waiting {
             ControlFlow::Poll
