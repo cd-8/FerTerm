@@ -1268,8 +1268,11 @@ mod tests {
     /// that pipe. The writer thread is given the time to get stuck.
     fn input_stuck_in_a_pipe() -> (Input, Handle) {
         let (read, write) = pipe().unwrap();
-        let input = Input::start(write).unwrap();
-        input.push(&vec![b'x'; LARGE_INPUT]);
+        let input = within_timeout("queueing input", move || {
+            let input = Input::start(write).unwrap();
+            input.push(&vec![b'x'; LARGE_INPUT]);
+            input
+        });
         thread::sleep(Duration::from_millis(100));
         (input, read)
     }
