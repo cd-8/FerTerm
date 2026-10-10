@@ -1,11 +1,28 @@
 //! Reads the text of a config file into settings, with a warning for each
 //! part of it that could not be used.
 
+use std::thread;
+
 use super::document::{self, Entry, Item, Table, Value};
 use super::layout::{self, Keys, Takes};
 use super::settings::{Binding, Rgb, Settings};
 use super::warning::{Warning, key_path};
 use crate::command::{Command, Mode};
+
+/// The stack a text is read on.
+///
+/// TOML can nest tables far deeper than the 80 levels its parser allows
+/// suggest: each of 80 inline tables within one another can sit behind a
+/// dotted key of 80 keys, which makes some 6,500 tables. The parser goes
+/// down them a stack frame or more at a time, when it drops them if not
+/// before, and so does the reading here. Measured, that takes between 1 and
+/// 2 MiB, and up to 8 MiB when the parser is built without optimisation.
+/// The main thread of a Windows program has 1 MiB, and a text of 13 KB can
+/// be that deep.
+///
+/// A stack is only address space until it is used, so this costs a text
+/// of ordinary depth nothing.
+const STACK_BYTES: usize = 64 * 1024 * 1024;
 
 /// The settings that `text` holds.
 ///
@@ -14,6 +31,30 @@ use crate::command::{Command, Mode};
 /// of the file still applies. Only a text that is not TOML at all applies
 /// as a whole or not: it gives the defaults and one warning.
 pub(super) fn read(text: &str) -> (Settings, Vec<Warning>) {
+    // On a thread of its own for the sake of its stack, and waited for.
+    let outcome = thread::scope(|scope| {
+        thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(scope, || read_on_this_stack(text))
+            .map(|reading| reading.join())
+    });
+    let problem = match outcome {
+        Ok(Ok(read)) => return read,
+        // Only where a panic unwinds. Where it aborts, as in a release
+        // build, there is nobody left to tell.
+        Ok(Err(_)) => "reading the file went wrong inside FerTerm, which is a bug".to_owned(),
+        Err(error) => format!("the file could not be read for lack of a thread ({error})"),
+    };
+    let warning = Warning {
+        line: None,
+        key: String::new(),
+        message: format!("{problem}; the defaults are used"),
+    };
+    (Settings::default(), vec![warning])
+}
+
+/// Reads `text` as [`read`] does, on the stack of the calling thread.
+fn read_on_this_stack(text: &str) -> (Settings, Vec<Warning>) {
     let document = document::parse(text);
     let mut reader = Reader {
         text,

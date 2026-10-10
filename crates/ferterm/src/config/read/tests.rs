@@ -870,11 +870,10 @@ fn a_sequence_written_as_nested_tables_is_ignored_with_how_to_write_it() {
 
 // --- Whatever the text ---
 
-/// The parser stops at some hundred levels, whichever way they are
-/// written. Reading follows a table down level by level and relies on
-/// that: half a megabyte of brackets must not cost the stack.
+/// The parser allows 80 levels of any one kind of nesting and refuses a
+/// text with more, however many more there are.
 #[test]
-fn a_text_nested_beyond_reason_is_refused_and_not_followed_down() {
+fn a_text_nested_beyond_what_the_parser_allows_is_refused() {
     let depth = 200_000;
     let nested = [
         format!("a = {}1{}\n", "[".repeat(depth), "]".repeat(depth)),
@@ -892,6 +891,59 @@ fn a_text_nested_beyond_reason_is_refused_and_not_followed_down() {
     let (_, found) = read("[a.b.c.d.e.f.g.h]\ni = [[[[[[[[1]]]]]]]]\n");
     assert_eq!(lines(&found).len(), 1);
     assert!(found[0].message.starts_with("unknown table"));
+}
+
+/// `levels` inline tables one within the other, each behind a dotted key of
+/// `keys` keys: `levels` times `keys` tables deep.
+fn nest(levels: usize, keys: usize) -> String {
+    let key = vec!["k"; keys].join(".");
+    let open = format!("{{{key} = ");
+    format!("{}1{}", open.repeat(levels), "}".repeat(levels))
+}
+
+/// The kinds of nesting multiply: 80 inline tables, each behind a key of 80
+/// keys, are 6,400 tables one within the other in 13 KB of valid TOML. The
+/// parser follows them down a stack frame at a time, when it drops them if
+/// not before, and that is more stack than a main thread has. Reading must
+/// come back all the same, from wherever it is called.
+///
+/// Should it not, there is no failed assertion to see: the test program
+/// ends with a stack overflow.
+#[test]
+fn the_deepest_text_the_parser_allows_is_read_from_a_small_stack() {
+    let deepest = nest(80, 80);
+    let header = vec!["h"; 80].join(".");
+    let unknown = [
+        format!("x = {deepest}\n"),
+        format!("[{header}]\nx = {deepest}\n"),
+        format!("[[{header}]]\nx = {deepest}\n[[{header}]]\nx = {deepest}\n"),
+        // An array is a level of its own.
+        format!("x = [{}, {}]\n", nest(79, 80), nest(79, 80)),
+    ];
+    // What the parser has built by the time it finds the mistake is as deep,
+    // and it is the parser that drops it.
+    let not_toml = [
+        format!("x = {deepest}\nx = {deepest}\n"),
+        format!("x = {{ a = {deepest}, a = {deepest} }}\n"),
+        format!("[a]\nx = {deepest}\n[a]\nx = {deepest}\n"),
+        format!("x = {deepest} = oops\n"),
+        format!("x = {deepest}\ny = oops\n"),
+        format!("x = {}\n", nest(81, 80)),
+        format!("x = {}\n", nest(80, 81)),
+    ];
+    let reading = move || {
+        for text in &unknown {
+            let warning = refused(text);
+            assert!(warning.contains("unknown"), "{warning:.200}");
+        }
+        for text in &not_toml {
+            let warning = refused(text);
+            assert!(warning.contains("not valid TOML"), "{warning:.200}");
+        }
+    };
+    // A quarter of the stack the main thread of a Windows program has.
+    let small = thread::Builder::new().stack_size(256 * 1024);
+    small.spawn(reading).unwrap().join().unwrap();
 }
 
 /// A step of a small random number generator, good enough to pick places
