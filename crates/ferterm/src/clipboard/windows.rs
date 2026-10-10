@@ -461,7 +461,10 @@ mod tests {
         }
 
         // What other programs find there is what they expect.
-        set_and_get("lines\nfrom a\nterminal\n", "lines\r\nfrom a\r\nterminal\r\n");
+        set_and_get(
+            "lines\nfrom a\nterminal\n",
+            "lines\r\nfrom a\r\nterminal\r\n",
+        );
         set_and_get("cut\0short", "cutshort");
     }
 
