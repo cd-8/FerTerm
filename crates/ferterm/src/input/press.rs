@@ -25,8 +25,8 @@ use ferterm_core::{Key, Mods};
 /// `shift+` is accepted before a letter and upper-cases it, which is how
 /// `ctrl+shift+c` is written. Before any other character it is an error, since
 /// what Shift turns `4` or `=` into depends on the keyboard layout; the shifted
-/// character has to be written instead. Space and the named keys are the same
-/// with and without Shift, so there it is significant and kept: `shift+tab`,
+/// character has to be written instead. Space and the named keys do not change
+/// under Shift, so there it is significant and kept: `shift+tab`,
 /// `ctrl+shift+space`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyPress {
@@ -54,7 +54,8 @@ impl KeyPress {
 
     /// The modifiers that distinguish this press from others of the same key.
     /// `SHIFT` is absent for characters other than space, whatever the event
-    /// reported.
+    /// reported: these serve to match bindings, not to encode the key for the
+    /// shell.
     pub fn mods(self) -> Mods {
         self.mods
     }

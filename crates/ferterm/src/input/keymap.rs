@@ -164,7 +164,8 @@ impl Keymap {
                     return Outcome::Pending;
                 }
                 None if self.pending.is_empty() => return Outcome::Unbound,
-                // The press broke a sequence: forget it and try the press on its own.
+                // The press broke a sequence: forget the sequence and try the
+                // press on its own.
                 None => self.pending.clear(),
             }
         }
@@ -277,6 +278,18 @@ mod tests {
             assert_eq!(feed(&mut keymap, mode, "esc"), Outcome::Unbound);
         }
         assert!(keymap.pending().is_empty());
+    }
+
+    /// Almost every key typed in insert mode takes this path, so it must not
+    /// allocate. The one buffer `feed` can grow is `pending`.
+    #[test]
+    fn an_unbound_key_grows_no_buffer() {
+        let mut keymap = normal(&[("g g", TOP)]);
+        keymap.bind(Mode::Insert, "ctrl+shift+c", QUIT).unwrap();
+        for key in ["a", "enter", "ctrl+c", "g"] {
+            assert_eq!(feed(&mut keymap, Mode::Insert, key), Outcome::Unbound);
+        }
+        assert_eq!(keymap.pending.capacity(), 0);
     }
 
     #[test]
