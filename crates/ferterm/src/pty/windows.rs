@@ -86,6 +86,12 @@ use super::Shell;
 /// seconds to react to its console closing.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
+/// The least a reader waits for the console host to end the output once the
+/// child is gone, even if the child used up the whole of `CLOSE_GRACE`. The
+/// host has to notice that the child is gone and write out what it still
+/// holds, and it does that only while somebody reads.
+const HOST_GRACE: Duration = Duration::from_millis(500);
+
 /// The exit code given to a child that had to be stopped by force.
 const FORCED_EXIT_CODE: u32 = 1;
 
@@ -496,7 +502,7 @@ impl Session {
             if closing.is_err() || !self.process.wait(CLOSE_GRACE) {
                 self.process.terminate();
             }
-            left = CLOSE_GRACE.saturating_sub(closed.elapsed());
+            left = CLOSE_GRACE.saturating_sub(closed.elapsed()).max(HOST_GRACE);
         }
 
         // The child is gone. The console host should follow, and end the output
