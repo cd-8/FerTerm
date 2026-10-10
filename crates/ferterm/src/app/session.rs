@@ -1584,6 +1584,13 @@ mod tests {
             assert_eq!(focused(&mut session), Some(0), "{keys}");
             assert_eq!(cursor(&mut session), Some((2, 0)), "{keys}");
         }
+
+        // In a window that is not the one typed in, no pane is shown as
+        // having the keyboard. What normal mode shows is still shown.
+        let panes = session.scene(false).0;
+        let looks = panes.map(|(view, _)| (view.focused, view.overlay.cursor));
+        let unfocused = [(false, Some((2, 0))), (false, None), (false, None)];
+        assert_eq!(looks.collect::<Vec<_>>(), unfocused);
         close(session);
     }
 

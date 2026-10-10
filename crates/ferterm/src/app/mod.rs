@@ -222,6 +222,9 @@ struct Ui {
     /// batch; a pump that runs out of time clears it, to go on without
     /// delay.
     gather_until: Option<Instant>,
+    /// The window is the one the user types in. While it is not, no pane is
+    /// shown as having the keyboard.
+    active: bool,
     /// The window does not show the latest state and no redraw has been
     /// asked for yet.
     redraw_wanted: bool,
@@ -245,6 +248,9 @@ impl Ui {
             view,
             modifiers: ModifiersState::empty(),
             gather_until: None,
+            // Until the system says that it is: a window can be opened
+            // behind another.
+            active: false,
             redraw_wanted: true,
         })
     }
@@ -278,12 +284,13 @@ impl Ui {
                 self.fit_panes();
             }
             WindowEvent::RedrawRequested => {
-                let (panes, separators) = self.session.scene(true);
+                let (panes, separators) = self.session.scene(self.active);
                 self.view.draw(panes, separators);
                 // Whatever had changed is on the screen now.
                 self.session.take_changed();
                 self.redraw_wanted = false;
             }
+            WindowEvent::Focused(active) => self.active = active,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             // A synthetic press is winit's account of a key that was already
             // down when the window got the focus. Nobody typed it here.
@@ -354,7 +361,7 @@ impl Ui {
         // a terminal that changed. The session hands out what it has unless
         // something changed, so asking costs next to nothing.
         let changed = self.session.take_changed();
-        let (panes, separators) = self.session.scene(true);
+        let (panes, separators) = self.session.scene(self.active);
         let looks = panes.map(|(view, _)| view);
         let stale = self.view.is_stale(looks, separators);
         self.redraw_wanted |= changed || stale;
