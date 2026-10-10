@@ -96,6 +96,19 @@ impl Pane {
         wake: impl Fn(PaneId) + Send + 'static,
     ) -> io::Result<Pane> {
         let (pty, reader) = Pty::spawn(shell, size)?;
+        Pane::around(id, pty, reader, size, wake)
+    }
+
+    /// The pane of a shell that has been started in a terminal of `size`
+    /// cells: `pty` is its controlling half and `reader` what it prints.
+    /// [`Pane::spawn`] says the rest.
+    fn around(
+        id: PaneId,
+        pty: Pty,
+        reader: impl Read + Send + 'static,
+        size: Size,
+        wake: impl Fn(PaneId) + Send + 'static,
+    ) -> io::Result<Pane> {
         let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
         let (reading, reader_over): (Sender<()>, _) = mpsc::channel();
         let notified = Arc::new(AtomicBool::new(false));
@@ -337,6 +350,7 @@ pub(super) mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::sync::atomic::AtomicUsize;
+    use std::{env, fs, process};
 
     /// Longer than any step of a test should take, even on a busy machine.
     pub const TIMEOUT: Duration = Duration::from_secs(30);
@@ -349,13 +363,19 @@ pub(super) mod tests {
         }
     }
 
-    /// A pane with no window, and the wakes its reader thread sends.
-    pub fn spawn(shell: &Shell) -> (Pane, Receiver<PaneId>) {
+    /// What a pane without a window is woken by, and the wakes it sends.
+    fn waker() -> (impl Fn(PaneId) + Send + 'static, Receiver<PaneId>) {
         let (sender, wakes) = mpsc::channel();
         let wake = move |id| {
             // The test may be over by the time the shell exits.
             let _ = sender.send(id);
         };
+        (wake, wakes)
+    }
+
+    /// A pane with no window, and the wakes its reader thread sends.
+    pub fn spawn(shell: &Shell) -> (Pane, Receiver<PaneId>) {
+        let (wake, wakes) = waker();
         let pane = Pane::spawn(PaneId(7), shell, Size::new(80, 24), wake).unwrap();
         (pane, wakes)
     }
@@ -519,29 +539,74 @@ pub(super) mod tests {
         close(pane);
     }
 
+    /// What a shell prints, with a count of the reads that got some of it.
+    struct Counted<R> {
+        output: R,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = self.output.read(buffer)?;
+            if read > 0 {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(read)
+        }
+    }
+
+    /// Waits until `reads` has counted to `count` or further.
+    fn wait_for_reads(reads: &AtomicUsize, count: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while reads.load(Ordering::SeqCst) < count {
+            assert!(Instant::now() < deadline, "the reader stopped short");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn output_that_outruns_the_owner_asks_for_one_wake() {
-        let script = "for /l %i in (1,1,3000) do @echo flood-line-number-%i";
-        let (mut pane, wakes) = spawn(&shell("cmd.exe", &["/c", script]));
-        assert!(wakes.recv_timeout(TIMEOUT).is_ok(), "no output at all");
-        // Chunks pile up meanwhile. With no pump in between they are covered
-        // by the wake above; the shell exiting may add its own.
-        thread::sleep(Duration::from_millis(300));
-        assert!(wakes.try_iter().count() <= 1);
+        // Far more than the queue holds, and from a file, so that it is
+        // printed in one go: a line at a time is a round trip to the console
+        // host each, and on a busy machine thousands of those take longer
+        // than a test may.
+        const LINES: usize = 20_000;
+        let file = format!("ferterm-pane-{}-flood.txt", process::id());
+        let numbered = |line| format!("flood-line-number-{line}\r\n");
+        let text: String = (1..=LINES).map(numbered).collect();
+        fs::write(env::temp_dir().join(&file), text).unwrap();
+        let print = Shell {
+            cwd: Some(env::temp_dir()),
+            ..shell("cmd.exe", &["/c", "type", &file])
+        };
+
+        let size = Size::new(80, 24);
+        let (pty, output) = Pty::spawn(&print, size).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Counted {
+            output,
+            reads: Arc::clone(&reads),
+        };
+        let (wake, wakes) = waker();
+        let mut pane = Pane::around(PaneId(7), pty, counted, size, wake).unwrap();
+
+        // A chunk for every place in the queue has been read, and one more:
+        // the queue is full, and the reader waits with that one in hand.
+        wait_for_reads(&reads, QUEUED_CHUNKS + 1);
+        // With no pump in between, the one wake covers them all.
+        assert_eq!(wakes.try_iter().count(), 1);
 
         // A budget of nothing applies one chunk and reports the time as up.
         let mut slices = 0;
         while pane.pump(Duration::ZERO) {
             slices += 1;
         }
-        assert!(slices > 1, "the pile was a single chunk");
+        assert!(slices >= QUEUED_CHUNKS, "{slices} chunks of a full queue");
         pump_until(&mut pane, &wakes, "the shell to exit", Pane::has_exited);
-        assert!(
-            rows(&pane)
-                .iter()
-                .any(|row| row == "flood-line-number-3000")
-        );
+        let last = format!("flood-line-number-{LINES}");
+        assert!(rows(&pane).iter().any(|row| *row == last));
         close(pane);
+        fs::remove_file(env::temp_dir().join(file)).unwrap();
     }
 
     /// Output that goes on until it is told to end, counting how often it is
@@ -566,11 +631,7 @@ pub(super) mod tests {
     impl Flood {
         /// Waits for the output to have been read `count` times or more.
         fn wait_for_reads(&self, count: usize) {
-            let deadline = Instant::now() + TIMEOUT;
-            while self.reads.load(Ordering::SeqCst) < count {
-                assert!(Instant::now() < deadline, "the reader stopped short");
-                thread::sleep(Duration::from_millis(1));
-            }
+            wait_for_reads(&self.reads, count);
         }
 
         /// Waits for the output to have been read `expected` times, then
@@ -627,10 +688,7 @@ pub(super) mod tests {
         assert!(!ending.wait(Duration::ZERO));
         assert!(!ending.wait(Duration::from_millis(20)));
 
-        let reader = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(20));
-            drop(reading);
-        });
+        let reader = thread::spawn(move || drop(reading));
         assert!(ending.wait(TIMEOUT));
         // It stays over, and looking is enough to see it.
         assert!(ending.wait(Duration::ZERO));
