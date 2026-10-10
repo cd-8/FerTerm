@@ -7,10 +7,16 @@
 //! Nothing here knows about a window: the frame is a block of memory that
 //! something else puts on the screen.
 
+mod marks;
+
 use std::io;
+use std::mem;
+use std::ops::RangeInclusive;
 
-use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Size, Terminal};
+use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
 
+use self::marks::{Mark, Marks};
+pub use crate::render::HighlightKind;
 use crate::render::{Canvas, Fonts, Renderer, Theme};
 
 /// What is shown over the terminal's own picture. Positions are viewport
@@ -18,10 +24,27 @@ use crate::render::{Canvas, Fonts, Renderer, Theme};
 /// the grid: whatever lies outside it is left out.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overlay {
-    /// Where a block cursor is drawn, as (column, row). The shell's cursor
-    /// is then not drawn, wherever it is. `None` draws the shell's cursor as
-    /// usual.
+    /// Where a block cursor is drawn, as (column, row), over whatever is
+    /// there. The shell's cursor is then not drawn, wherever it is. `None`
+    /// draws the shell's cursor as usual.
     pub cursor: Option<(u16, u16)>,
+    /// Runs of cells drawn highlighted, in any order. Where runs overlap,
+    /// the strongest kind is the one shown: `CurrentMatch` before `Match`
+    /// before `Selection`.
+    pub highlights: Vec<Highlight>,
+}
+
+/// A run of cells on one row that is drawn highlighted: every cell keeps its
+/// character and takes the colours the theme has for `kind`.
+///
+/// A double-width character is highlighted whole, also by a run that has only
+/// one of its two cells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Highlight {
+    pub row: u16,
+    /// The first column and the last.
+    pub cols: RangeInclusive<u16>,
+    pub kind: HighlightKind,
 }
 
 /// A pixel buffer showing a terminal, and the font it is drawn in.
@@ -44,9 +67,17 @@ pub struct Frame {
     /// The cursor the pixels show, if they show one: the overlay's or the
     /// shell's.
     cursor: Option<Cursor>,
-    /// Which rows a draw repaints. Kept from one draw to the next only to
-    /// use its memory again.
+    /// The highlight the pixels show on each cell of the grid.
+    marks: Marks,
+
+    // What follows is working memory of a draw, kept from one to the next
+    // only to be used again.
+    /// Which rows the draw repaints.
     dirty: Vec<bool>,
+    /// The marks before the draw, to find the rows where they changed.
+    old_marks: Marks,
+    /// The marks of the row being painted.
+    row_marks: Vec<Mark>,
 }
 
 impl Frame {
@@ -66,7 +97,10 @@ impl Frame {
             stale: true,
             shown: Overlay::default(),
             cursor: None,
+            marks: Marks::default(),
             dirty: Vec::new(),
+            old_marks: Marks::default(),
+            row_marks: Vec::new(),
         })
     }
 
@@ -147,25 +181,7 @@ impl Frame {
             }),
             None => Some(terminal.cursor()).filter(|cursor| cursor.visible),
         };
-
-        // A row is repainted whole, its cursor included, when anything it
-        // shows has changed. This is the one place that decides which.
-        self.dirty.clear();
-        self.dirty.resize(usize::from(rows), self.stale);
-        let dirty = &mut self.dirty;
-        let mut mark = |row: u16| {
-            // A row outside the picture has nothing to repaint.
-            if let Some(dirty) = dirty.get_mut(usize::from(row)) {
-                *dirty = true;
-            }
-        };
-        damage.rows().for_each(&mut mark);
-        if cursor != self.cursor {
-            let rows = [self.cursor, cursor].into_iter().flatten();
-            rows.for_each(|cursor| mark(cursor.row));
-            self.cursor = cursor;
-        }
-        self.shown.clone_from(overlay);
+        self.find_dirty_rows(&damage, overlay, cursor, rows);
 
         let background = self.renderer.theme().background;
         let (_, cell_height) = self.renderer.cell_size();
@@ -177,13 +193,62 @@ impl Frame {
             let cells = terminal.row(row);
             let cells = &cells[..cells.len().min(usize::from(grid.cols))];
             let top = offset(row, cell_height);
-            self.renderer.draw_cells(&mut canvas, 0, top, cells);
+            let (marks, scratch) = (self.marks.row(row), &mut self.row_marks);
+            draw_cells(&mut self.renderer, &mut canvas, top, cells, marks, scratch);
             if let Some(cursor) = cursor.filter(|cursor| cursor.row == row) {
                 let (col, shape) = (cursor.col, cursor.shape);
                 draw_cursor(&mut self.renderer, &mut canvas, top, cells, col, shape);
             }
         }
         self.stale = false;
+    }
+
+    /// Fills `self.dirty` with which of the first `rows` rows have to be
+    /// repainted for the pixels to show what `damage` says the terminal
+    /// changed, and `overlay` and `cursor` in place of what they show now.
+    /// These two are recorded as shown, which is true once the dirty rows
+    /// have been repainted.
+    ///
+    /// A row is repainted whole, with its highlights and the cursor on it,
+    /// when any of what it shows has changed. This is the one place that
+    /// decides which rows those are.
+    fn find_dirty_rows(
+        &mut self,
+        damage: &Damage,
+        overlay: &Overlay,
+        cursor: Option<Cursor>,
+        rows: u16,
+    ) {
+        let grid = self.grid_size();
+        self.dirty.clear();
+        self.dirty.resize(usize::from(rows), self.stale);
+        let dirty = &mut self.dirty;
+        let mut mark = |row: u16| {
+            // A row outside the picture has nothing to repaint.
+            if let Some(dirty) = dirty.get_mut(usize::from(row)) {
+                *dirty = true;
+            }
+        };
+
+        damage.rows().for_each(&mut mark);
+
+        if cursor != self.cursor {
+            let rows = [self.cursor, cursor].into_iter().flatten();
+            rows.for_each(|cursor| mark(cursor.row));
+            self.cursor = cursor;
+        }
+
+        // Compared as marks and not as lists of runs, so that only rows that
+        // look different count. The marks follow the size of the grid too.
+        mem::swap(&mut self.marks, &mut self.old_marks);
+        self.marks.set(grid, &overlay.highlights);
+        let (marks, old_marks) = (&self.marks, &self.old_marks);
+        let changed = (0..rows).filter(|&row| marks.row(row) != old_marks.row(row));
+        changed.for_each(&mut mark);
+
+        if *overlay != self.shown {
+            self.shown.clone_from(overlay);
+        }
     }
 
     /// The picture as of the last [`Frame::draw`]: `width() * height()`
@@ -205,6 +270,44 @@ impl Frame {
 fn renderer(font_px: f32) -> io::Result<Renderer> {
     let fonts = Fonts::system_monospace()?;
     Renderer::new(fonts, font_px, Theme::default()).map_err(io::Error::other)
+}
+
+/// Draws `cells` as a row with its top `top` pixels down the canvas, each
+/// cell highlighted as `marks` has it for the cell's column.
+///
+/// A double-width character is highlighted whole, in the stronger of what
+/// its two cells are marked with. `scratch` is working memory.
+fn draw_cells(
+    renderer: &mut Renderer,
+    canvas: &mut Canvas<'_>,
+    top: i32,
+    cells: &[Cell],
+    marks: &[Mark],
+    scratch: &mut Vec<Mark>,
+) {
+    // The marks as the cells show them: both halves of a character alike.
+    let shown = scratch;
+    shown.clear();
+    shown.extend(marks.iter().take(cells.len()));
+    shown.resize(cells.len(), None);
+    for col in 1..cells.len() {
+        if cells[col].attrs.contains(Attrs::WIDE_SPACER) {
+            let whole = shown[col - 1].max(shown[col]);
+            shown[col - 1..=col].fill(whole);
+        }
+    }
+
+    let (cell_width, _) = renderer.cell_size();
+    let mut col = 0;
+    for run in shown.chunk_by(|left, right| left == right) {
+        let cells = &cells[usize::from(col)..][..run.len()];
+        let left = offset(col, cell_width);
+        match run[0] {
+            Some(kind) => renderer.draw_highlighted(canvas, left, top, cells, kind),
+            None => renderer.draw_cells(canvas, left, top, cells),
+        }
+        col += run.len() as u16;
+    }
 }
 
 /// Draws a cursor of `shape` on column `col` of `cells`, a row that has just
@@ -251,6 +354,7 @@ fn offset(index: u16, cell: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::HighlightKind::{CurrentMatch, Match, Selection};
     use crate::render::Rgb;
     use std::ops::Range;
 
@@ -359,7 +463,34 @@ mod tests {
     fn cursor_at(col: u16, row: u16) -> Overlay {
         Overlay {
             cursor: Some((col, row)),
+            ..Overlay::default()
         }
+    }
+
+    fn run(row: u16, cols: RangeInclusive<u16>, kind: HighlightKind) -> Highlight {
+        Highlight { row, cols, kind }
+    }
+
+    /// An overlay that is highlights and nothing else.
+    fn highlights<const N: usize>(runs: [Highlight; N]) -> Overlay {
+        Overlay {
+            highlights: runs.into(),
+            ..Overlay::default()
+        }
+    }
+
+    /// The colour of a blank cell highlighted as `kind`, by the renderer's
+    /// own account.
+    fn highlight_color(frame: &mut Frame, kind: HighlightKind) -> u32 {
+        let (width, height) = frame.size_of(Size::new(1, 1));
+        let mut pixels = vec![MARK; (width * height) as usize];
+        let mut canvas = Canvas::new(&mut pixels, width, height);
+        let blank = [Cell::default()];
+        frame
+            .renderer
+            .draw_highlighted(&mut canvas, 0, 0, &blank, kind);
+        assert!(all(&pixels, pixels[0]) && pixels[0] != MARK);
+        pixels[0]
     }
 
     fn all(pixels: &[u32], expected: u32) -> bool {
@@ -689,6 +820,254 @@ mod tests {
         frame.resize(width + 5, height + 3);
         frame.draw(&mut terminal, &cursor_at(19, 3));
         assert!(all(&frame.pixels, background()));
+    }
+
+    #[test]
+    fn highlighted_cells_take_the_colours_of_their_kind_and_keep_their_characters() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        let [selection, found, current] =
+            [Selection, Match, CurrentMatch].map(|kind| highlight_color(&mut frame, kind));
+        let colors = [background(), selection, found, current];
+        for (index, color) in colors.iter().enumerate() {
+            assert!(!colors[index + 1..].contains(color), "two look the same");
+        }
+
+        // An `M` in the third column of the second row, and no cursor.
+        terminal.advance(b"\x1b[?25l\r\n  M");
+        frame.draw(
+            &mut terminal,
+            &highlights([
+                run(0, 3..=5, Selection),
+                run(1, 1..=3, Match),
+                run(3, 19..=19, CurrentMatch),
+            ]),
+        );
+        for col in 0..20 {
+            let expected = if (3..=5).contains(&col) {
+                selection
+            } else {
+                background()
+            };
+            assert!(all(&cell(&frame, col, 0), expected), "column {col}");
+        }
+        assert!(all(&cell(&frame, 0, 1), background()));
+        assert!(all(&cell(&frame, 1, 1), found));
+        assert!(all(&cell(&frame, 3, 1), found));
+        assert!(all(&cell(&frame, 4, 1), background()));
+        assert!(all(&row(&frame, 2), background()));
+        assert!(all(&cell(&frame, 18, 3), background()));
+        assert!(all(&cell(&frame, 19, 3), current));
+        assert!(all(&margins(&frame), background()));
+
+        // The letter is still there, drawn on the highlight.
+        let letter = cell(&frame, 2, 1);
+        assert!(letter.contains(&found), "the letter is not highlighted");
+        assert!(!all(&letter, found), "the letter is gone");
+    }
+
+    #[test]
+    fn the_strongest_highlight_shows_where_runs_overlap() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        let [selection, found, current] =
+            [Selection, Match, CurrentMatch].map(|kind| highlight_color(&mut frame, kind));
+        terminal.advance(b"\x1b[?25l");
+        let runs = [
+            run(1, 0..=9, Selection),
+            run(1, 2..=5, Match),
+            run(1, 4..=4, CurrentMatch),
+        ];
+        // Whichever comes first in the list.
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let runs = order.map(|index| runs[index].clone());
+            frame.draw(&mut terminal, &highlights(runs));
+            let expected = [
+                (0, selection),
+                (1, selection),
+                (2, found),
+                (3, found),
+                (4, current),
+                (5, found),
+                (6, selection),
+                (9, selection),
+                (10, background()),
+            ];
+            for (col, color) in expected {
+                assert!(all(&cell(&frame, col, 1), color), "{order:?}, column {col}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_rows_whose_highlights_changed_are_repainted() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 6)) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l");
+        let before = highlights([
+            run(1, 2..=8, Selection),
+            run(3, 0..=4, Match),
+            run(4, 5..=6, Match),
+        ]);
+        frame.draw(&mut terminal, &before);
+
+        // One run as it was, one longer, one gone and one new.
+        mark_everything(&mut frame);
+        let after = highlights([
+            run(5, 1..=1, CurrentMatch),
+            run(3, 0..=5, Match),
+            run(1, 2..=8, Selection),
+        ]);
+        frame.draw(&mut terminal, &after);
+        assert_eq!(repainted_rows(&frame), [3, 4, 5]);
+        assert!(all(&row(&frame, 4), background()));
+
+        // Other runs that look the same are no change, though a draw was
+        // due to find that out.
+        mark_everything(&mut frame);
+        let same_look = highlights([
+            run(1, 2..=5, Selection),
+            run(1, 4..=8, Selection),
+            run(3, 0..=5, Match),
+            run(5, 1..=1, Selection),
+            run(5, 1..=1, CurrentMatch),
+            run(9, 0..=3, Match),
+        ]);
+        assert!(frame.is_stale(&same_look));
+        frame.draw(&mut terminal, &same_look);
+        assert!(all(&frame.pixels, MARK));
+        assert!(!frame.is_stale(&same_look));
+
+        // Another kind is a change, and so is the end of a highlight.
+        let other_kind = highlights([run(1, 2..=8, Match), run(3, 0..=5, Match)]);
+        frame.draw(&mut terminal, &other_kind);
+        assert_eq!(repainted_rows(&frame), [1, 5]);
+        mark_everything(&mut frame);
+        frame.draw(&mut terminal, &Overlay::default());
+        assert_eq!(repainted_rows(&frame), [1, 3]);
+        assert!(all(&row(&frame, 1), background()));
+        assert!(all(&row(&frame, 3), background()));
+    }
+
+    #[test]
+    fn a_row_the_terminal_changed_keeps_its_highlight() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        let found = highlight_color(&mut frame, Match);
+        terminal.advance(b"\x1b[?25l");
+        let overlay = highlights([run(1, 0..=4, Match)]);
+        frame.draw(&mut terminal, &overlay);
+
+        // A letter arrives on the row, right of the run.
+        mark_everything(&mut frame);
+        terminal.advance(b"\x1b[2;8Hx");
+        frame.draw(&mut terminal, &overlay);
+        assert_eq!(repainted_rows(&frame), [1]);
+        assert!(all(&cell(&frame, 0, 1), found));
+        assert!(all(&cell(&frame, 4, 1), found));
+        assert!(all(&cell(&frame, 5, 1), background()));
+        assert!(!all(&cell(&frame, 7, 1), background()), "no letter");
+    }
+
+    #[test]
+    fn a_highlight_takes_in_all_of_a_double_width_character() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        let found = highlight_color(&mut frame, Match);
+        // `a`, a character on the second and third columns, `b`.
+        terminal.advance("a\u{4e16}b\x1b[?25l".as_bytes());
+        let mut picture = |runs: &[Highlight]| {
+            let overlay = Overlay {
+                highlights: runs.to_vec(),
+                ..Overlay::default()
+            };
+            frame.draw(&mut terminal, &overlay);
+            frame.pixels.clone()
+        };
+
+        let whole = picture(&[run(0, 0..=2, Match)]);
+        let cut = picture(&[run(0, 0..=1, Match)]);
+        assert!(cut == whole, "a run that ends on the first half");
+        let whole = picture(&[run(0, 1..=3, Match)]);
+        let cut = picture(&[run(0, 2..=3, Match)]);
+        assert!(cut == whole, "a run that starts on the second half");
+
+        // Where two runs have a half each, the stronger has the character.
+        let whole = picture(&[run(0, 0..=0, Selection), run(0, 1..=3, Match)]);
+        let cut = picture(&[run(0, 0..=1, Selection), run(0, 2..=3, Match)]);
+        assert!(cut == whole, "the stronger run has the second half");
+        let whole = picture(&[run(0, 0..=2, Match), run(0, 3..=3, Selection)]);
+        let cut = picture(&[run(0, 0..=1, Match), run(0, 2..=3, Selection)]);
+        assert!(cut == whole, "the stronger run has the first half");
+
+        // That last picture has the match on both halves, and the selection
+        // on neither.
+        let selection = highlight_color(&mut frame, Selection);
+        for col in [1, 2] {
+            let half = cell(&frame, col, 0);
+            assert!(half.contains(&found) && none(&half, selection));
+        }
+        assert!(cell(&frame, 3, 0).contains(&selection));
+    }
+
+    #[test]
+    fn highlights_are_cut_off_at_the_edges_of_the_grid() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        let found = highlight_color(&mut frame, Match);
+        terminal.advance(b"\x1b[?25l");
+        let overlay = highlights([
+            run(1, 18..=40, Match),
+            run(2, 0..=u16::MAX, Match),
+            // Not on the grid at all: right of it, below it, far from it.
+            run(0, 20..=25, Match),
+            run(4, 0..=19, Match),
+            run(u16::MAX, u16::MAX..=u16::MAX, Match),
+            // From a column to one before it is no cells.
+            run(3, RangeInclusive::new(9, 2), Match),
+        ]);
+        frame.draw(&mut terminal, &overlay);
+        assert!(all(&margins(&frame), background()));
+        assert!(all(&row(&frame, 0), background()));
+        assert!(all(&cell(&frame, 17, 1), background()));
+        assert!(all(&cell(&frame, 18, 1), found));
+        assert!(all(&cell(&frame, 19, 1), found));
+        assert!(all(&row(&frame, 2), found));
+        assert!(all(&row(&frame, 3), background()));
+
+        // The same overlay when the frame has shrunk under it.
+        let (width, height) = frame.size_of(Size::new(10, 3));
+        frame.resize(width + 5, height + 3);
+        frame.draw(&mut terminal, &overlay);
+        assert!(all(&margins(&frame), background()));
+        assert!(all(&row(&frame, 1), background()));
+        assert!(all(&row(&frame, 2), found));
+    }
+
+    #[test]
+    fn the_cursor_is_drawn_over_a_highlight() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        let selection = highlight_color(&mut frame, Selection);
+        // The shell's cursor is on the fourth column of the second row.
+        terminal.advance(b"\x1b[2;4H");
+        let mut overlay = highlights([run(1, 0..=9, Selection)]);
+        frame.draw(&mut terminal, &overlay);
+        assert!(all(&cell(&frame, 2, 1), selection));
+        assert!(all(&cell(&frame, 3, 1), cursor_color()));
+        assert!(all(&cell(&frame, 4, 1), selection));
+
+        overlay.cursor = Some((6, 1));
+        frame.draw(&mut terminal, &overlay);
+        assert!(all(&cell(&frame, 3, 1), selection));
+        assert!(all(&cell(&frame, 6, 1), cursor_color()));
     }
 
     #[test]
