@@ -108,9 +108,8 @@ impl View {
     /// Fails with a message for the user if there is no usable font, or the
     /// window or its surface cannot be created.
     pub fn open(event_loop: &ActiveEventLoop, font_px: f32, grid: Size) -> Result<View, String> {
-        let attributes = undecorated(Window::default_attributes().with_visible(false));
         let window = event_loop
-            .create_window(attributes)
+            .create_window(attributes())
             .map_err(|error| format!("cannot open a window: {error}"))?;
         // Only the window knows which display it is on, and so its scale.
         let scale = window.scale_factor();
@@ -449,20 +448,28 @@ fn to_surface(rect: &Rect) -> Option<softbuffer::Rect> {
     })
 }
 
-/// Makes `attributes` those of a window without a title bar or border from
-/// the system.
+/// What the program's window is created with: not shown yet, and without a
+/// title bar or border from the system.
 ///
 /// On Windows such a window is still one to the system in every other way:
 /// it keeps its entry in the taskbar, Alt+F4, the snapping keys and its
 /// maximised size. What it loses with the border is its shadow and, on
 /// Windows 11, its rounded corners. Asking for the corners brings both
 /// back, and a hairline border with them.
-fn undecorated(attributes: WindowAttributes) -> WindowAttributes {
-    let attributes = attributes.with_decorations(false);
+///
+/// There, too, a window is made ready to have files dropped on it unless
+/// told otherwise, which takes longer than all the rest of creating it.
+/// Nothing here takes a dropped file, so it is told otherwise.
+fn attributes() -> WindowAttributes {
+    let attributes = Window::default_attributes()
+        .with_visible(false)
+        .with_decorations(false);
     #[cfg(windows)]
     let attributes = {
         use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
-        attributes.with_corner_preference(CornerPreference::Round)
+        attributes
+            .with_corner_preference(CornerPreference::Round)
+            .with_drag_and_drop(false)
     };
     attributes
 }
