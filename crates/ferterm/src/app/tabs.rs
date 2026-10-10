@@ -89,7 +89,7 @@ impl Tab {
 /// After anything but [`Change::NONE`], what [`Tabs`] says of its tabs may
 /// differ too: how many there are, which is active, and the focused pane of
 /// each.
-#[must_use = "the owner has shells to end for the panes that closed"]
+#[must_use = "it names the panes whose shells are to be started and ended"]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     /// The pane that joined the model and has no shell yet: the one the
@@ -142,6 +142,10 @@ impl Tabs {
     /// is so small that a pane would be left without any: [`Layout`] has
     /// the rules.
     ///
+    /// A split is made whatever the size of the window. An owner that does
+    /// not want a pane which the [`Layout`] then has no room for can close
+    /// `new` again, which puts everything back as it was.
+    ///
     /// An empty model has no pane to divide, and `new` gets a tab of its
     /// own as it does from [`Tabs::new_tab`]. A `new` that is held already
     /// is not added a second time: nothing changes.
@@ -165,10 +169,10 @@ impl Tabs {
     ///
     /// Its space goes to the other side of the split it was a side of, and
     /// that split is no more. If it had the focus of its tab, the focus
-    /// goes to its neighbour on that other side, which is where
-    /// [`Tabs::move_focus`] towards that side would have taken it: the pane
-    /// it was split off or that was split off it, or the part of that pane
-    /// nearest its top left corner if the pane has been divided since.
+    /// goes to its neighbour on that other side: the pane that
+    /// [`Tabs::move_focus`] towards that side would have taken it to. So
+    /// closing a pane right after the split that made it puts everything
+    /// back as it was, the focus included.
     ///
     /// A tab goes with its last pane, and the tabs after it move up one. If
     /// it was the active tab, the tab after it becomes active, or the tab
@@ -313,6 +317,7 @@ impl Tabs {
         self.tabs.iter().position(|tab| tab.splits.holds(pane))
     }
 
+    /// How many tabs there are.
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }

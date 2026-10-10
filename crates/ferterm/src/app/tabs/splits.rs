@@ -152,6 +152,7 @@ impl Splits {
         Some(heir)
     }
 
+    /// Whether `pane` is one of them.
     pub fn holds(&self, pane: PaneId) -> bool {
         self.root.holds(pane)
     }
@@ -341,7 +342,10 @@ impl Node {
     /// tiled.
     fn place(&self, area: Area, layout: &mut Layout) {
         let split = match self {
-            Node::Pane(pane) => return layout.panes.push((*pane, area)),
+            Node::Pane(pane) => {
+                layout.panes.push((*pane, area));
+                return;
+            }
             Node::Split(split) => split,
         };
         let axis = split.axis;
