@@ -10,8 +10,14 @@
 //! - `normal`: the cursor of normal mode, its selection and its search,
 //!   worked out from the terminal alone.
 //! - `keys`: how winit describes a key press, and the traps in that.
-//! - `frame`: the pixels, and which of them a change to the terminal touches.
-//! - `window`: the window and the surface that puts a frame on the screen.
+//! - `line`: how many cells a line of text takes, and what it is cut down to
+//!   where there are fewer.
+//! - `strip`: the strip along the top of the window that stands in for a
+//!   title bar: what is in it, where, and how it looks.
+//! - `frame`: the pixels, where the strip and the cells are in them, and
+//!   which of them a change touches.
+//! - `window`: the window and the surface that puts a frame on the screen,
+//!   and what the mouse does to the window.
 //!
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
@@ -21,14 +27,18 @@
 //! key press ─► keys::translate ─► Session::key_press ─► command, or bytes to the shell
 //!
 //! reader thread ─► Wake ─► Session::pump, a slice at a time ─► redraw, once per frame
+//!
+//! mouse ─► View ─► a button of the strip, or the window moved or resized; never the shell
 //! ```
 
 mod args;
 mod frame;
 mod keys;
+mod line;
 mod normal;
 mod pane;
 mod session;
+mod strip;
 mod window;
 
 use std::ffi::OsString;
@@ -228,8 +238,18 @@ impl Ui {
                 self.view.hide();
                 self.session.execute(Command::Quit);
             }
-            WindowEvent::Resized(size) => {
-                self.view.resized(size.width, size.height);
+            // The mouse is the window's alone: it works the strip and the
+            // edges, and the terminal never hears of it.
+            WindowEvent::CursorMoved { position, .. } => self.view.pointer_moved(position),
+            WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
+            WindowEvent::MouseInput { state, button, .. } => {
+                if self.view.mouse_button(button, state) {
+                    // The close button asks for what the system asks for.
+                    self.window_event(WindowEvent::CloseRequested);
+                }
+            }
+            WindowEvent::Resized(_) => {
+                self.view.resized();
                 self.fit_terminal();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {

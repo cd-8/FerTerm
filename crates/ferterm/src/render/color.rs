@@ -10,7 +10,7 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 impl Rgb {
     /// The colour `amount`/255 of the way from `self` to `other`: 0 gives
     /// `self`, 255 gives `other`.
-    pub(super) fn mix(self, other: Rgb, amount: u8) -> Rgb {
+    pub fn mix(self, other: Rgb, amount: u8) -> Rgb {
         let channel = |from: u8, to: u8| {
             let (from, to, amount) = (u32::from(from), u32::from(to), u32::from(amount));
             ((from * (255 - amount) + to * amount + 127) / 255) as u8
@@ -60,6 +60,16 @@ pub struct Theme {
     /// The same for the one match the search is at, which has to stand out
     /// among the others.
     pub current_match: Rgb,
+    /// The strip along the top of the window: what lies behind its title and
+    /// its buttons. A shade away from `background` makes it part of the
+    /// terminal and still its own place.
+    pub strip: Rgb,
+    /// The title in the strip and the icons of its buttons. A button under
+    /// the pointer is lightened toward this colour.
+    pub strip_text: Rgb,
+    /// What lies behind the close button while the pointer is on it. Its
+    /// icon is white then, so this wants to be a strong colour.
+    pub close_hover: Rgb,
 }
 
 impl Default for Theme {
@@ -92,6 +102,10 @@ impl Default for Theme {
             selection: Rgb(0x2C, 0x54, 0xA4),
             search_match: Rgb(0xC1, 0x9C, 0x00),
             current_match: Rgb(0xFF, 0x9E, 0x3B),
+            strip: Rgb(0x1A, 0x1A, 0x1A),
+            strip_text: Rgb(0xA6, 0xA6, 0xA6),
+            // The red Windows gives its own close button.
+            close_hover: Rgb(0xC4, 0x2B, 0x1C),
         }
     }
 }
@@ -151,6 +165,19 @@ mod tests {
         for (index, color) in colors.iter().enumerate() {
             assert!(!colors[index + 1..].contains(color), "{color:?} twice");
         }
+    }
+
+    #[test]
+    fn the_strip_is_a_shade_from_the_background_and_its_text_stands_out_on_it() {
+        let theme = Theme::default();
+        let shade = theme.strip.contrast(theme.background);
+        let text = theme.foreground.contrast(theme.background);
+        assert!(shade > 0, "the strip cannot be told from the background");
+        assert!(shade * 8 < text, "the strip is a bar of its own");
+        // What is drawn on the strip is at least half as clear as the
+        // terminal's text, and so is the white icon on the close button.
+        assert!(theme.strip_text.contrast(theme.strip) * 2 > text);
+        assert!(Rgb(255, 255, 255).contrast(theme.close_hover) * 2 > text);
     }
 
     #[test]

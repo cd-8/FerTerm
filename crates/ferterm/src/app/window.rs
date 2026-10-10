@@ -2,25 +2,34 @@
 //!
 //! A [`View`] is the one thing that touches the windowing system's window and
 //! the surface its pixels are presented through. It keeps the [`Frame`] the
-//! same size as the window, scales the font to the display, and copies the
-//! frame to the screen when asked to draw.
+//! same size as the window, sizes everything in it to the display, and
+//! copies the frame to the screen when asked to draw.
+//!
+//! The window has no title bar or border from the system: the strip the
+//! frame draws stands in for them. So the view also carries the mouse to
+//! where it is made sense of, in `pointer`, and does to the window what
+//! comes back: minimise it, maximise it, move it, resize it.
+
+mod pointer;
 
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use ferterm_core::{Size, Terminal};
 use softbuffer::{Context, SoftBufferError, Surface};
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton};
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
-use winit::window::Window;
+use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes};
 
-use super::frame::{Frame, Overlay};
+use self::pointer::{Action, Pointer};
+use super::frame::{Edge, Frame, Overlay};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
 /// that arrives faster is drawn together.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
-/// The program's window, showing one terminal.
+/// The program's window, showing one terminal under a strip of its own.
 ///
 /// The setters do nothing when given what the view already has, so they can
 /// be called after every event with the current state of things.
@@ -28,22 +37,24 @@ pub struct View {
     /// Owns the window: it is reached through `surface.window()`.
     surface: Surface<OwnedDisplayHandle, Window>,
     frame: Frame,
-    /// The font size asked for, in pixels per em at 100% scale, and the scale
-    /// of the display the window is on. Their product is what the frame
-    /// draws at.
-    font_px: f32,
-    scale: f64,
     /// The title and the input-method setting as last given to the window.
     title: String,
     ime_allowed: bool,
     /// When the window was last drawn, if it ever was.
     drawn: Option<Instant>,
+    /// Where the pointer is, in pixels from the window's top-left corner,
+    /// or `None` while it is not over the window.
+    pointer_at: Option<PhysicalPosition<f64>>,
+    /// What the pointer has hold of in the window.
+    pointer: Pointer,
+    /// The shape the pointer was last given.
+    cursor: CursorIcon,
 }
 
 impl View {
     /// Creates the window, not yet shown, sized to hold `grid` cells of text
-    /// at `font_px` pixels per em at 100% scale. Call [`View::show`] once
-    /// there is something to show in it.
+    /// at `font_px` pixels per em at 100% scale under its strip. Call
+    /// [`View::show`] once there is something to show in it.
     ///
     /// The window may come out another size than asked for, on a small
     /// screen for one: [`View::grid_size`] says what fits.
@@ -53,14 +64,14 @@ impl View {
     /// Fails with a message for the user if there is no usable font, or the
     /// window or its surface cannot be created.
     pub fn open(event_loop: &ActiveEventLoop, font_px: f32, grid: Size) -> Result<View, String> {
-        let attributes = Window::default_attributes().with_visible(false);
+        let attributes = undecorated(Window::default_attributes().with_visible(false));
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| format!("cannot open a window: {error}"))?;
         // Only the window knows which display it is on, and so its scale.
         let scale = window.scale_factor();
-        let mut frame = Frame::new(font_px * scale as f32)
-            .map_err(|error| format!("cannot load a font: {error}"))?;
+        let mut frame =
+            Frame::new(font_px, scale).map_err(|error| format!("cannot load a font: {error}"))?;
 
         let (width, height) = frame.size_of(grid);
         // Where the size is not applied at once, it arrives as a `Resized`
@@ -76,11 +87,12 @@ impl View {
         Ok(View {
             surface,
             frame,
-            font_px,
-            scale,
             title: String::new(),
             ime_allowed: false,
             drawn: None,
+            pointer_at: None,
+            pointer: Pointer::new(),
+            cursor: CursorIcon::Default,
         })
     }
 
@@ -101,37 +113,111 @@ impl View {
         self.frame.grid_size()
     }
 
-    /// Tells the view the window's new size in pixels.
+    /// Tells the view that the window has changed size.
+    ///
+    /// The size is asked of the window and not taken from what told of the
+    /// change, which can be old news: a window is sized more than once while
+    /// it is created, and the reports of that arrive when it has long had
+    /// its last size. Following them would draw at sizes the window never
+    /// shows, and put the terminal through them.
     ///
     /// A size of nothing, which is what a minimised window has, is ignored:
     /// following it would shrink the terminal to one cell and cut off its
     /// contents for good.
-    pub fn resized(&mut self, width: u32, height: u32) {
+    pub fn resized(&mut self) {
+        let PhysicalSize { width, height } = self.window().inner_size();
         if width > 0 && height > 0 {
             self.frame.resize(width, height);
+            // A window is maximised or put back by a change of its size, so
+            // this is when to ask which of the two it is.
+            self.frame.set_maximized(self.window().is_maximized());
+            self.follow_pointer();
         }
     }
 
-    /// Tells the view the scale of the display the window is now on.
+    /// Tells the view the scale of the display the window is now on, which
+    /// everything in the window is sized by.
     pub fn set_scale(&mut self, scale: f64) {
-        if scale != self.scale {
-            self.scale = scale;
-            self.rebuild_font();
+        // The frame keeps its old sizes then, which is still a usable window.
+        if let Err(error) = self.frame.set_scale(scale) {
+            eprintln!("ferterm: cannot follow the scale of the display: {error}");
         }
+        self.follow_pointer();
     }
 
-    /// Sets the font size, in pixels per em at 100% scale. The window keeps
-    /// its size, so [`View::grid_size`] changes.
+    /// Sets the size of the terminal's text, in pixels per em at 100% scale.
+    /// The window keeps its size, so [`View::grid_size`] changes.
     pub fn set_font_px(&mut self, font_px: f32) {
-        if font_px != self.font_px {
-            self.font_px = font_px;
-            self.rebuild_font();
+        // The frame keeps its old font then, which is still a usable window.
+        if let Err(error) = self.frame.set_font_px(font_px) {
+            eprintln!("ferterm: cannot change the font size: {error}");
         }
     }
 
+    /// Tells the view that the pointer is at `position`, in pixels from the
+    /// window's top-left corner. That may be outside the window, which is
+    /// where the pointer is followed to while a button is held down.
+    pub fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
+        self.pointer_at = Some(position);
+        self.follow_pointer();
+    }
+
+    /// Tells the view that the pointer has left the window.
+    pub fn pointer_left(&mut self) {
+        self.pointer_at = None;
+        self.follow_pointer();
+    }
+
+    /// Tells the view that a mouse button went down or came up. Only the
+    /// left one does anything, and only on the strip and the edges of the
+    /// window: a button of the strip does its job, the rest of the strip
+    /// moves the window, and an edge resizes it.
+    ///
+    /// Returns true if this asks for the window to be closed. That is the
+    /// caller's to do, as it is when the system asks for it.
+    #[must_use]
+    pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> bool {
+        if button != MouseButton::Left {
+            return false;
+        }
+        let action = match state {
+            ElementState::Pressed => {
+                // Two presses make a double click by how far apart they are
+                // to the hand, whatever the display's scale.
+                let scale = self.window().scale_factor();
+                let at = self.pointer_at.unwrap_or_default();
+                self.pointer
+                    .pressed(Instant::now(), (at.x / scale, at.y / scale))
+            }
+            ElementState::Released => self.pointer.released(),
+        };
+        self.frame.mark_button(self.pointer.marked());
+
+        let window = self.window();
+        match action {
+            Some(Action::Minimize) => {
+                window.set_minimized(true);
+                // The pointer is not over a window that is not there, and
+                // nothing may say that it left.
+                self.pointer_left();
+            }
+            Some(Action::ToggleMaximize) => window.set_maximized(!window.is_maximized()),
+            // From here the windowing system follows the pointer, until the
+            // button comes up. Where it cannot, there is nothing else to do.
+            Some(Action::Move) => drop(window.drag_window()),
+            Some(Action::Resize(edge)) => drop(window.drag_resize_window(direction(edge))),
+            Some(Action::Close) => return true,
+            None => {}
+        }
+        false
+    }
+
+    /// Sets the window's title: the one the system knows it by, and the one
+    /// shown in its strip.
     pub fn set_title(&mut self, title: &str) {
         if title != self.title {
             self.window().set_title(title);
+            self.frame.set_title(title);
             self.title = title.to_owned();
         }
     }
@@ -146,8 +232,8 @@ impl View {
     }
 
     /// True when the window has to be drawn even if its terminal did not
-    /// change: it is new, its size, scale or font changed, or `overlay` is
-    /// not the one it was last drawn with.
+    /// change: it is new, its size, scale or font changed, its strip looks
+    /// different, or `overlay` is not the one it was last drawn with.
     ///
     /// Ask with the overlay the next draw will be given. That draw makes the
     /// answer false, so an overlay that changes is drawn once.
@@ -168,10 +254,10 @@ impl View {
         self.window().request_redraw();
     }
 
-    /// Brings the picture up to date with `terminal`, taking its damage, and
-    /// with `overlay` shown over it, and puts it on the screen. Always pass
-    /// the same terminal, and all of the overlay: the view works out what
-    /// changed in it.
+    /// Brings the picture up to date with the strip, with `terminal`, taking
+    /// its damage, and with `overlay` shown over it, and puts it on the
+    /// screen. Always pass the same terminal, and all of the overlay: the
+    /// view works out what changed in it.
     pub fn draw(&mut self, terminal: &mut Terminal, overlay: &Overlay) {
         self.frame.draw(terminal, overlay);
         self.drawn = Some(Instant::now());
@@ -183,6 +269,28 @@ impl View {
 
     fn window(&self) -> &Window {
         self.surface.window()
+    }
+
+    /// Works out what the pointer is over where it is now, and shows it: in
+    /// the button of the strip that is set apart, and in the shape of the
+    /// pointer over an edge.
+    ///
+    /// Due when the pointer has moved, and also when the window has changed
+    /// under a pointer that has not.
+    fn follow_pointer(&mut self) {
+        let at = self.pointer_at;
+        let target = at.and_then(|at| self.frame.target_at(at.x, at.y));
+        self.pointer.moved(target);
+        self.frame.mark_button(self.pointer.marked());
+
+        let cursor = match self.pointer.edge() {
+            Some(edge) => direction(edge).into(),
+            None => CursorIcon::Default,
+        };
+        if cursor != self.cursor {
+            self.window().set_cursor(cursor);
+            self.cursor = cursor;
+        }
     }
 
     /// Copies the frame to the window.
@@ -199,13 +307,36 @@ impl View {
         }
         buffer.present()
     }
+}
 
-    /// Makes the frame draw at the current font size and scale.
-    fn rebuild_font(&mut self) {
-        let font_px = self.font_px * self.scale as f32;
-        // The frame keeps its old font then, which is still a usable window.
-        if let Err(error) = self.frame.set_font_px(font_px) {
-            eprintln!("ferterm: cannot change the font size: {error}");
-        }
+/// Makes `attributes` those of a window without a title bar or border from
+/// the system.
+///
+/// On Windows such a window is still one to the system in every other way:
+/// it keeps its entry in the taskbar, Alt+F4, the snapping keys and its
+/// maximised size. What it loses with the border is its shadow and, on
+/// Windows 11, its rounded corners. Asking for the corners brings both
+/// back, and a hairline border with them.
+fn undecorated(attributes: WindowAttributes) -> WindowAttributes {
+    let attributes = attributes.with_decorations(false);
+    #[cfg(windows)]
+    let attributes = {
+        use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+        attributes.with_corner_preference(CornerPreference::Round)
+    };
+    attributes
+}
+
+/// Which way the windowing system resizes a window taken by `edge`.
+fn direction(edge: Edge) -> ResizeDirection {
+    match edge {
+        Edge::Top => ResizeDirection::North,
+        Edge::Bottom => ResizeDirection::South,
+        Edge::Left => ResizeDirection::West,
+        Edge::Right => ResizeDirection::East,
+        Edge::TopLeft => ResizeDirection::NorthWest,
+        Edge::TopRight => ResizeDirection::NorthEast,
+        Edge::BottomLeft => ResizeDirection::SouthWest,
+        Edge::BottomRight => ResizeDirection::SouthEast,
     }
 }
