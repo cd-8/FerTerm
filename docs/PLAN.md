@@ -20,7 +20,7 @@ draws the result in its own window.
 | Escape-sequence syntax | The `vte` crate, hidden inside the core |
 | Window and input | `winit` |
 | Rendering | CPU: glyphs rasterised with `fontdue`, presented with `softbuffer`, redrawing only damaged rows |
-| Threading | The main thread owns all state; one reader thread per PTY forwards bytes over a bounded channel |
+| Threading | The main thread owns all state. Each PTY has a reader thread that forwards output over a bounded channel, and a writer thread inside `pty` so that sending input never blocks |
 | Async runtime, GUI toolkit | None |
 
 ## Architecture
@@ -90,8 +90,8 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 - [x] **M2 One usable pane.** `app` wires the blocks into a window running a shell.
 - [ ] **M3 Normal mode.** Scrollback movement, selection and copy, paste, search.
   - [ ] Core: line numbers that stay valid while output arrives, the text of a span, search.
-  - [ ] PTY: writes that never block, so a large paste cannot deadlock.
-  - [ ] Clipboard: read and write text.
+  - [x] PTY: writes that never block, so a large paste cannot deadlock.
+  - [x] Clipboard: read and write text.
   - [ ] Frame: an overlay for the mode's cursor, highlights and a prompt line.
   - [ ] App: normal and visual mode with their cursor and motions, yank, paste, search.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
