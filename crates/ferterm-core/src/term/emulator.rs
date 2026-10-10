@@ -154,7 +154,11 @@ pub(super) enum AlternateScreen {
 impl Emulator {
     /// A blank terminal that keeps at most `scrollback` lines of history.
     pub fn new(size: Size, scrollback: usize) -> Self {
-        let screen = Screen::new(size.cols.into(), size.rows.into(), scrollback);
+        Self::on(Screen::new(size.cols.into(), size.rows.into(), scrollback))
+    }
+
+    /// A terminal in its initial state that draws on `screen`.
+    fn on(screen: Screen) -> Self {
         Self {
             cursor: Position::default(),
             region: Region {
@@ -175,11 +179,12 @@ impl Emulator {
     }
 
     /// Returns everything to the state of a new terminal of the same size,
-    /// scrollback included. Replies already queued are kept.
+    /// scrollback included. Replies already queued are kept, and the lines
+    /// are numbered after those that were there.
     pub fn reset(&mut self) {
         *self = Self {
             replies: mem::take(&mut self.replies),
-            ..Self::new(self.size(), self.screen.scrollback_limit())
+            ..Self::on(self.screen.successor())
         };
     }
 

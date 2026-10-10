@@ -27,6 +27,7 @@ mod tabs;
 mod tests;
 
 use std::mem;
+use std::ops::Range;
 
 use self::dispatch::Interpreter;
 use self::emulator::Emulator;
@@ -151,6 +152,48 @@ impl Terminal {
     /// copied from two such rows belongs together without a newline between.
     pub fn row_wrapped(&self, row: u16) -> bool {
         self.emulator.screen().visible_row_wrapped(row.into())
+    }
+
+    /// The numbers of the lines held: scrollback, oldest first, then the
+    /// rows of the live screen. Never empty.
+    ///
+    /// A line keeps its number for as long as it is held, whatever output
+    /// arrives and wherever the viewport is, so a number can be kept to come
+    /// back to the same line. Lines leave from the front, when scrollback is
+    /// full or is cleared, and their numbers are never used again: a number
+    /// below `lines().start` is that of a line that is gone. Only a screen
+    /// made shorter loses lines at the end, the rows below the cursor, and
+    /// the rows that are added there later take their numbers.
+    ///
+    /// The alternate screen has no scrollback: while the child uses it, the
+    /// lines held are its rows alone, numbered after every line held before.
+    /// When the main screen comes back, it and its scrollback are numbered
+    /// anew in the same way, so no number from before a switch in either
+    /// direction is in `lines()` after it. A full reset by the child renumbers
+    /// likewise.
+    pub fn lines(&self) -> Range<u64> {
+        self.emulator.screen().lines()
+    }
+
+    /// The cells of the line numbered `line`. Always exactly `size().cols`
+    /// long. A line that is not held reads as blank.
+    ///
+    /// Viewport row `row` shows line `viewport_top() + row`.
+    pub fn line(&self, line: u64) -> &[Cell] {
+        self.emulator.screen().line(line).cells()
+    }
+
+    /// What `row_wrapped` tells of a viewport row, for the line numbered
+    /// `line`: true when its text continues on the next line rather than
+    /// ending with a line break. False for a line that is not held.
+    pub fn line_wrapped(&self, line: u64) -> bool {
+        self.emulator.screen().line(line).wrapped()
+    }
+
+    /// The number of the line shown on viewport row 0. While the viewport is
+    /// on the live screen, `viewport_top() + size().rows` is `lines().end`.
+    pub fn viewport_top(&self) -> u64 {
+        self.emulator.screen().viewport_top()
     }
 
     /// The cursor's place in the viewport.

@@ -2,8 +2,10 @@
 //! depend on where the stream is cut, and nothing makes the terminal panic or
 //! leaves its grid in a state a renderer could not draw.
 
+use std::collections::BTreeMap;
+
 use super::*;
-use crate::{Cell, Cursor, Key, Mods};
+use crate::{Cursor, Key, Mods};
 
 /// A small linear congruential generator: enough to vary the input, and the
 /// same on every run.
@@ -212,6 +214,7 @@ fn torture(seed: u64, size: Size, scrollback: usize, steps: u32) {
             }
         }
         assert_drawable(&term);
+        assert_rows_are_lines(&term);
     }
 }
 
@@ -281,6 +284,50 @@ fn extreme_parameters_are_survived() {
             }
         }
         assert!(term.take_replies().len() <= 1024);
+    }
+}
+
+#[test]
+fn a_number_never_comes_to_mean_another_line() {
+    for seed in 0..60 {
+        let mut rng = Lcg(seed);
+        let size = Size::new(1 + rng.below(12) as u16, 1 + rng.below(6) as u16);
+        let mut term = Terminal::with_scrollback(size, rng.pick(&[0, 1, 5, 40]));
+        // The lines seen in scrollback, where nothing writes to them any
+        // more, by number.
+        let mut seen: BTreeMap<u64, Vec<Cell>> = BTreeMap::new();
+        let mut oldest = 0;
+
+        for step in 0..400 {
+            match rng.below(10) {
+                0 => {
+                    let size = Size::new(1 + rng.below(12) as u16, 1 + rng.below(6) as u16);
+                    if size.cols != term.size().cols {
+                        // A new width cuts or pads every line.
+                        seen.clear();
+                    }
+                    term.resize(size);
+                }
+                1 => term.scroll_viewport(rng.below(21) as i32 - 10),
+                _ => {
+                    let len = 1 + rng.below(80) as usize;
+                    term.advance(&random_output(&mut rng, len));
+                }
+            }
+
+            let held = term.lines();
+            assert!(held.start >= oldest, "seed {seed}, step {step}");
+            oldest = held.start;
+            // The rows of the live screen can still change, and so can the
+            // lines that a taller screen took back from scrollback.
+            let screen_top = held.end - u64::from(term.size().rows);
+            seen.retain(|line, _| (held.start..screen_top).contains(line));
+            for line in held.start..screen_top {
+                let cells = term.line(line);
+                let known = seen.entry(line).or_insert_with(|| cells.to_vec());
+                assert_eq!(known, cells, "line {line}, seed {seed}, step {step}");
+            }
+        }
     }
 }
 
