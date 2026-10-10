@@ -8,6 +8,7 @@
 //! something else puts on the screen.
 
 mod marks;
+mod prompt;
 
 use std::io;
 use std::mem;
@@ -16,6 +17,7 @@ use std::ops::RangeInclusive;
 use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
 
 use self::marks::{Mark, Marks};
+use self::prompt::PromptLine;
 pub use crate::render::HighlightKind;
 use crate::render::{Canvas, Fonts, Renderer, Theme};
 
@@ -32,6 +34,12 @@ pub struct Overlay {
     /// the strongest kind is the one shown: `CurrentMatch` before `Match`
     /// before `Selection`.
     pub highlights: Vec<Highlight>,
+    /// A line of text shown on the bottom row in place of the terminal's:
+    /// the search prompt. It is in the theme's plain colours, and a cursor
+    /// follows its last character, which is the only cursor drawn for as
+    /// long as there is a prompt. Text too long for the row loses its start,
+    /// and control characters in it are left out.
+    pub prompt: Option<String>,
 }
 
 /// A run of cells on one row that is drawn highlighted: every cell keeps its
@@ -78,6 +86,8 @@ pub struct Frame {
     old_marks: Marks,
     /// The marks of the row being painted.
     row_marks: Vec<Mark>,
+    /// The prompt's text as cells.
+    prompt: PromptLine,
 }
 
 impl Frame {
@@ -101,6 +111,7 @@ impl Frame {
             dirty: Vec::new(),
             old_marks: Marks::default(),
             row_marks: Vec::new(),
+            prompt: PromptLine::new(),
         })
     }
 
@@ -171,16 +182,9 @@ impl Frame {
         // Whatever is painted beyond the grid would stay there: later draws
         // repaint rows of the grid and nothing else.
         let grid = self.grid_size();
-        let rows = grid.rows.min(terminal.size().rows);
-        let cursor = match overlay.cursor {
-            Some((col, row)) => Some(Cursor {
-                col,
-                row,
-                visible: true,
-                shape: CursorShape::Block,
-            }),
-            None => Some(terminal.cursor()).filter(|cursor| cursor.visible),
-        };
+        let size = terminal.size();
+        let (cols, rows) = (grid.cols.min(size.cols), grid.rows.min(size.rows));
+        let cursor = cursor_to_draw(terminal, overlay);
         self.find_dirty_rows(&damage, overlay, cursor, rows);
 
         let background = self.renderer.theme().background;
@@ -190,13 +194,22 @@ impl Frame {
             canvas.fill(0, 0, self.width, self.height, background);
         }
         for row in (0..rows).filter(|&row| self.dirty[usize::from(row)]) {
-            let cells = terminal.row(row);
-            let cells = &cells[..cells.len().min(usize::from(grid.cols))];
             let top = offset(row, cell_height);
-            let (marks, scratch) = (self.marks.row(row), &mut self.row_marks);
-            draw_cells(&mut self.renderer, &mut canvas, top, cells, marks, scratch);
-            if let Some(cursor) = cursor.filter(|cursor| cursor.row == row) {
-                let (col, shape) = (cursor.col, cursor.shape);
+            // The prompt has the last row to itself.
+            let prompt = overlay.prompt.as_deref().filter(|_| row + 1 == rows);
+            let (cells, cursor) = if let Some(text) = prompt {
+                let (cells, col) = self.prompt.lay_out(text, cols);
+                self.renderer.draw_cells(&mut canvas, 0, top, cells);
+                (cells, Some((col, CursorShape::Block)))
+            } else {
+                let cells = terminal.row(row);
+                let cells = &cells[..cells.len().min(usize::from(cols))];
+                let (marks, scratch) = (self.marks.row(row), &mut self.row_marks);
+                draw_cells(&mut self.renderer, &mut canvas, top, cells, marks, scratch);
+                let cursor = cursor.filter(|cursor| cursor.row == row);
+                (cells, cursor.map(|cursor| (cursor.col, cursor.shape)))
+            };
+            if let Some((col, shape)) = cursor {
                 draw_cursor(&mut self.renderer, &mut canvas, top, cells, col, shape);
             }
         }
@@ -246,6 +259,11 @@ impl Frame {
         let changed = (0..rows).filter(|&row| marks.row(row) != old_marks.row(row));
         changed.for_each(&mut mark);
 
+        if overlay.prompt != self.shown.prompt {
+            // The prompt is on the last row.
+            mark(rows.saturating_sub(1));
+        }
+
         if *overlay != self.shown {
             self.shown.clone_from(overlay);
         }
@@ -270,6 +288,23 @@ impl Frame {
 fn renderer(font_px: f32) -> io::Result<Renderer> {
     let fonts = Fonts::system_monospace()?;
     Renderer::new(fonts, font_px, Theme::default()).map_err(io::Error::other)
+}
+
+/// The cursor to draw on the terminal's rows: the overlay's if it has one,
+/// or else the shell's if that is to be seen. Neither while there is a
+/// prompt, which has a cursor of its own.
+fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
+    if overlay.prompt.is_some() {
+        return None;
+    }
+    let block = |(col, row)| Cursor {
+        col,
+        row,
+        visible: true,
+        shape: CursorShape::Block,
+    };
+    let shell = || Some(terminal.cursor()).filter(|cursor| cursor.visible);
+    overlay.cursor.map(block).or_else(shell)
 }
 
 /// Draws `cells` as a row with its top `top` pixels down the canvas, each
@@ -477,6 +512,23 @@ mod tests {
             highlights: runs.into(),
             ..Overlay::default()
         }
+    }
+
+    /// An overlay that is a prompt and nothing else.
+    fn prompt(text: &str) -> Overlay {
+        Overlay {
+            prompt: Some(text.to_owned()),
+            ..Overlay::default()
+        }
+    }
+
+    /// The pixels of a new frame of `grid` cells that shows `overlay` over
+    /// what `output` leaves in a terminal. `None` where there is no font.
+    fn picture(grid: Size, output: &str, overlay: &Overlay) -> Option<Vec<u32>> {
+        let (mut frame, mut terminal) = frame_of(grid)?;
+        terminal.advance(output.as_bytes());
+        frame.draw(&mut terminal, overlay);
+        Some(frame.pixels)
     }
 
     /// The colour of a blank cell highlighted as `kind`, by the renderer's
@@ -1071,6 +1123,192 @@ mod tests {
     }
 
     #[test]
+    fn the_prompt_is_shown_on_the_bottom_row_with_the_only_cursor() {
+        let grid = Size::new(20, 4);
+        // Text on every row, and the shell's cursor on the second.
+        let rows_above = "\x1b[1;1Haaaa\x1b[2;1Hbbbb\x1b[3;1Hcccc";
+        let output = format!("{rows_above}\x1b[4;1Hdddddddddd\x1b[2;3H");
+        let Some(shown) = picture(grid, &output, &prompt("/ab")) else {
+            return;
+        };
+        // The same as when the shell has the prompt's text on the bottom
+        // row, in its plain colours, and a block cursor after it.
+        let typed = format!("{rows_above}\x1b[4;1H/ab");
+        let expected = picture(grid, &typed, &Overlay::default()).unwrap();
+        assert!(shown == expected);
+
+        // The overlay's cursor is not drawn either, nor its highlights
+        // where the prompt is.
+        let overlay = Overlay {
+            cursor: Some((7, 0)),
+            highlights: vec![run(3, 0..=19, Match)],
+            ..prompt("/ab")
+        };
+        let shown = picture(grid, &output, &overlay).unwrap();
+        assert!(shown == expected);
+    }
+
+    #[test]
+    fn a_prompt_that_changes_repaints_the_bottom_row_alone() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 5)) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l");
+        frame.draw(&mut terminal, &prompt("/a"));
+
+        mark_everything(&mut frame);
+        frame.draw(&mut terminal, &prompt("/ab"));
+        assert_eq!(repainted_rows(&frame), [4]);
+
+        mark_everything(&mut frame);
+        frame.draw(&mut terminal, &prompt("/ab"));
+        assert!(all(&frame.pixels, MARK));
+
+        frame.draw(&mut terminal, &Overlay::default());
+        assert_eq!(repainted_rows(&frame), [4]);
+        assert!(all(&row(&frame, 4), background()));
+    }
+
+    #[test]
+    fn a_prompt_that_comes_or_goes_repaints_the_row_of_the_cursor_too() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 5)) else {
+            return;
+        };
+        // The shell's cursor is on the second row.
+        terminal.advance(b"\r\n");
+        frame.draw(&mut terminal, &Overlay::default());
+
+        mark_everything(&mut frame);
+        frame.draw(&mut terminal, &prompt("/"));
+        assert_eq!(repainted_rows(&frame), [1, 4]);
+        assert!(all(&row(&frame, 1), background()));
+
+        mark_everything(&mut frame);
+        frame.draw(&mut terminal, &Overlay::default());
+        assert_eq!(repainted_rows(&frame), [1, 4]);
+        assert!(all(&cell(&frame, 0, 1), cursor_color()));
+    }
+
+    #[test]
+    fn the_prompt_stays_when_the_terminal_changes_its_bottom_row() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        frame.draw(&mut terminal, &prompt("/ab"));
+        let before = row(&frame, 3);
+
+        // The row is painted again, as it was.
+        mark_everything(&mut frame);
+        terminal.advance(b"\x1b[4;1Hdddddddddd\x1b[1;1H");
+        frame.draw(&mut terminal, &prompt("/ab"));
+        assert_eq!(repainted_rows(&frame), [3]);
+        assert!(row(&frame, 3) == before);
+    }
+
+    #[test]
+    fn a_prompt_too_long_for_the_row_shows_its_end() {
+        let grid = Size::new(10, 2);
+        let Some(shown) = picture(grid, "", &prompt("/abcdefghijklmnop")) else {
+            return;
+        };
+        // Nine characters, and the cursor in the last column.
+        let expected = picture(grid, "\x1b[2;1Hhijklmnop", &Overlay::default()).unwrap();
+        assert!(shown == expected);
+    }
+
+    #[test]
+    fn the_prompt_keeps_to_the_grid_when_the_terminal_is_larger() {
+        // What a window shows when it is drawn after it shrank and before
+        // its terminal did: the prompt on the last row there is room for,
+        // and as much of its end as fits there.
+        let grid = Size::new(20, 4);
+        let Some((mut frame, _)) = frame_of(grid) else {
+            return;
+        };
+        let overlay = prompt("/abcdefghijklmnopqrstuvwxyz");
+        let mut terminal = Terminal::new(Size::new(60, 12));
+        frame.draw(&mut terminal, &overlay);
+        let expected = picture(grid, "", &overlay).unwrap();
+        assert!(frame.pixels == expected);
+        assert!(all(&cell(&frame, 19, 3), cursor_color()));
+    }
+
+    #[test]
+    fn control_characters_in_the_prompt_do_nothing() {
+        let grid = Size::new(30, 3);
+        // What would clear the screen, turn the text red, move the cursor
+        // and ring the bell, were it sent to a terminal as it is.
+        let hostile = prompt("a\x1b[2J\x1b[41mb\r\n\tc\u{9b}5D\x07d");
+        let Some(shown) = picture(grid, "text", &hostile) else {
+            return;
+        };
+        let harmless = prompt("a[2J[41mbc5Dd");
+        let expected = picture(grid, "text", &harmless).unwrap();
+        assert!(shown == expected);
+    }
+
+    #[test]
+    fn a_double_width_character_in_the_prompt_takes_two_cells() {
+        let grid = Size::new(10, 2);
+        let Some(shown) = picture(grid, "", &prompt("\u{4e16}x")) else {
+            return;
+        };
+        // Two cells for the character and one for the `x`, then the cursor.
+        let expected = picture(grid, "\x1b[2;1H\u{4e16}x", &Overlay::default()).unwrap();
+        assert!(shown == expected);
+    }
+
+    /// An overlay with something of everything, most of it on few cells.
+    fn full_overlay() -> Overlay {
+        Overlay {
+            cursor: Some((1, 1)),
+            highlights: vec![
+                run(0, 0..=u16::MAX, Selection),
+                run(1, 0..=3, Match),
+                run(2, 1..=1, CurrentMatch),
+            ],
+            prompt: Some("/a prompt with \u{4e16} in it".to_owned()),
+        }
+    }
+
+    #[test]
+    fn an_overlay_stays_out_of_the_margins_of_the_smallest_grids() {
+        let Some(mut frame) = frame() else { return };
+        let with_prompt = full_overlay();
+        let without = Overlay {
+            prompt: None,
+            ..full_overlay()
+        };
+        for grid in [(1, 1), (1, 3), (2, 1), (3, 2)].map(|(cols, rows)| Size::new(cols, rows)) {
+            let (width, height) = frame.size_of(grid);
+            frame.resize(width + 5, height + 3);
+            // A terminal of the frame's grid, and one far too large for it.
+            for size in [grid, Size::new(80, 24)] {
+                let mut terminal = Terminal::new(size);
+                terminal.advance("\u{4e16}\u{754c}xyz".as_bytes());
+                for overlay in [&with_prompt, &without, &with_prompt] {
+                    frame.draw(&mut terminal, overlay);
+                    assert!(all(&margins(&frame), background()), "{grid:?}");
+                    assert!(!all(&frame.pixels, background()), "{grid:?} is blank");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_overlay_on_a_frame_too_small_for_a_cell_can_still_be_drawn() {
+        let Some(mut frame) = frame() else { return };
+        let overlay = full_overlay();
+        for (width, height) in [(0, 0), (3, 2), (0, 9), (5, 0)] {
+            frame.resize(width, height);
+            let mut terminal = Terminal::new(frame.grid_size());
+            frame.draw(&mut terminal, &overlay);
+            assert!(!frame.is_stale(&overlay));
+            assert_eq!(frame.pixels().len(), (width * height) as usize);
+        }
+    }
+
+    #[test]
     fn a_frame_is_stale_until_it_has_drawn_the_overlay_asked_about() {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
             return;
@@ -1087,6 +1325,28 @@ mod tests {
         assert!(!frame.is_stale(&cursor.clone()));
         assert!(frame.is_stale(&cursor_at(1, 2)));
         assert!(frame.is_stale(&none));
+
+        // Every part of an overlay counts.
+        let full = full_overlay();
+        frame.draw(&mut terminal, &full);
+        assert!(!frame.is_stale(&full));
+        let others = [
+            Overlay {
+                cursor: None,
+                ..full.clone()
+            },
+            Overlay {
+                highlights: full.highlights[1..].to_vec(),
+                ..full.clone()
+            },
+            Overlay {
+                prompt: Some("/another".to_owned()),
+                ..full.clone()
+            },
+        ];
+        for other in &others {
+            assert!(frame.is_stale(other), "{other:?}");
+        }
 
         // An overlay that cannot be shown is still the one that was drawn.
         let outside = cursor_at(u16::MAX, u16::MAX);
