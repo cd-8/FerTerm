@@ -188,8 +188,9 @@ impl Frame {
         self.width = width;
         self.height = height;
         let len = (width as usize).saturating_mul(height as usize);
-        self.pixels.clear();
-        self.pixels.resize(len, 0);
+        // New memory and not the old made to fit: what a larger picture
+        // took, that of a maximised window for one, is given back.
+        self.pixels = vec![0; len];
         self.lay_out();
     }
 
@@ -1688,6 +1689,15 @@ mod tests {
         assert_eq!(at(&frame, 380, 50), close);
         assert_eq!(at(&frame, 60, 63), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(&frame, 60, 64), Some(Target::Terminal));
+    }
+
+    #[test]
+    fn a_frame_that_shrinks_gives_back_the_memory_of_the_larger_picture() {
+        let Some(mut frame) = frame() else { return };
+        frame.resize(2000, 1000);
+        frame.resize(200, 100);
+        assert_eq!(frame.pixels().len(), 20_000);
+        assert!(frame.pixels.capacity() < 40_000);
     }
 
     #[test]
