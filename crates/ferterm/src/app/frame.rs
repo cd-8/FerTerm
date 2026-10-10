@@ -7,7 +7,7 @@
 
 use std::io;
 
-use ferterm_core::{Attrs, Size, Terminal};
+use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Size, Terminal};
 
 use crate::render::{Canvas, Fonts, Renderer, Theme};
 
@@ -26,6 +26,11 @@ pub struct Frame {
     /// The pixels do not show the terminal at all: the next draw paints
     /// everything, not only what changed.
     stale: bool,
+    /// The cursor the pixels show, if they show one.
+    cursor: Option<Cursor>,
+    /// Which rows a draw repaints. Kept from one draw to the next only to
+    /// use its memory again.
+    dirty: Vec<bool>,
 }
 
 impl Frame {
@@ -43,6 +48,8 @@ impl Frame {
             width: 0,
             height: 0,
             stale: true,
+            cursor: None,
+            dirty: Vec::new(),
         })
     }
 
@@ -107,56 +114,44 @@ impl Frame {
         // Taken even when everything is repainted, so that it does not ask
         // for the same rows again next time.
         let damage = terminal.take_damage();
-        let background = self.renderer.theme().background;
-        let (cell_width, cell_height) = self.renderer.cell_size();
         // Whatever is painted beyond the grid would stay there: later draws
         // repaint rows of the grid and nothing else.
         let grid = self.grid_size();
         let rows = grid.rows.min(terminal.size().rows);
-        let mut canvas = Canvas::new(&mut self.pixels, self.width, self.height);
+        let cursor = Some(terminal.cursor()).filter(|cursor| cursor.visible);
 
+        // A row is repainted whole, its cursor included, when anything it
+        // shows has changed. This is the one place that decides which.
+        self.dirty.clear();
+        self.dirty.resize(usize::from(rows), self.stale);
+        let dirty = &mut self.dirty;
+        let mut mark = |row: u16| {
+            // A row outside the picture has nothing to repaint.
+            if let Some(dirty) = dirty.get_mut(usize::from(row)) {
+                *dirty = true;
+            }
+        };
+        damage.rows().for_each(&mut mark);
+        if cursor != self.cursor {
+            let rows = [self.cursor, cursor].into_iter().flatten();
+            rows.for_each(|cursor| mark(cursor.row));
+            self.cursor = cursor;
+        }
+
+        let background = self.renderer.theme().background;
+        let (_, cell_height) = self.renderer.cell_size();
+        let mut canvas = Canvas::new(&mut self.pixels, self.width, self.height);
         if self.stale {
             canvas.fill(0, 0, self.width, self.height, background);
         }
-        let mut draw_row = |row: u16| {
+        for row in (0..rows).filter(|&row| self.dirty[usize::from(row)]) {
             let cells = terminal.row(row);
             let cells = &cells[..cells.len().min(usize::from(grid.cols))];
             let top = offset(row, cell_height);
             self.renderer.draw_cells(&mut canvas, 0, top, cells);
-        };
-        if self.stale {
-            (0..rows).for_each(&mut draw_row);
-        } else {
-            damage
-                .rows()
-                .filter(|&row| row < rows)
-                .for_each(&mut draw_row);
-        }
-
-        // A row that was repainted has lost its cursor, and a row that was
-        // not still shows it: drawing it again changes nothing there.
-        let cursor = terminal.cursor();
-        if cursor.visible && cursor.row < rows {
-            let cells = terminal.row(cursor.row);
-            let mut col = cursor.col;
-            let on_second_half = cells
-                .get(usize::from(col))
-                .is_some_and(|cell| cell.attrs.contains(Attrs::WIDE_SPACER));
-            // The cursor covers a double-width character whole.
-            if on_second_half && col > 0 {
-                col -= 1;
-            }
-            if let Some(cell) = cells.get(usize::from(col)) {
-                let span = if cell.attrs.contains(Attrs::WIDE) {
-                    2
-                } else {
-                    1
-                };
-                if u32::from(col) + span <= u32::from(grid.cols) {
-                    let (left, top) = (offset(col, cell_width), offset(cursor.row, cell_height));
-                    self.renderer
-                        .draw_cursor(&mut canvas, left, top, cell, cursor.shape);
-                }
+            if let Some(cursor) = cursor.filter(|cursor| cursor.row == row) {
+                let (col, shape) = (cursor.col, cursor.shape);
+                draw_cursor(&mut self.renderer, &mut canvas, top, cells, col, shape);
             }
         }
         self.stale = false;
@@ -181,6 +176,41 @@ impl Frame {
 fn renderer(font_px: f32) -> io::Result<Renderer> {
     let fonts = Fonts::system_monospace()?;
     Renderer::new(fonts, font_px, Theme::default()).map_err(io::Error::other)
+}
+
+/// Draws a cursor of `shape` on column `col` of `cells`, a row that has just
+/// been drawn with its top `top` pixels down the canvas.
+///
+/// The cursor covers a double-width character whole. One that would not lie
+/// within the row is not drawn at all.
+fn draw_cursor(
+    renderer: &mut Renderer,
+    canvas: &mut Canvas<'_>,
+    top: i32,
+    cells: &[Cell],
+    col: u16,
+    shape: CursorShape,
+) {
+    let on_second_half = cells
+        .get(usize::from(col))
+        .is_some_and(|cell| cell.attrs.contains(Attrs::WIDE_SPACER));
+    let col = if on_second_half {
+        col.saturating_sub(1)
+    } else {
+        col
+    };
+    let Some(cell) = cells.get(usize::from(col)) else {
+        return;
+    };
+    let span = if cell.attrs.contains(Attrs::WIDE) {
+        2
+    } else {
+        1
+    };
+    if usize::from(col) + span <= cells.len() {
+        let (cell_width, _) = renderer.cell_size();
+        renderer.draw_cursor(canvas, offset(col, cell_width), top, cell, shape);
+    }
 }
 
 /// Where cell number `index` starts along an axis whose cells are `cell`
@@ -335,6 +365,18 @@ mod tests {
         // With the cursor out of the picture and nothing changed, nothing is
         // painted at all.
         terminal.advance(b"\x1b[?25l");
+        frame.draw(&mut terminal);
+        mark_everything(&mut frame);
+        frame.draw(&mut terminal);
+        assert!(all(&frame.pixels, MARK));
+    }
+
+    #[test]
+    fn a_cursor_that_stays_where_it_is_is_not_drawn_again() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        terminal.advance(b"ab");
         frame.draw(&mut terminal);
         mark_everything(&mut frame);
         frame.draw(&mut terminal);
