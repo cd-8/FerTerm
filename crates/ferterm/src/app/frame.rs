@@ -210,9 +210,20 @@ impl Frame {
         self.lay_out();
     }
 
-    /// Sets the title shown in the strip.
+    /// Sets the title, which the strip shows while it has fewer than two
+    /// tabs to show.
     pub fn set_title(&mut self, title: &str) {
         self.strip.set_title(title);
+    }
+
+    /// Tells the strip its tabs: the label of each, from the left, and
+    /// which one is the active one, counted from 0. From two tabs on the
+    /// strip shows them in place of the title.
+    ///
+    /// Pass all of them every time: the strip finds out by itself whether
+    /// anything it shows is different, and is painted again only then.
+    pub fn set_tabs<S: AsRef<str>>(&mut self, labels: impl IntoIterator<Item = S>, active: usize) {
+        self.strip.set_tabs(labels, active);
     }
 
     /// Says which button of the strip the pointer has hold of and how, or
@@ -277,8 +288,12 @@ impl Frame {
     /// What the place at (x, y) of the picture is for: an edge of the
     /// window, a part of the strip, or the terminal. `None` for a place
     /// outside the picture.
+    ///
+    /// The strip is asked as it has been set, with its title or its tabs,
+    /// whether or not that has been drawn yet.
     pub fn target_at(&self, x: f64, y: f64) -> Option<Target> {
-        self.layout.target_at(x, y, self.maximized)
+        let strip = |x, y| self.strip.part_at(x, y);
+        self.layout.target_at(x, y, self.maximized, strip)
     }
 
     /// Brings the picture up to date with the strip as it has been set, with
@@ -320,7 +335,7 @@ impl Frame {
             // On a canvas that ends where the strip does, so that whatever
             // the strip draws, nothing of it lands on the panes.
             let mut canvas = Canvas::new(&mut self.pixels, self.width, strip_height);
-            self.strip.draw(&mut canvas, self.width);
+            self.strip.draw(&mut canvas);
         }
 
         let theme = self.renderer.theme();
@@ -410,6 +425,7 @@ impl Frame {
     /// the picture, the scale or the size of a cell has changed. Nothing the
     /// pixels show can be kept then.
     fn lay_out(&mut self) {
+        self.strip.set_width(self.width);
         let (strip, cell) = (self.strip.metrics(), self.renderer.cell_size());
         self.layout = Layout::new(self.width, self.height, self.scale, strip, cell);
         self.stale = true;
@@ -1655,8 +1671,70 @@ mod tests {
         assert_eq!(at(&frame, right - 20, 16), None);
         frame.set_scale(2.0).unwrap();
         assert_eq!(at(&frame, 380, 50), close);
-        assert_eq!(at(&frame, 60, 63), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(&frame, 60, 64), Some(Target::Terminal));
+        assert_eq!(at(&frame, 110, 63), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(&frame, 110, 64), Some(Target::Terminal));
+
+        // What is in the strip is where the strip has it, from the moment
+        // it is told and before any of it is drawn: the button for a new
+        // tab after the title, and the tabs when there are two or more.
+        let button = |button| Some(Target::Strip(Part::Button(button)));
+        assert_eq!(at(&frame, 60, 63), button(Button::NewTab));
+        frame.set_scale(1.0).unwrap();
+        frame.resize(916, 300);
+        assert_eq!(at(&frame, 20, 16), button(Button::NewTab));
+        frame.set_tabs(["one", "two", "three"], 0);
+        assert_eq!(at(&frame, 20, 16), button(Button::Tab(0)));
+        assert_eq!(at(&frame, 479, 31), button(Button::Tab(2)));
+        assert_eq!(at(&frame, 480, 16), button(Button::NewTab));
+        assert_eq!(at(&frame, 512, 16), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(&frame, 479, 32), Some(Target::Terminal));
+        // An edge comes before a tab as before anything else.
+        assert_eq!(at(&frame, 200, 2), Some(Target::Edge(Edge::Top)));
+        frame.set_tabs(["one"], 0);
+        assert_eq!(at(&frame, 200, 16), Some(Target::Strip(Part::Grip)));
+    }
+
+    #[test]
+    fn the_tabs_are_the_strips_to_paint_and_nothing_below_it_is_for_them() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(100, 6)) else {
+            return;
+        };
+        terminal.advance(b"text\r\nmore text");
+        let overlay = full_overlay();
+        frame.set_title("FerTerm");
+        draw(&mut frame, &mut terminal, &overlay);
+        let titled = strip(&frame);
+
+        let changes: [fn(&mut Frame); 5] = [
+            |frame| frame.set_tabs(["one", "two"], 0),
+            |frame| frame.set_tabs(["one", "two"], 1),
+            |frame| frame.set_tabs(["one", "two", "three"], 1),
+            |frame| frame.mark_button(Some((Button::Tab(0), Look::Hover))),
+            |frame| frame.mark_button(Some((Button::NewTab, Look::Pressed))),
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let before = strip(&frame);
+            mark_everything(&mut frame);
+            change(&mut frame);
+            assert!(is_stale(&frame, &overlay), "change {index}");
+            draw(&mut frame, &mut terminal, &overlay);
+            assert!(none(&strip(&frame), MARK), "change {index}");
+            assert!(strip(&frame) != before, "change {index} does not show");
+            assert!(all(&below_strip(&frame), MARK), "change {index}");
+
+            // What the strip already shows is no change.
+            mark_everything(&mut frame);
+            change(&mut frame);
+            assert!(!is_stale(&frame, &overlay), "change {index}, made again");
+            draw(&mut frame, &mut terminal, &overlay);
+            assert!(all(&frame.pixels, MARK), "change {index}, made again");
+        }
+
+        // With one tab again, the strip is as it was with its title.
+        frame.mark_button(None);
+        frame.set_tabs(["one"], 0);
+        draw(&mut frame, &mut terminal, &overlay);
+        assert!(strip(&frame) == titled);
     }
 
     #[test]

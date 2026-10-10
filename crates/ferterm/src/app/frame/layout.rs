@@ -271,9 +271,18 @@ impl Layout {
     /// What the place at (x, y) is for, or `None` if it is not in the
     /// window. A window that is `maximized` has no edges to resize it by.
     ///
+    /// What is in the strip is the strip's to know: `strip` is asked what a
+    /// pixel is part of, and answers `None` for one that is below it.
+    ///
     /// Positions are as the windowing system reports the pointer: possibly
     /// between two pixels, and possibly outside the window.
-    pub fn target_at(&self, x: f64, y: f64, maximized: bool) -> Option<Target> {
+    pub fn target_at(
+        &self,
+        x: f64,
+        y: f64,
+        maximized: bool,
+        strip: impl FnOnce(u32, u32) -> Option<Part>,
+    ) -> Option<Target> {
         // Phrased so that a position that is not a number is outside too.
         if !(x >= 0.0 && y >= 0.0) {
             return None;
@@ -285,7 +294,7 @@ impl Layout {
         // An edge comes before whatever lies under it, the buttons too:
         // where the two meet, the edge is the harder one to find.
         let edge = if maximized { None } else { self.edge_at(x, y) };
-        let below_edges = || match self.strip.part_at(self.width, x, y) {
+        let below_edges = || match strip(x, y) {
             Some(part) => Target::Strip(part),
             None => Target::Terminal,
         };
@@ -469,7 +478,7 @@ fn span(cells: u16, cell: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::strip::Button;
+    use super::super::super::strip::{Button, Contents, Places};
     use super::*;
 
     /// Cells of 9 by 19 pixels: those of the default font at 100% scale.
@@ -477,6 +486,15 @@ mod tests {
 
     fn layout(width: u32, height: u32) -> Layout {
         Layout::new(width, height, 1.0, Metrics::new(1.0), CELL)
+    }
+
+    /// What the place at (x, y) is for in a window laid out as `layout`
+    /// whose strip shows no title. Besides the window buttons, such a strip
+    /// has the button for a new tab, which starts 16 pixels from the left
+    /// at 100% scale and is 32 wide.
+    fn target(layout: &Layout, x: f64, y: f64, maximized: bool) -> Option<Target> {
+        let places = Places::new(layout.strip, layout.width, Contents::Title(0));
+        layout.target_at(x, y, maximized, |x, y| places.part_at(x, y))
     }
 
     /// The layout of the smallest window for `grid` at `scale`, whose cells
@@ -783,7 +801,7 @@ mod tests {
             let layout = layout(width, height);
             let grid = layout.grid_size();
             assert!(grid.cols >= 1 && grid.rows >= 1, "{width} by {height}");
-            assert_eq!(layout.target_at(f64::from(width), 0.0, false), None);
+            assert_eq!(target(&layout, f64::from(width), 0.0, false), None);
         }
         assert_eq!(layout(24, 60).grid_size(), Size::new(1, 1));
         // Sizes that cannot be are survived as well.
@@ -805,12 +823,12 @@ mod tests {
     #[test]
     fn a_place_is_an_edge_a_part_of_the_strip_or_the_terminal() {
         let layout = layout(800, 600);
-        let at = |x: u32, y: u32| layout.target_at(f64::from(x), f64::from(y), false);
+        let at = |x: u32, y: u32| target(&layout, f64::from(x), f64::from(y), false);
         let button = |button| Some(Target::Strip(Part::Button(button)));
 
         // The buttons are 46 pixels wide, at the right end of the strip.
         assert_eq!(at(400, 16), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(20, 31), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(60, 31), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(800 - 139, 16), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(800 - 138, 16), button(Button::Minimize));
         assert_eq!(at(800 - 93, 16), button(Button::Minimize));
@@ -819,6 +837,8 @@ mod tests {
         assert_eq!(at(800 - 46, 16), button(Button::Close));
         assert_eq!(at(800 - 6, 16), button(Button::Close));
         assert_eq!(at(800 - 20, 5), button(Button::Close));
+        // And whatever else the strip says it has.
+        assert_eq!(at(20, 31), button(Button::NewTab));
 
         // Below the strip everything is the terminal, the space around the
         // cells included.
@@ -830,7 +850,7 @@ mod tests {
     #[test]
     fn the_edges_reach_five_pixels_into_the_window_and_the_corners_twelve_along() {
         let layout = layout(800, 600);
-        let at = |x: u32, y: u32| layout.target_at(f64::from(x), f64::from(y), false);
+        let at = |x: u32, y: u32| target(&layout, f64::from(x), f64::from(y), false);
         let edge = |edge| Some(Target::Edge(edge));
 
         assert_eq!(at(400, 0), edge(Edge::Top));
@@ -869,7 +889,7 @@ mod tests {
     #[test]
     fn a_maximized_window_has_no_edges() {
         let layout = layout(800, 600);
-        let at = |x: u32, y: u32| layout.target_at(f64::from(x), f64::from(y), true);
+        let at = |x: u32, y: u32| target(&layout, f64::from(x), f64::from(y), true);
         let button = |button| Some(Target::Strip(Part::Button(button)));
         // The close button goes into the very corner of the screen.
         assert_eq!(at(799, 0), button(Button::Close));
@@ -883,7 +903,7 @@ mod tests {
     #[test]
     fn the_edges_grow_with_the_scale() {
         let layout = Layout::new(1600, 1200, 2.0, Metrics::new(2.0), CELL);
-        let at = |x: u32, y: u32| layout.target_at(f64::from(x), f64::from(y), false);
+        let at = |x: u32, y: u32| target(&layout, f64::from(x), f64::from(y), false);
         assert_eq!(at(800, 9), Some(Target::Edge(Edge::Top)));
         assert_eq!(at(800, 10), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(23, 9), Some(Target::Edge(Edge::TopLeft)));
@@ -900,7 +920,7 @@ mod tests {
     fn a_place_outside_the_window_is_nothing() {
         let layout = layout(800, 600);
         for maximized in [false, true] {
-            let at = |x: f64, y: f64| layout.target_at(x, y, maximized);
+            let at = |x: f64, y: f64| target(&layout, x, y, maximized);
             // The pointer is reported there while a button is held down.
             assert_eq!(at(-1.0, 10.0), None);
             assert_eq!(at(10.0, -0.5), None);
@@ -924,7 +944,7 @@ mod tests {
             for maximized in [false, true] {
                 for y in 0..height {
                     for x in 0..width {
-                        let target = layout.target_at(f64::from(x), f64::from(y), maximized);
+                        let target = target(&layout, f64::from(x), f64::from(y), maximized);
                         assert!(target.is_some(), "({x}, {y}) of {width} by {height}");
                     }
                 }

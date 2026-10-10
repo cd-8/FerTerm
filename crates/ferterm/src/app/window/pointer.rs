@@ -106,6 +106,8 @@ impl Pointer {
             Button::Minimize => Action::Minimize,
             Button::Maximize => Action::ToggleMaximize,
             Button::Close => Action::Close,
+            // Nothing can be asked for with these yet.
+            Button::NewTab | Button::Tab(_) => return None,
         })
     }
 
