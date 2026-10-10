@@ -464,6 +464,12 @@ mod testing {
         shown.map(|&(pane, _)| pane)
     }
 
+    /// A grid in which cells show proportions exactly, as long as splits are
+    /// nested less than a dozen deep: of a number of cells that is one less
+    /// than a power of two, a split gives its line one and each side the
+    /// same number, which again is one less than a power of two.
+    pub const EXACT: Size = Size::new(u16::MAX, u16::MAX);
+
     /// Numbers that look random and are the same every time.
     pub struct Dice(pub u64);
 
@@ -483,7 +489,7 @@ mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::picture;
+    use super::testing::{Dice, EXACT, beside, picture};
     use super::*;
     use crate::command::Axis::{Horizontal, Vertical};
     use crate::command::Command;
@@ -754,18 +760,22 @@ mod tests {
 
     #[test]
     fn a_tab_goes_with_its_last_pane_and_the_active_tab_stays_active() {
-        // A tab before the active one.
         let mut tabs = three_tabs();
+        assert_eq!(tabs.new_tab(pane(3)), opened(3));
+        assert_eq!(tabs.select_tab(2), SHOWN);
+        // A tab before the active one: the active tab moves up with the
+        // rest.
         assert_eq!(tabs.close(pane(0)), closed(&[0], false, false));
+        assert_eq!((focuses(&tabs), tabs.active()), (vec![1, 2, 3], Some(1)));
+        assert_eq!(focused(&tabs), Some(2));
+        // A tab after it.
+        assert_eq!(tabs.close(pane(3)), closed(&[3], false, false));
         assert_eq!((focuses(&tabs), tabs.active()), (vec![1, 2], Some(1)));
         assert_eq!(focused(&tabs), Some(2));
-
-        // A tab after it.
-        let mut tabs = three_tabs();
-        assert_eq!(tabs.select_tab(0), SHOWN);
-        assert_eq!(tabs.close(pane(2)), closed(&[2], false, false));
-        assert_eq!((focuses(&tabs), tabs.active()), (vec![0, 1], Some(0)));
-        assert_eq!(focused(&tabs), Some(0));
+        // And the tab before it again, which leaves it the only one.
+        assert_eq!(tabs.close(pane(1)), closed(&[1], false, false));
+        assert_eq!((focuses(&tabs), tabs.active()), (vec![2], Some(0)));
+        assert_eq!(drawn(&tabs), ["222222222"; 5]);
     }
 
     #[test]
@@ -1066,5 +1076,373 @@ mod tests {
         assert_eq!(tabs.layout(GRID).area(pane(0)), None, "in another tab");
         assert_eq!(tabs.previous_tab(), SHOWN);
         assert_eq!(drawn(&tabs), ["000000000"; 5]);
+    }
+
+    // Anything, in any order.
+
+    /// Something to do to a model.
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Split(Axis),
+        Close(PaneId),
+        MoveFocus(Direction),
+        NewTab,
+        NextTab,
+        PreviousTab,
+        SelectTab(usize),
+        CloseTab,
+    }
+
+    /// All that a model says of itself, with its layout in the grid in which
+    /// cells show proportions exactly.
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        panes: Vec<PaneId>,
+        focuses: Vec<PaneId>,
+        active: Option<usize>,
+        focused: Option<PaneId>,
+        layout: Layout,
+    }
+
+    impl Seen {
+        fn of(tabs: &Tabs) -> Seen {
+            Seen {
+                panes: tabs.panes(),
+                focuses: tabs.tab_focuses().collect(),
+                active: tabs.active(),
+                focused: tabs.focused(),
+                layout: tabs.layout(EXACT),
+            }
+        }
+    }
+
+    /// A model, and beside it the plainest account of what it should hold:
+    /// the panes of each tab in no order, and which tab is active. Every
+    /// operation is done to both, and the one is checked against the other.
+    struct Checked {
+        tabs: Tabs,
+        held: Vec<Vec<PaneId>>,
+        /// The index of the tab that should be active, and 0 without tabs.
+        active: usize,
+        /// The number of the next new pane. No pane has had it yet, nor a
+        /// higher one.
+        next: u32,
+    }
+
+    impl Checked {
+        fn start() -> Checked {
+            Checked {
+                tabs: Tabs::new(pane(0)),
+                held: vec![vec![pane(0)]],
+                active: 0,
+                next: 1,
+            }
+        }
+
+        /// No tab is given more panes than this, which keeps the splits
+        /// shallow enough for `EXACT` to be exact.
+        const MOST_PANES: usize = 10;
+        const MOST_TABS: usize = 5;
+
+        fn crowded(&self) -> bool {
+            let shown = self.held.get(self.active);
+            shown.is_some_and(|panes| panes.len() >= Self::MOST_PANES)
+        }
+
+        /// An operation picked at random, among them ones that have nothing
+        /// to act on.
+        fn any_op(&self, dice: &mut Dice) -> Op {
+            let all: Vec<PaneId> = self.held.iter().flatten().copied().collect();
+            let unheld = pane(self.next + dice.roll(3) as u32);
+            match dice.roll(24) {
+                0..=7 if !self.crowded() => Op::Split(dice.pick(&[Horizontal, Vertical])),
+                0..=9 => Op::Close(self.tabs.focused().unwrap_or(unheld)),
+                10..=11 if !all.is_empty() => Op::Close(dice.pick(&all)),
+                10..=12 => Op::Close(unheld),
+                13 if self.held.len() < Self::MOST_TABS => Op::NewTab,
+                13 => Op::CloseTab,
+                14 if dice.roll(3) == 0 => Op::CloseTab,
+                15 => Op::NextTab,
+                16 => Op::PreviousTab,
+                17 => Op::SelectTab(dice.roll(self.held.len() as u64 + 2) as usize),
+                _ => Op::MoveFocus(dice.pick(&[Left, Down, Up, Right])),
+            }
+        }
+
+        /// Does `op` to the model and to the account of it, and checks all
+        /// that can be said of the outcome.
+        fn apply(&mut self, op: Op, dice: &mut Dice) {
+            let before = Seen::of(&self.tabs);
+            let (held_before, active_before) = (self.held.clone(), self.active);
+            // A grid of an everyday size, for what a split does to cells.
+            let grid = Size::new(20 + dice.roll(100) as u16, 8 + dice.roll(40) as u16);
+            let laid_out = self.tabs.layout(grid);
+
+            let count = self.held.len();
+            let (change, opened, mut closed) = match op {
+                Op::Split(axis) => {
+                    let new = self.new_pane();
+                    match self.held.get_mut(self.active) {
+                        Some(panes) => panes.push(new),
+                        None => self.held.push(vec![new]),
+                    }
+                    (self.tabs.split(axis, new), Some(new), Vec::new())
+                }
+                Op::NewTab => {
+                    let new = self.new_pane();
+                    self.active = if count == 0 { 0 } else { self.active + 1 };
+                    self.held.insert(self.active, vec![new]);
+                    (self.tabs.new_tab(new), Some(new), Vec::new())
+                }
+                Op::Close(pane) => {
+                    let home = self.held.iter().position(|panes| panes.contains(&pane));
+                    let closed = home.map(|tab| {
+                        self.held[tab].retain(|&held| held != pane);
+                        if self.held[tab].is_empty() {
+                            self.drop_tab(tab);
+                        }
+                        pane
+                    });
+                    (self.tabs.close(pane), None, Vec::from_iter(closed))
+                }
+                Op::CloseTab => {
+                    let closed = self.held.get(self.active).cloned().unwrap_or_default();
+                    if count > 0 {
+                        self.drop_tab(self.active);
+                    }
+                    (self.tabs.close_tab(), None, closed)
+                }
+                Op::MoveFocus(direction) => (self.tabs.move_focus(direction), None, Vec::new()),
+                Op::NextTab => {
+                    self.active = (self.active + 1) % count.max(1);
+                    (self.tabs.next_tab(), None, Vec::new())
+                }
+                Op::PreviousTab => {
+                    self.active = (self.active + count.max(1) - 1) % count.max(1);
+                    (self.tabs.previous_tab(), None, Vec::new())
+                }
+                Op::SelectTab(index) => {
+                    if index < count {
+                        self.active = index;
+                    }
+                    (self.tabs.select_tab(index), None, Vec::new())
+                }
+            };
+            let after = Seen::of(&self.tabs);
+
+            // The change says what happened, and no more than that.
+            let mut reported = change.closed.clone();
+            reported.sort_by_key(|pane| pane.0);
+            closed.sort_by_key(|pane| pane.0);
+            assert_eq!((change.opened, reported), (opened, closed), "{op:?}");
+            assert_eq!(change.layout, after.layout != before.layout, "{op:?}");
+            assert_eq!(change.focus, after.focused != before.focused, "{op:?}");
+            assert_eq!(change == Change::NONE, after == before, "{op:?}");
+
+            self.check_held(&after);
+            self.check_focuses(op, &before, &after, &held_before, active_before);
+            if let (Op::Split(axis), Some(divided)) = (op, before.focused) {
+                // Where every pane had a cell and this one had three to
+                // divide, no other pane has to give way.
+                let cells = laid_out.area(divided).map(|area| match axis {
+                    Vertical => area.cols,
+                    Horizontal => area.rows,
+                });
+                let all_shown = laid_out.panes.len() == held_before[active_before].len();
+                if all_shown && cells.is_some_and(|cells| cells >= 3) {
+                    let now = self.tabs.layout(grid);
+                    assert_halved(&laid_out, &now, divided, axis);
+                }
+            }
+            self.check_layouts(dice);
+        }
+
+        fn new_pane(&mut self) -> PaneId {
+            self.next += 1;
+            pane(self.next - 1)
+        }
+
+        /// Takes a tab out of the account. The active tab stays the active
+        /// one unless it is the one that goes: then the tab after it is, or
+        /// the tab before it if there is none after.
+        fn drop_tab(&mut self, tab: usize) {
+            self.held.remove(tab);
+            if tab < self.active || self.active == self.held.len() {
+                self.active = self.active.saturating_sub(1);
+            }
+        }
+
+        /// The model holds the panes it should, in the tabs it should, and
+        /// has the focus of every tab on a pane of that tab.
+        fn check_held(&self, seen: &Seen) {
+            let tabs = &self.tabs;
+            assert_eq!(tabs.tab_count(), self.held.len());
+            assert_eq!(tabs.is_empty(), self.held.is_empty());
+            assert_eq!(seen.active, (!self.held.is_empty()).then_some(self.active));
+            assert_eq!(seen.focused, seen.focuses.get(self.active).copied());
+
+            assert_eq!(seen.focuses.len(), self.held.len());
+            for (index, (panes, focus)) in self.held.iter().zip(&seen.focuses).enumerate() {
+                assert!(panes.contains(focus), "{focus:?} is not in tab {index}");
+                for &pane in panes {
+                    assert_eq!(tabs.tab_of(pane), Some(index), "{pane:?}");
+                }
+            }
+            assert_eq!(tabs.tab_of(pane(self.next)), None);
+
+            // Every pane is listed once, tab after tab.
+            let homes = seen.panes.iter().map(|&pane| tabs.tab_of(pane));
+            assert!(homes.is_sorted(), "{:?}", seen.panes);
+            let mut listed = seen.panes.clone();
+            let mut held: Vec<PaneId> = self.held.iter().flatten().copied().collect();
+            listed.sort_by_key(|pane| pane.0);
+            held.sort_by_key(|pane| pane.0);
+            assert_eq!(listed, held);
+        }
+
+        /// The focus of every tab is where it was, unless `op` moves it,
+        /// and then it is where `op` takes it.
+        fn check_focuses(
+            &self,
+            op: Op,
+            before: &Seen,
+            after: &Seen,
+            held_before: &[Vec<PaneId>],
+            active_before: usize,
+        ) {
+            for (index, panes) in self.held.iter().enumerate() {
+                // The tab as it was: the one that held a pane of this tab.
+                let shares_a_pane = |old: &Vec<PaneId>| panes.iter().any(|pane| old.contains(pane));
+                let Some(was) = held_before.iter().position(shares_a_pane) else {
+                    // A new tab, of the one pane that has its focus.
+                    continue;
+                };
+                let (old, new) = (before.focuses[was], after.focuses[index]);
+                let on_show = was == active_before;
+                match op {
+                    Op::Split(_) if on_show => assert_eq!(new, pane(self.next - 1)),
+                    Op::MoveFocus(way) if on_show => {
+                        let neighbour = beside(&before.layout, old, way);
+                        assert_eq!(new, neighbour.unwrap_or(old), "{way:?} of {old:?}");
+                    }
+                    Op::Close(closed) if closed == old => {
+                        assert!(panes.contains(&new));
+                        if on_show {
+                            // The focus went to a neighbour, which now
+                            // has cells that the closed pane had.
+                            let ways = [Left, Down, Up, Right];
+                            let neighbours = ways.map(|way| beside(&before.layout, old, way));
+                            assert!(neighbours.contains(&Some(new)), "{new:?} for {old:?}");
+                            let gone = before.layout.area(old).unwrap();
+                            let grown = after.layout.area(new).unwrap();
+                            assert!(overlap(gone, grown), "{grown:?} for {gone:?}");
+                        }
+                    }
+                    _ => assert_eq!(new, old, "tab {index} after {op:?}"),
+                }
+            }
+        }
+
+        /// Whatever the grid, the layout tiles it with panes of the active
+        /// tab, shows all of them where there is room, and is the same when
+        /// asked for again after another grid.
+        fn check_layouts(&self, dice: &mut Dice) {
+            let shown = self.held.get(self.active).map_or(&[][..], Vec::as_slice);
+            // One of any size from none, a tiny one, and one with room for
+            // as many panes as a tab is given here.
+            let grids = [
+                Size::new(dice.roll(31) as u16, dice.roll(13) as u16),
+                Size::new(1 + dice.roll(4) as u16, 1 + dice.roll(4) as u16),
+                Size::new(19 + dice.roll(12) as u16, 19 + dice.roll(6) as u16),
+            ];
+            for grid in grids {
+                let layout = self.tabs.layout(grid);
+                if shown.is_empty() || grid.cols == 0 || grid.rows == 0 {
+                    assert_eq!(layout, Layout::default(), "{grid:?}");
+                    continue;
+                }
+                picture(&layout, grid);
+                assert!(layout.panes.iter().all(|(pane, _)| shown.contains(pane)));
+                // A cell for each pane and a line between any two fit in
+                // this many cells, whichever way the splits run.
+                if usize::from(grid.cols.min(grid.rows)) + 1 >= 2 * shown.len() {
+                    assert_eq!(layout.panes.len(), shown.len(), "{grid:?}");
+                }
+                let other = Size::new(dice.roll(300) as u16, dice.roll(100) as u16);
+                self.tabs.layout(other);
+                assert_eq!(self.tabs.layout(grid), layout, "{grid:?} after {other:?}");
+            }
+        }
+    }
+
+    fn overlap(one: Area, other: Area) -> bool {
+        let cols = one.col < other.col + other.cols && other.col < one.col + one.cols;
+        let rows = one.row < other.row + other.rows && other.row < one.row + one.rows;
+        cols && rows
+    }
+
+    /// Checks that, from `before` to `after`, a split by a line along
+    /// `axis` gave `divided` and the new pane half of its cells each, and
+    /// the odd one to `divided`, and left every other pane where it was.
+    fn assert_halved(before: &Layout, after: &Layout, divided: PaneId, axis: Axis) {
+        let old = before.area(divided).unwrap();
+        let halves = |cells: u16| ((cells - 1).div_ceil(2), (cells - 1) / 2);
+        let (first, line, second) = match axis {
+            Vertical => {
+                let (kept, given) = halves(old.cols);
+                let first = Area { cols: kept, ..old };
+                let line = Area::new(old.col + kept, old.row, 1, old.rows);
+                let second = Area::new(old.col + kept + 1, old.row, given, old.rows);
+                (first, line, second)
+            }
+            Horizontal => {
+                let (kept, given) = halves(old.rows);
+                let first = Area { rows: kept, ..old };
+                let line = Area::new(old.col, old.row + kept, old.cols, 1);
+                let second = Area::new(old.col, old.row + kept + 1, old.cols, given);
+                (first, line, second)
+            }
+        };
+        let mut expected = before.clone();
+        let place = expected.panes.iter().position(|&(pane, _)| pane == divided);
+        let place = place.unwrap();
+        expected.panes[place].1 = first;
+        let new = after.panes[place + 1].0;
+        expected.panes.insert(place + 1, (new, second));
+        expected.separators.push(Separator { area: line, axis });
+
+        let lines = |layout: &Layout| {
+            let mut lines = layout.separators.clone();
+            lines.sort_by_key(|line| (line.area.row, line.area.col));
+            lines
+        };
+        assert_eq!(after.panes, expected.panes);
+        assert_eq!(lines(after), lines(&expected));
+    }
+
+    #[test]
+    fn any_operations_in_any_order_leave_a_sound_model() {
+        let mut dice = Dice(17);
+        for round in 0..20 {
+            let mut checked = Checked::start();
+            checked.check_held(&Seen::of(&checked.tabs));
+            // Some rounds start from a model that is empty.
+            if round % 3 == 0 {
+                checked.apply(Op::CloseTab, &mut dice);
+            }
+            for _ in 0..400 {
+                let op = checked.any_op(&mut dice);
+                checked.apply(op, &mut dice);
+
+                // Now and then, a split that is taken straight back, which
+                // leaves no trace.
+                if dice.roll(8) == 0 && !checked.crowded() {
+                    let before = Seen::of(&checked.tabs);
+                    checked.apply(Op::Split(dice.pick(&[Horizontal, Vertical])), &mut dice);
+                    checked.apply(Op::Close(pane(checked.next - 1)), &mut dice);
+                    assert_eq!(Seen::of(&checked.tabs), before);
+                }
+            }
+        }
     }
 }

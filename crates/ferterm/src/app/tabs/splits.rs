@@ -458,7 +458,7 @@ fn share_out(cells: u16, share: u32, least: (u32, u32)) -> (u16, Option<u16>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{Dice, beside, picture};
+    use super::super::testing::{Dice, EXACT, beside, picture};
     use super::*;
     use crate::command::Axis::{Horizontal, Vertical};
 
@@ -806,12 +806,6 @@ mod tests {
         Direction::Up,
         Direction::Right,
     ];
-
-    /// A grid in which cells show proportions exactly: of a number of cells
-    /// that is one less than a power of two, a split gives its line one and
-    /// each side the same number, which again is one less than a power of
-    /// two.
-    const EXACT: Size = Size::new(u16::MAX, u16::MAX);
 
     /// The numbers of the panes next to pane `number`, one for each of
     /// `WAYS`.
