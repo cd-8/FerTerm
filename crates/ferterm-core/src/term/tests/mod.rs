@@ -1,17 +1,20 @@
 //! Tests of the terminal through its public interface: feed bytes, check the
 //! grid.
 
+mod damage;
 mod editing;
 mod erase;
+mod history;
 mod modes;
 mod movement;
 mod printing;
 mod replies;
+mod resize;
 mod screens;
 mod scrolling;
 mod sgr;
 
-use crate::{Attrs, Size, Terminal};
+use crate::{Attrs, Damage, Size, Terminal};
 
 fn term(cols: u16, rows: u16) -> Terminal {
     Terminal::new(Size::new(cols, rows))
