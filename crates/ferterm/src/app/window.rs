@@ -113,12 +113,19 @@ impl View {
         self.frame.grid_size()
     }
 
-    /// Tells the view the window's new size in pixels.
+    /// Tells the view that the window has changed size.
+    ///
+    /// The size is asked of the window and not taken from what told of the
+    /// change, which can be old news: a window is sized more than once while
+    /// it is created, and the reports of that arrive when it has long had
+    /// its last size. Following them would draw at sizes the window never
+    /// shows, and put the terminal through them.
     ///
     /// A size of nothing, which is what a minimised window has, is ignored:
     /// following it would shrink the terminal to one cell and cut off its
     /// contents for good.
-    pub fn resized(&mut self, width: u32, height: u32) {
+    pub fn resized(&mut self) {
+        let PhysicalSize { width, height } = self.window().inner_size();
         if width > 0 && height > 0 {
             self.frame.resize(width, height);
             // A window is maximised or put back by a change of its size, so

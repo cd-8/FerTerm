@@ -245,8 +245,8 @@ impl Ui {
                     self.window_event(WindowEvent::CloseRequested);
                 }
             }
-            WindowEvent::Resized(size) => {
-                self.view.resized(size.width, size.height);
+            WindowEvent::Resized(_) => {
+                self.view.resized();
                 self.fit_terminal();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
