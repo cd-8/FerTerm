@@ -39,11 +39,14 @@ fn refused(text: &str) -> String {
     warning.to_string()
 }
 
+/// A binding to compare one that was read with. Its line does not count in
+/// that.
 fn binding(mode: Mode, keys: &str, command: Option<Command>) -> Binding {
     Binding {
         mode,
         keys: keys.to_owned(),
         command,
+        line: None,
     }
 }
 
@@ -827,6 +830,32 @@ fn the_same_keys_can_be_bound_in_several_modes() {
         keys[2],
         binding(Mode::Visual, "ctrl+j", Some(Command::Move(Motion::Down)))
     );
+}
+
+/// What the keymap has to say about a binding is said about the line the
+/// binding is on.
+#[test]
+fn a_binding_keeps_the_line_it_is_on() {
+    let text = "# Mine.\n[keys.normal]\n\"ctrl+shft+t\" = \"new_tab\"\n\n\"Z Z\" = \"unbind\"\n\
+                [keys.insert]\n\n\n'g' = \"quit\"\n";
+    let keys = settings(text).keys;
+    let lines: Vec<(&str, Option<usize>)> = keys
+        .iter()
+        .map(|binding| (binding.keys.as_str(), binding.line))
+        .collect();
+    assert_eq!(
+        lines,
+        [("Z Z", Some(5)), ("ctrl+shft+t", Some(3)), ("g", Some(9))]
+    );
+    assert_eq!(
+        Warning::binding(&keys[1], "unknown key `shft+t`").to_string(),
+        "line 3: keys.normal.\"ctrl+shft+t\": unknown key `shft+t`"
+    );
+
+    // Moved down the file, they are the same bindings.
+    let moved = format!("\n\n\n{text}");
+    assert_eq!(settings(&moved).keys, keys);
+    assert_eq!(settings(&moved).keys[0].line, Some(8));
 }
 
 /// Whether keys are valid notation is not this module's to say: they go to

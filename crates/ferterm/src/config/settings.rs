@@ -27,8 +27,8 @@ pub struct Settings {
     pub colors: Colors,
     /// The changes to the built-in key bindings, in the order to make them:
     /// every removal comes before any binding, so that a prefix freed by
-    /// the removals can be bound. Otherwise they are in the order of the
-    /// file.
+    /// the removals can be bound. Within that they are in the order of the
+    /// file, those of one mode together.
     pub keys: Vec<Binding>,
 }
 
@@ -163,7 +163,11 @@ impl Default for Colors {
 }
 
 /// One change to the built-in key bindings.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Two of them are equal when they change a keymap in the same way. The
+/// line one was written on does not count, so that a file whose bindings
+/// have only moved gives equal settings.
+#[derive(Clone, Debug)]
 pub struct Binding {
     /// The mode the change is made in.
     pub mode: Mode,
@@ -173,7 +177,18 @@ pub struct Binding {
     /// The command the keys are to run, replacing the one they run now if
     /// there is one. `None` unbinds the keys.
     pub command: Option<Command>,
+    /// The line of the file the binding is on, counted from one, for a
+    /// warning about it. `None` for a binding that no file holds.
+    pub line: Option<usize>,
 }
+
+impl PartialEq for Binding {
+    fn eq(&self, other: &Binding) -> bool {
+        (self.mode, &self.keys, self.command) == (other.mode, &other.keys, other.command)
+    }
+}
+
+impl Eq for Binding {}
 
 #[cfg(test)]
 mod tests {
@@ -231,6 +246,7 @@ mod tests {
             mode: Mode::Normal,
             keys: "g t".to_owned(),
             command: None,
+            line: Some(3),
         });
         assert_ne!(before, after);
         assert_eq!(before.font, after.font);
@@ -239,5 +255,26 @@ mod tests {
         assert_eq!(before.shell, after.shell);
         assert_ne!(before.colors, after.colors);
         assert_ne!(before.keys, after.keys);
+    }
+
+    #[test]
+    fn a_binding_is_the_same_binding_on_another_line() {
+        let binding = |keys: &str, command, line| Binding {
+            mode: Mode::Normal,
+            keys: keys.to_owned(),
+            command,
+            line,
+        };
+        let quit = Some(Command::Quit);
+        let written = binding("Z Z", quit, Some(3));
+        assert_eq!(written, binding("Z Z", quit, Some(40)));
+        assert_eq!(written, binding("Z Z", quit, None));
+        assert_ne!(written, binding("Z Q", quit, Some(3)));
+        assert_ne!(written, binding("Z Z", None, Some(3)));
+        let elsewhere = Binding {
+            mode: Mode::Visual,
+            ..written.clone()
+        };
+        assert_ne!(written, elsewhere);
     }
 }

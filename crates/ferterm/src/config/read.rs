@@ -160,6 +160,7 @@ impl<'a> Reader<'a> {
                         mode,
                         keys: entry.key.clone(),
                         command,
+                        line: Some(self.lines.line(entry.key_at)),
                     };
                     match command {
                         Some(_) => self.settings.keys.push(binding),

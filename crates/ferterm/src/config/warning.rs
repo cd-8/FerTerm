@@ -30,12 +30,12 @@ impl Warning {
     /// when it was applied: its keys are not valid notation, or are in the
     /// way of another binding. `problem` becomes the message.
     ///
-    /// The warning names the binding's place in the file as the others do,
-    /// though without a line: the settings do not keep one.
+    /// The warning names the binding's place in the file as the others do:
+    /// its line and the path to its key.
     pub fn binding(binding: &Binding, problem: impl fmt::Display) -> Warning {
         let [keys, mode] = layout::bindings_of(binding.mode);
         Warning {
-            line: None,
+            line: binding.line,
             key: key_path(&[keys, mode, &binding.keys]),
             message: problem.to_string(),
         }
@@ -167,23 +167,30 @@ mod tests {
 
     #[test]
     fn a_warning_about_a_binding_names_its_place_in_the_file() {
-        let binding = |mode, keys: &str| Binding {
+        let binding = |mode, keys: &str, line| Binding {
             mode,
             keys: keys.to_owned(),
             command: None,
+            line,
         };
-        let warning = Warning::binding(&binding(Mode::Normal, "g"), "in the way of `g g`");
-        assert_eq!(warning.line, None);
+        let on_a_line = binding(Mode::Normal, "g", Some(12));
+        let warning = Warning::binding(&on_a_line, "in the way of `g g`");
+        assert_eq!(warning.line, Some(12));
         assert_eq!(warning.key, r#"keys.normal.g"#);
         assert_eq!(warning.message, "in the way of `g g`");
-        assert_eq!(warning.to_string(), "keys.normal.g: in the way of `g g`");
-
         assert_eq!(
-            Warning::binding(&binding(Mode::Insert, "ctrl+shift+x"), "").key,
-            r#"keys.insert."ctrl+shift+x""#
+            warning.to_string(),
+            "line 12: keys.normal.g: in the way of `g g`"
+        );
+
+        let from_no_file = binding(Mode::Insert, "ctrl+shift+x", None);
+        let warning = Warning::binding(&from_no_file, "unknown key `x`");
+        assert_eq!(
+            warning.to_string(),
+            r#"keys.insert."ctrl+shift+x": unknown key `x`"#
         );
         assert_eq!(
-            Warning::binding(&binding(Mode::Visual, "g g"), "").key,
+            Warning::binding(&binding(Mode::Visual, "g g", Some(1)), "").key,
             r#"keys.visual."g g""#
         );
     }
