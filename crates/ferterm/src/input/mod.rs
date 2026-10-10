@@ -12,8 +12,12 @@ mod defaults;
 mod keymap;
 mod press;
 
-// Until `app` feeds key events to the keymap, these are named only from tests.
+pub use keymap::{Keymap, Outcome};
+pub use press::KeyPress;
+
+// The errors of binding a key and of parsing one. Nothing outside the tests
+// names them until bindings are read from the config file (M6).
 #[allow(unused_imports)]
-pub use keymap::{BindError, Keymap, Outcome};
+pub use keymap::BindError;
 #[allow(unused_imports)]
-pub use press::{KeyParseError, KeyPress};
+pub use press::KeyParseError;
