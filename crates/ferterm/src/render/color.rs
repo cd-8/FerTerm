@@ -50,6 +50,16 @@ pub struct Theme {
     /// Palette entries 0..=15: black, red, green, yellow, blue, magenta, cyan
     /// and white, then the bright variant of each in the same order.
     pub ansi: [Rgb; 16],
+    /// What selected text is tinted with. The text keeps its own colours and
+    /// what lies behind it is brought halfway to this one, so that text of
+    /// any colour on any background stays readable while it is selected.
+    pub selection: Rgb,
+    /// What lies behind text that a search found. As under a block cursor,
+    /// the character is recoloured to stay readable.
+    pub search_match: Rgb,
+    /// The same for the one match the search is at, which has to stand out
+    /// among the others.
+    pub current_match: Rgb,
 }
 
 impl Default for Theme {
@@ -77,6 +87,11 @@ impl Default for Theme {
                 Rgb(0x61, 0xD6, 0xD6),
                 Rgb(0xF2, 0xF2, 0xF2),
             ],
+            // On the default background this comes out a dark blue, on which
+            // even the palette's dark red, blue and magenta can be read.
+            selection: Rgb(0x2C, 0x54, 0xA4),
+            search_match: Rgb(0xC1, 0x9C, 0x00),
+            current_match: Rgb(0xFF, 0x9E, 0x3B),
         }
     }
 }
@@ -122,6 +137,20 @@ mod tests {
         assert_eq!(theme.resolve_fg(Color::Default), theme.foreground);
         assert_eq!(theme.resolve_bg(Color::Default), theme.background);
         assert_ne!(theme.foreground, theme.background);
+    }
+
+    #[test]
+    fn the_highlights_can_be_told_from_the_background_and_from_each_other() {
+        let theme = Theme::default();
+        let colors = [
+            theme.background,
+            theme.selection,
+            theme.search_match,
+            theme.current_match,
+        ];
+        for (index, color) in colors.iter().enumerate() {
+            assert!(!colors[index + 1..].contains(color), "{color:?} twice");
+        }
     }
 
     #[test]
