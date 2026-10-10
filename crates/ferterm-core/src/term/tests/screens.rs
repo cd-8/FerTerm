@@ -26,7 +26,10 @@ fn the_cursor_and_style_come_back_with_the_main_screen() {
     assert_eq!(at(&term), (3, 1));
     term.advance(b"X");
     let cell = term.row(1)[3];
-    assert_eq!((cell.fg, cell.bg, cell.attrs), (Color::Indexed(1), Color::Default, Attrs::empty()));
+    assert_eq!(
+        (cell.fg, cell.bg, cell.attrs),
+        (Color::Indexed(1), Color::Default, Attrs::empty())
+    );
 }
 
 #[test]
@@ -112,5 +115,11 @@ fn entering_the_alternate_screen_returns_the_viewport_to_the_live_screen() {
 #[test]
 fn the_alternate_screen_is_erased_with_the_current_background() {
     let term = fed(3, 1, "\x1b[44m\x1b[?1049h");
-    assert_eq!(term.row(0)[0], Cell { bg: Color::Indexed(4), ..Cell::default() });
+    assert_eq!(
+        term.row(0)[0],
+        Cell {
+            bg: Color::Indexed(4),
+            ..Cell::default()
+        }
+    );
 }

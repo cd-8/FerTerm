@@ -166,5 +166,8 @@ fn lines_keep_their_style_in_scrollback() {
     let mut term = fed(10, 1, "\x1b[1;31mred\x1b[m\r\nplain");
     term.scroll_viewport(1);
     let cell = term.row(0)[0];
-    assert_eq!((cell.ch, cell.fg, cell.attrs), ('r', crate::Color::Indexed(1), Attrs::BOLD));
+    assert_eq!(
+        (cell.ch, cell.fg, cell.attrs),
+        ('r', crate::Color::Indexed(1), Attrs::BOLD)
+    );
 }

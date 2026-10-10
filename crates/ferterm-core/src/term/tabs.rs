@@ -21,7 +21,8 @@ impl TabStops {
     pub fn resize(&mut self, cols: usize) {
         let old = self.stops.len();
         self.stops.truncate(cols);
-        self.stops.extend((old..cols).map(|col| col % INTERVAL == 0));
+        self.stops
+            .extend((old..cols).map(|col| col % INTERVAL == 0));
     }
 
     pub fn set(&mut self, col: usize) {

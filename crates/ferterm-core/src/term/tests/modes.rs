@@ -124,7 +124,13 @@ fn the_other_save_and_restore_sequences_do_the_same() {
 #[test]
 fn restoring_with_nothing_saved_goes_home_with_defaults() {
     let term = fed(10, 4, "\x1b[2;3H\x1b[1;31m\x1b8X");
-    assert_eq!(term.row(0)[0], Cell { ch: 'X', ..Cell::default() });
+    assert_eq!(
+        term.row(0)[0],
+        Cell {
+            ch: 'X',
+            ..Cell::default()
+        }
+    );
 }
 
 #[test]
@@ -148,7 +154,13 @@ fn a_full_reset_returns_to_the_initial_state() {
 
     // A plain pen, the ASCII set and the default tab stops.
     term.advance(b"q\t");
-    assert_eq!(term.row(0)[0], Cell { ch: 'q', ..Cell::default() });
+    assert_eq!(
+        term.row(0)[0],
+        Cell {
+            ch: 'q',
+            ..Cell::default()
+        }
+    );
     assert_eq!(at(&term), (8, 0));
     // Autowrap is on and insert mode is off.
     term.advance(b"abc\rX");

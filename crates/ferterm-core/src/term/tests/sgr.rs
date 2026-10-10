@@ -21,7 +21,13 @@ fn attrs(params: &str) -> Attrs {
 #[test]
 fn text_is_plain_by_default() {
     let cell = fed(10, 1, "X").row(0)[0];
-    assert_eq!(cell, Cell { ch: 'X', ..Cell::default() });
+    assert_eq!(
+        cell,
+        Cell {
+            ch: 'X',
+            ..Cell::default()
+        }
+    );
 }
 
 #[test]
@@ -40,21 +46,36 @@ fn each_attribute_can_be_set() {
 fn each_attribute_can_be_reset_on_its_own() {
     let all = "1;2;3;4;7;8;9";
     let everything = attrs(all);
-    assert_eq!(attrs(&format!("{all};22")), everything - Attrs::BOLD - Attrs::DIM);
+    assert_eq!(
+        attrs(&format!("{all};22")),
+        everything - Attrs::BOLD - Attrs::DIM
+    );
     assert_eq!(attrs(&format!("{all};23")), everything - Attrs::ITALIC);
     assert_eq!(attrs(&format!("{all};24")), everything - Attrs::UNDERLINE);
     assert_eq!(attrs(&format!("{all};27")), everything - Attrs::INVERSE);
     assert_eq!(attrs(&format!("{all};28")), everything - Attrs::HIDDEN);
-    assert_eq!(attrs(&format!("{all};29")), everything - Attrs::STRIKETHROUGH);
+    assert_eq!(
+        attrs(&format!("{all};29")),
+        everything - Attrs::STRIKETHROUGH
+    );
 }
 
 #[test]
 fn zero_or_no_parameter_resets_everything() {
-    let plain = Cell { ch: 'X', ..Cell::default() };
+    let plain = Cell {
+        ch: 'X',
+        ..Cell::default()
+    };
     assert_eq!(styled("1;3;31;42;0"), plain);
     assert_eq!(fed(10, 1, "\x1b[1;3;31;42m\x1b[mX").row(0)[0], plain);
     // An empty parameter is a zero.
-    assert_eq!(styled("1;31;;4"), Cell { attrs: Attrs::UNDERLINE, ..plain });
+    assert_eq!(
+        styled("1;31;;4"),
+        Cell {
+            attrs: Attrs::UNDERLINE,
+            ..plain
+        }
+    );
 }
 
 #[test]
@@ -128,15 +149,36 @@ fn underline_styles_and_colours_are_accepted() {
     assert_eq!(attrs("4:3"), Attrs::UNDERLINE);
     assert_eq!(attrs("4;4:0"), Attrs::empty());
     // The colour is not kept, and its parameters are not read as attributes.
-    assert_eq!(styled("58;5;1"), Cell { ch: 'X', ..Cell::default() });
-    assert_eq!(styled("58;2;1;3;7"), Cell { ch: 'X', ..Cell::default() });
-    assert_eq!(styled("58:2::1:3:7"), Cell { ch: 'X', ..Cell::default() });
+    assert_eq!(
+        styled("58;5;1"),
+        Cell {
+            ch: 'X',
+            ..Cell::default()
+        }
+    );
+    assert_eq!(
+        styled("58;2;1;3;7"),
+        Cell {
+            ch: 'X',
+            ..Cell::default()
+        }
+    );
+    assert_eq!(
+        styled("58:2::1:3:7"),
+        Cell {
+            ch: 'X',
+            ..Cell::default()
+        }
+    );
 }
 
 #[test]
 fn unknown_parameters_and_other_sequences_ending_in_m_are_ignored() {
     assert_eq!(attrs("5;6;25;26;50;99;1"), Attrs::BOLD);
-    let plain = Cell { ch: 'X', ..Cell::default() };
+    let plain = Cell {
+        ch: 'X',
+        ..Cell::default()
+    };
     assert_eq!(fed(10, 1, "\x1b[>4;1mX").row(0)[0], plain);
     assert_eq!(fed(10, 1, "\x1b[?4mX").row(0)[0], plain);
 }
@@ -166,7 +208,10 @@ fn both_halves_of_a_double_width_character_carry_the_style() {
 
 #[test]
 fn erased_cells_take_the_background_and_nothing_else() {
-    let erased = Cell { bg: Color::Indexed(1), ..Cell::default() };
+    let erased = Cell {
+        bg: Color::Indexed(1),
+        ..Cell::default()
+    };
 
     let term = fed(4, 2, "abcd\x1b[1;4;32;41m\x1b[1;2H\x1b[K");
     assert_eq!(term.row(0)[0].bg, Color::Default);
@@ -182,7 +227,10 @@ fn erased_cells_take_the_background_and_nothing_else() {
 
 #[test]
 fn cells_and_rows_opened_by_editing_take_the_background() {
-    let erased = Cell { bg: Color::Indexed(1), ..Cell::default() };
+    let erased = Cell {
+        bg: Color::Indexed(1),
+        ..Cell::default()
+    };
 
     let term = fed(4, 2, "abcd\x1b[41m\x1b[1;2H\x1b[@");
     assert_eq!(term.row(0)[1], erased);

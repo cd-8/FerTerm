@@ -47,7 +47,9 @@ fn random_fragment(rng: &mut Lcg, out: &mut Vec<u8>) {
         45..=54 => out.push(rng.pick(b"\r\n\n\t\x08\x0b\x0c\x0e\x0f\x07\x18\x1a")),
         // Characters of every width.
         55..=64 => {
-            let c = rng.pick(&['é', '世', '界', '\u{301}', '😀', '\u{200b}', '│', '\u{85}', 'ｱ']);
+            let c = rng.pick(&[
+                'é', '世', '界', '\u{301}', '😀', '\u{200b}', '│', '\u{85}', 'ｱ',
+            ]);
             out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
         }
         // A control sequence with parameters of every size.
@@ -140,7 +142,10 @@ fn assert_drawable(term: &Terminal) {
             assert!(!cell.ch.is_control());
         }
     }
-    assert_eq!(term.row(size.rows), vec![Cell::default(); usize::from(size.cols)]);
+    assert_eq!(
+        term.row(size.rows),
+        vec![Cell::default(); usize::from(size.cols)]
+    );
 
     let cursor = term.cursor();
     assert!(cursor.col < size.cols && cursor.row < size.rows);

@@ -49,7 +49,13 @@ fn what_follows_a_split_character_is_not_lost() {
     assert_eq!(lines(&term), ["é", " 世"]);
 
     // The same with the following characters split as well.
-    let term = term_fed_in_pieces(&[b"\xc3", b"\xa9x\xe4", b"\xb8", b"\x96y\xf0\x9f", b"\x98\x80z"]);
+    let term = term_fed_in_pieces(&[
+        b"\xc3",
+        b"\xa9x\xe4",
+        b"\xb8",
+        b"\x96y\xf0\x9f",
+        b"\x98\x80z",
+    ]);
     assert_eq!(lines(&term), ["éx世y😀z", ""]);
 }
 
