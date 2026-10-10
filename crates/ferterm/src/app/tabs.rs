@@ -71,6 +71,7 @@ mod testing {
     use ferterm_core::Size;
 
     use super::*;
+    use crate::command::Direction;
 
     /// Draws `layout` as text, a string for each row of `grid`. A cell of a
     /// pane shows the pane's number, in base 36 to keep it to one character,
@@ -111,6 +112,27 @@ mod testing {
         let mark = |cell: Option<char>| cell.expect("a cell is left over");
         let text = |row: Vec<Option<char>>| row.into_iter().map(mark).collect();
         cells.into_iter().map(text).collect()
+    }
+
+    /// The pane that `layout` shows next to `pane` in `direction`, level
+    /// with its top left corner: the one with the cell that is past the
+    /// separator there. `None` if that is past the edge of the grid, if the
+    /// cell is a separator's, or if `pane` is not shown.
+    pub fn beside(layout: &Layout, pane: PaneId, direction: Direction) -> Option<PaneId> {
+        let from = layout.area(pane)?;
+        let (left, top) = (i32::from(from.col), i32::from(from.row));
+        let (col, row) = match direction {
+            Direction::Left => (left - 2, top),
+            Direction::Up => (left, top - 2),
+            Direction::Right => (left + i32::from(from.cols) + 1, top),
+            Direction::Down => (left, top + i32::from(from.rows) + 1),
+        };
+        let shown = layout.panes.iter().find(|(_, area)| {
+            let cols = i32::from(area.col)..i32::from(area.col) + i32::from(area.cols);
+            let rows = i32::from(area.row)..i32::from(area.row) + i32::from(area.rows);
+            cols.contains(&col) && rows.contains(&row)
+        });
+        shown.map(|&(pane, _)| pane)
     }
 
     /// Numbers that look random and are the same every time.
