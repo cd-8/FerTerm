@@ -141,7 +141,8 @@ impl View {
         })
     }
 
-    /// Puts the window on the screen.
+    /// Puts the window on the screen. Draw right after: until the first
+    /// draw the window has nothing of its own to show there.
     pub fn show(&self) {
         self.window().set_visible(true);
     }
