@@ -30,6 +30,47 @@ fn invalid_utf8_prints_the_replacement_character() {
 }
 
 #[test]
+fn a_character_split_between_two_pieces_of_output_is_put_together() {
+    let text = "é è 世界 😀!";
+    for cut in 1..text.len() {
+        let mut term = term(20, 1);
+        let (head, tail) = text.as_bytes().split_at(cut);
+        term.advance(head);
+        term.advance(tail);
+        assert_eq!(line(&term, 0), text, "cut after byte {cut}");
+    }
+}
+
+#[test]
+fn what_follows_a_split_character_is_not_lost() {
+    // The second piece completes `é` and goes on with a line feed and
+    // another character.
+    let term = term_fed_in_pieces(&[b"\xc3", b"\xa9\n\xe4\xb8\x96"]);
+    assert_eq!(lines(&term), ["é", " 世"]);
+
+    // The same with the following characters split as well.
+    let term = term_fed_in_pieces(&[b"\xc3", b"\xa9x\xe4", b"\xb8", b"\x96y\xf0\x9f", b"\x98\x80z"]);
+    assert_eq!(lines(&term), ["éx世y😀z", ""]);
+}
+
+fn term_fed_in_pieces(pieces: &[&[u8]]) -> Terminal {
+    let mut term = term(20, 2);
+    for piece in pieces {
+        term.advance(piece);
+    }
+    term
+}
+
+#[test]
+fn an_unfinished_character_before_a_sequence_is_replaced() {
+    let mut term = term(20, 1);
+    term.advance(b"a\xe4");
+    term.advance(b"\xb8\x1b[1mb");
+    assert_eq!(line(&term, 0), "a\u{fffd}b");
+    assert_eq!(term.row(0)[2].attrs, Attrs::BOLD);
+}
+
+#[test]
 fn delete_and_other_controls_print_nothing() {
     let term = fed(10, 1, "a\x7f\x00\x01\x07b");
     assert_eq!(line(&term, 0), "ab");

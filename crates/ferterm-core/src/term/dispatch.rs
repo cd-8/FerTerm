@@ -15,17 +15,56 @@ use super::emulator::{AlternateScreen, Emulator, Extent, Mode};
 /// unfinished sequence, if any, between one piece of output and the next.
 pub(super) struct Interpreter {
     parser: Parser,
+    /// How many more bytes the character at the end of the output so far
+    /// needs before it is complete, going by its first byte.
+    unfinished: u8,
 }
 
 impl Interpreter {
     pub fn new() -> Self {
         Self {
             parser: Parser::new(),
+            unfinished: 0,
         }
     }
 
     pub fn advance(&mut self, emulator: &mut Emulator, bytes: &[u8]) {
-        self.parser.advance(&mut Performer(emulator), bytes);
+        let mut performer = Performer(emulator);
+        let mut rest = bytes;
+
+        // When a piece of output ends inside a UTF-8 character, vte 0.15.0
+        // completes the character from the next piece but can then skip the
+        // character after it: `é è` cut inside the `é` loses its space. It
+        // gets this right when the missing bytes arrive one at a time, so
+        // that is how they are handed over.
+        while self.unfinished > 0 {
+            let Some((first, tail)) = rest.split_first() else {
+                return;
+            };
+            self.parser.advance(&mut performer, &[*first]);
+            self.unfinished = bytes_missing_after(self.unfinished, *first);
+            rest = tail;
+        }
+
+        self.parser.advance(&mut performer, rest);
+        // No character is longer than four bytes, so the last three decide
+        // whether this piece ends inside one.
+        let end = &rest[rest.len().saturating_sub(3)..];
+        self.unfinished = end.iter().copied().fold(0, bytes_missing_after);
+    }
+}
+
+/// How many bytes the last character of a stream still needs once `byte`
+/// has been added to it, given how many it needed before. Looks only at what
+/// first bytes promise, so it may say that bytes are missing from a sequence
+/// that is not valid UTF-8, but never the reverse.
+fn bytes_missing_after(missing: u8, byte: u8) -> u8 {
+    match byte {
+        0x80..=0xBF => missing.saturating_sub(1),
+        0xC0..=0xDF => 1,
+        0xE0..=0xEF => 2,
+        0xF0..=0xFF => 3,
+        _ => 0,
     }
 }
 
