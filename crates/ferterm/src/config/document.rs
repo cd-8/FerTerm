@@ -54,6 +54,10 @@ pub(super) struct SyntaxError {
 
 /// Reads `text` as a TOML document. Anything that is valid TOML is read,
 /// whether or not a setting takes it.
+///
+/// The parser, this function and the dropping of the table it returns all
+/// take stack for every level that tables are nested to, and TOML allows
+/// thousands of levels. The caller has to have the stack for it.
 pub(super) fn parse(text: &str) -> Result<Table, SyntaxError> {
     match DeTable::parse(text) {
         Ok(root) => Ok(table(root.get_ref())),
@@ -65,16 +69,35 @@ pub(super) fn parse(text: &str) -> Result<Table, SyntaxError> {
 }
 
 /// The line and the column of the byte at `offset` in `text`, both counted
-/// from one. The column counts characters.
+/// from one, as an editor shows them. The column counts characters, and not
+/// a byte order mark at the start of the text.
 pub(super) fn position(text: &str, offset: usize) -> (usize, usize) {
     let mut end = offset.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     let before = &text[..end];
+    let before = before.strip_prefix('\u{feff}').unwrap_or(before);
     let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
     let line = 1 + before.bytes().filter(|&byte| byte == b'\n').count();
     (line, 1 + before[line_start..].chars().count())
+}
+
+/// Where the lines of a text start: finds the line of many places in the
+/// text without reading it again for each.
+pub(super) struct Lines(Vec<usize>);
+
+impl Lines {
+    pub(super) fn of(text: &str) -> Lines {
+        let after_breaks = text.match_indices('\n').map(|(at, _)| at + 1);
+        Lines([0].into_iter().chain(after_breaks).collect())
+    }
+
+    /// The line of the byte at `offset`, counted from one. The same line
+    /// as [`position`] gives.
+    pub(super) fn line(&self, offset: usize) -> usize {
+        self.0.partition_point(|&start| start <= offset)
+    }
 }
 
 fn table(table: &DeTable<'_>) -> Table {
@@ -176,13 +199,12 @@ mod tests {
         assert_eq!(value(&table, "a"), &Value::Number(f64::INFINITY));
         assert_eq!(value(&table, "b"), &Value::Number(f64::NEG_INFINITY));
         assert!(matches!(value(&table, "c"), Value::Number(number) if number.is_nan()));
+        // A number with an exponent that is too large to hold is the
+        // largest there is.
+        assert_eq!(value(&table, "d"), &Value::Number(f64::INFINITY));
         // A whole number too large to hold is still valid TOML to an
         // editor, so it does not make the file unreadable.
         assert_eq!(value(&table, "e"), &Value::Other);
-        assert!(matches!(
-            value(&table, "d"),
-            Value::Number(_) | Value::Other
-        ));
     }
 
     #[test]
@@ -330,5 +352,38 @@ mod tests {
         assert_eq!(position(text, 500), (3, 1));
         assert_eq!(position(text, 6), (2, 3));
         assert_eq!(position("", 0), (1, 1));
+    }
+
+    /// The mark takes three bytes of the text and no place on the screen.
+    #[test]
+    fn position_does_not_count_a_byte_order_mark() {
+        let text = "\u{feff}ab\ncd\n";
+        assert_eq!(position(text, 0), (1, 1));
+        assert_eq!(position(text, 3), (1, 1));
+        assert_eq!(position(text, 4), (1, 2));
+        assert_eq!(position(text, 6), (2, 1));
+        assert_eq!(position(text, 7), (2, 2));
+        // Only at the very start is it a mark.
+        assert_eq!(position("a\n\u{feff}b", 6), (2, 3));
+    }
+
+    #[test]
+    fn the_lines_of_a_text_are_those_position_gives() {
+        let texts = ["", "\n", "ab", "ab\ncdé f\n", "\u{feff}a\r\n\r\nb\n\n"];
+        for text in texts {
+            let lines = Lines::of(text);
+            for offset in 0..text.len() + 3 {
+                let line = position(text, offset).0;
+                assert_eq!(lines.line(offset), line, "{text:?} at {offset}");
+            }
+        }
+        // A megabyte of short lines, each looked up.
+        let long = "a=1\n".repeat(250_000);
+        let lines = Lines::of(&long);
+        assert_eq!(lines.line(0), 1);
+        assert_eq!(lines.line(3), 1);
+        assert_eq!(lines.line(4), 2);
+        assert_eq!(lines.line(long.len() - 1), 250_000);
+        assert_eq!(lines.line(long.len()), 250_001);
     }
 }
