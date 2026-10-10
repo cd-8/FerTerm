@@ -268,10 +268,10 @@ impl Session {
         self.quit || self.pane.has_exited()
     }
 
-    /// Ends the shell and waits for it to be gone, as [`Pane::close`] does.
-    /// Returns false if that took longer than `timeout`.
+    /// Ends the shell and waits for it to be gone. Returns false if that
+    /// took longer than `timeout`.
     pub fn close(self, timeout: Duration) -> bool {
-        self.pane.close(timeout)
+        self.pane.end().wait(timeout)
     }
 
     /// Normal mode, entered first if the session is in insert mode: its
