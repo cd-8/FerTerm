@@ -92,7 +92,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [ ] Core: line numbers that stay valid while output arrives, the text of a span, search.
   - [x] PTY: writes that never block, so a large paste cannot deadlock.
   - [x] Clipboard: read and write text.
-  - [ ] Frame: an overlay for the mode's cursor, highlights and a prompt line.
+  - [x] Frame: an overlay for the mode's cursor, highlights and a prompt line.
   - [ ] App: normal and visual mode with their cursor and motions, yank, paste, search.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
 - [ ] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
