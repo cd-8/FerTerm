@@ -1,5 +1,6 @@
 //! What the user is told about a config file that was not applied in full.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use super::layout;
@@ -14,8 +15,7 @@ use super::settings::Binding;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
     /// The line of the file it is about, counted from one. `None` when it
-    /// is about the file as a whole, or about a setting whose line is not
-    /// known any more.
+    /// is about the file as a whole, or the line is not known.
     pub line: Option<usize>,
     /// The table or key it is about, as the path to it from the top of the
     /// file: `font.size`, `keys.normal."g g"`. Empty when it is about the
@@ -54,21 +54,35 @@ impl fmt::Display for Warning {
     }
 }
 
+/// The longest piece of the file that a warning repeats, in characters. A
+/// warning is for reading, whatever the length of what it is about.
+const QUOTE_CHARS: usize = 40;
+
+/// A piece of the file as a warning repeats it: cut short, with an ellipsis
+/// to show it, if it is long.
+pub(super) fn quoted(written: &str) -> Cow<'_, str> {
+    match written.char_indices().nth(QUOTE_CHARS) {
+        Some((end, _)) => Cow::Owned(format!("{}…", &written[..end])),
+        None => Cow::Borrowed(written),
+    }
+}
+
 /// Writes the path to a key the way TOML does: the keys from the top of the
 /// file down, with dots between them and quotes around each one that needs
-/// them.
+/// them. A long key is cut short.
 pub(super) fn key_path(keys: &[&str]) -> String {
     let mut path = String::new();
     for key in keys {
         if !path.is_empty() {
             path.push('.');
         }
+        let key = quoted(key);
         let bare = !key.is_empty()
             && key
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
         if bare {
-            path.push_str(key);
+            path.push_str(&key);
         } else {
             path.push_str(&format!("{key:?}"));
         }
@@ -129,6 +143,26 @@ mod tests {
         assert_eq!(key_path(&[""]), r#""""#);
         assert_eq!(key_path(&["\"", "\\"]), r#""\""."\\""#);
         assert_eq!(key_path(&["é"]), r#""é""#);
+    }
+
+    #[test]
+    fn a_long_piece_of_the_file_is_cut_short() {
+        assert_eq!(quoted(""), "");
+        assert_eq!(quoted("short"), "short");
+        let forty = "x".repeat(40);
+        assert_eq!(quoted(&forty), forty);
+        assert_eq!(quoted(&"x".repeat(41)), format!("{forty}…"));
+        // Between characters, never inside one.
+        assert_eq!(quoted(&"é".repeat(100)), format!("{}…", "é".repeat(40)));
+
+        let megabyte = "k".repeat(1 << 20);
+        assert_eq!(
+            key_path(&["keys", "normal", &megabyte]),
+            format!("keys.normal.\"{}…\"", "k".repeat(40))
+        );
+        // A key sequence of ordinary length is whole.
+        let sequence = "ctrl+shift+alt+super+pagedown g g";
+        assert_eq!(key_path(&[sequence]), format!("\"{sequence}\""));
     }
 
     #[test]

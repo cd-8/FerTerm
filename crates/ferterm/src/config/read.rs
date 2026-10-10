@@ -3,10 +3,10 @@
 
 use std::thread;
 
-use super::document::{self, Entry, Item, Table, Value};
+use super::document::{self, Entry, Item, Lines, Table, Value};
 use super::layout::{self, Keys, Takes};
 use super::settings::{Binding, Rgb, Settings};
-use super::warning::{Warning, key_path};
+use super::warning::{Warning, key_path, quoted};
 use crate::command::{Command, Mode};
 
 /// The stack a text is read on.
@@ -58,6 +58,7 @@ fn read_on_this_stack(text: &str) -> (Settings, Vec<Warning>) {
     let document = document::parse(text);
     let mut reader = Reader {
         text,
+        lines: Lines::of(text),
         path: Vec::new(),
         settings: Settings::default(),
         unbound: Vec::new(),
@@ -79,11 +80,9 @@ fn read_on_this_stack(text: &str) -> (Settings, Vec<Warning>) {
     (settings, warnings)
 }
 
-/// The longest piece of the file a warning quotes, in characters.
-const QUOTE_CHARS: usize = 40;
-
 struct Reader<'a> {
     text: &'a str,
+    lines: Lines,
     /// The keys from the top of the file down to the one being read.
     path: Vec<&'a str>,
     /// What has been read so far. Of the key bindings, only those that
@@ -246,7 +245,7 @@ impl<'a> Reader<'a> {
     /// at `at`.
     fn warn(&mut self, at: usize, message: String) {
         self.warnings.push(Warning {
-            line: Some(document::position(self.text, at).0),
+            line: Some(self.lines.line(at)),
             key: key_path(&self.path),
             message,
         });
@@ -274,11 +273,7 @@ impl<'a> Reader<'a> {
                 // that is not in the text, there is nothing to quote, which
                 // is better than a start that fails.
                 let written = self.text.get(item.at.clone()).unwrap_or("");
-                let written = written.lines().next().unwrap_or("");
-                match written.char_indices().nth(QUOTE_CHARS) {
-                    Some((end, _)) => format!("{}…", &written[..end]),
-                    None => written.to_owned(),
-                }
+                quoted(written.lines().next().unwrap_or("")).into_owned()
             }
         }
     }
@@ -318,10 +313,16 @@ fn color(text: &str) -> Option<Rgb> {
 /// The name among `names` that `word` is most likely a slip of, if any is
 /// close enough to be one.
 fn nearest<'n>(word: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n str> {
+    let letters = word.chars().count();
+    // With more than a third of the letters wrong it is another word.
+    let close = |wrong: usize, name: &str| wrong * 3 <= name.len().max(letters);
     names
+        // A name is at least as many letters off as it is longer or
+        // shorter. That settles most names without comparing letters, and
+        // keeps a word of any length from being compared with them all.
+        .filter(|name| close(name.len().abs_diff(letters), name))
         .map(|name| (edits(word, name), name))
-        // With more than a third of the letters wrong it is another word.
-        .filter(|(edits, name)| edits * 3 <= name.len().max(word.len()))
+        .filter(|(edits, name)| close(*edits, name))
         .min_by_key(|(edits, _)| *edits)
         .map(|(_, name)| name)
 }

@@ -422,15 +422,15 @@ fn a_colour_is_six_hexadecimal_digits_after_a_hash() {
 
 #[test]
 fn a_text_that_is_not_toml_applies_nothing_and_says_where() {
-    // Good settings before and after the mistake: none of them applies.
-    let text = "[font]\nsize = 20\nfamily = Cascadia Mono\n\n[window]\nrows = 50\n";
-    assert_eq!(
-        refused(text),
-        "line 3: not valid TOML at column 10: string values must be quoted, expected literal \
-         string; nothing in the file is applied until this is put right"
-    );
-
+    // The words in the middle are the parser's and may change with it:
+    // "string values must be quoted, expected literal string", for the
+    // first of these.
     for (text, line) in [
+        // Good settings before and after the mistake: none of them applies.
+        (
+            "[font]\nsize = 20\nfamily = Cascadia Mono\n\n[window]\nrows = 50\n",
+            3,
+        ),
         ("[font\nsize = 20\n", 1),
         ("[font]\nsize = 20\nsize = 21\n", 3),
         ("[font]\nsize = 20\n[font]\nfamily = \"x\"\n", 3),
@@ -443,15 +443,60 @@ fn a_text_that_is_not_toml_applies_nothing_and_says_where() {
         ("[font]\nsize = 20\n\u{0}", 3),
     ] {
         let warning = refused(text);
-        assert!(
-            warning.starts_with(&format!("line {line}: not valid TOML at column ")),
-            "{text:?}: {warning}"
-        );
-        assert!(
-            warning.ends_with("; nothing in the file is applied until this is put right"),
-            "{text:?}: {warning}"
-        );
+        let said = warning
+            .strip_prefix(&format!("line {line}: not valid TOML at column "))
+            .and_then(|rest| {
+                rest.strip_suffix("; nothing in the file is applied until this is put right")
+            })
+            .and_then(|rest| rest.split_once(": "));
+        let Some((column, why)) = said else {
+            panic!("{text:?}: {warning}");
+        };
+        assert!(column.parse::<usize>().is_ok_and(|column| column >= 1));
+        assert!(!why.is_empty(), "{text:?}: {warning}");
     }
+}
+
+/// An editor does not count a byte order mark as a column.
+#[test]
+fn the_column_of_a_mistake_on_the_first_line_is_the_one_an_editor_shows() {
+    let plain = refused("font = Cascadia\n");
+    let marked = refused("\u{feff}font = Cascadia\n");
+    assert_eq!(plain, marked);
+}
+
+/// The line of a warning is looked up, not counted from the top of the
+/// text for each, and a slip is looked for only among names of about the
+/// length of the word. A megabyte of mistakes would take minutes otherwise.
+#[test]
+fn a_text_of_nothing_but_mistakes_is_read_like_any_other() {
+    let text: String = (1..=20_000).map(|n| format!("key{n} = 1\n")).collect();
+    let (read, found) = read(&text);
+    assert_eq!(read, Settings::default());
+    assert_eq!(found.len(), 20_000);
+    for line in [1, 2, 9_999, 20_000] {
+        let warning = &found[line - 1];
+        assert_eq!(warning.line, Some(line));
+        assert_eq!(warning.key, format!("key{line}"));
+    }
+
+    // A word of half a megabyte, as a key and as the name of a command.
+    let long = "x".repeat(500_000);
+    let found = warnings(&format!("{long} = 1\n[keys.normal]\nq = \"{long}\"\n"));
+    let cut = "x".repeat(40);
+    assert_eq!(
+        found,
+        [
+            format!(
+                "line 1: \"{cut}…\": unknown key, ignored; the known ones here are font, window, \
+                 scrollback, shell, colors and keys"
+            ),
+            format!(
+                "line 3: keys.normal.q: unknown command \"{}…, the binding is ignored",
+                "x".repeat(39)
+            ),
+        ]
+    );
 }
 
 #[test]
