@@ -38,6 +38,7 @@ mod keys;
 mod line;
 mod normal;
 mod pane;
+mod panes;
 mod session;
 mod strip;
 mod tabs;

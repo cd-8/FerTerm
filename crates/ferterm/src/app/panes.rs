@@ -1,0 +1,459 @@
+//! Every pane that is open: how their shells are started and ended, how the
+//! thread that owns them shares its time among their output, and which of
+//! them are on show.
+//!
+//! Here a pane is a shell that runs. Which tab it is in and whether it has
+//! the keyboard is the knowledge of `tabs`, which only names panes; whoever
+//! owns both keeps a pane here for every one that is named there.
+//!
+//! # Output
+//!
+//! Each pane has a thread that reads what its shell prints and asks for a
+//! wake by the pane's id. [`Panes::woken`] takes those, and [`Panes::pump`]
+//! applies the output of the panes that wait, in turns, for as long as it is
+//! given. A pane that is not on show takes its turn like any other: its
+//! shell is not to block for not being looked at.
+//!
+//! # Ending
+//!
+//! [`Panes::end`] closes a pane without waiting for its shell to be gone,
+//! which can take seconds. The waiting is left for [`Panes::close`], which
+//! ends them all before the process exits.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use ferterm_core::Size;
+
+use super::area::Area;
+use super::pane::{Ending, Pane, PaneId};
+
+/// Starts the shell of a new pane. It is given the id the pane is to have
+/// and the size of its terminal, and returns the pane, or a message for the
+/// user that says why there is none. One that fails leaves nothing running.
+pub type Spawn = Box<dyn FnMut(PaneId, Size) -> Result<Pane, String>>;
+
+/// The panes that are open, each with its shell.
+pub struct Panes {
+    spawn: Spawn,
+    /// The number of the next pane. No pane has had it yet, nor a higher
+    /// one.
+    next: u32,
+    /// In the order they were started.
+    open: Vec<Open>,
+    /// The panes with output to apply, the one whose turn is next at the
+    /// front. All of them are open and none is here twice.
+    waiting: VecDeque<PaneId>,
+    /// The shells that were told to end and were not gone when last looked
+    /// at.
+    ending: Vec<Ending>,
+}
+
+/// A pane that is open.
+struct Open {
+    pane: Pane,
+    /// The cells it takes in the window. `None` while it is not on show.
+    area: Option<Area>,
+}
+
+impl Panes {
+    /// No panes yet. `spawn` starts the shell of every pane to come.
+    pub fn new(spawn: Spawn) -> Panes {
+        Panes {
+            spawn,
+            next: 0,
+            open: Vec::new(),
+            waiting: VecDeque::new(),
+            ending: Vec::new(),
+        }
+    }
+
+    /// The id that [`Panes::start`] gives the next pane, for whoever has to
+    /// name that pane before it is there. No pane has had it before.
+    pub fn next_id(&self) -> PaneId {
+        PaneId(self.next)
+    }
+
+    /// Starts a shell in a new pane with a terminal of `size` cells, and
+    /// returns the pane's id, which is what [`Panes::next_id`] said. The
+    /// pane is not on show until [`Panes::show`] lists it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message of the [`Spawn`] if that cannot start the shell.
+    /// Nothing has changed then, the next id included.
+    pub fn start(&mut self, size: Size) -> Result<PaneId, String> {
+        let id = self.next_id();
+        let pane = (self.spawn)(id, size)?;
+        debug_assert_eq!(pane.id(), id);
+        self.next += 1;
+        self.open.push(Open { pane, area: None });
+        Ok(id)
+    }
+
+    /// Closes `pane` and tells its shell to end, without waiting for the
+    /// shell to be gone. Does nothing if no such pane is open.
+    pub fn end(&mut self, pane: PaneId) {
+        let Some(index) = self.index(pane) else {
+            return;
+        };
+        let open = self.open.remove(index);
+        self.waiting.retain(|&waiting| waiting != pane);
+        // Kept for `close` to wait for. Those that are gone by now need no
+        // waiting for, so the list is of the shells on their way out and
+        // not of every shell there ever was.
+        self.ending.retain(|ending| !ending.wait(Duration::ZERO));
+        self.ending.push(open.pane.end());
+    }
+
+    /// The pane with this id, or `None` if none is open.
+    pub fn get(&self, pane: PaneId) -> Option<&Pane> {
+        let index = self.index(pane)?;
+        Some(&self.open[index].pane)
+    }
+
+    /// As [`Panes::get`], for changing the pane.
+    pub fn get_mut(&mut self, pane: PaneId) -> Option<&mut Pane> {
+        let index = self.index(pane)?;
+        Some(&mut self.open[index].pane)
+    }
+
+    /// Notes that `pane` has something to pump, which is what the wake from
+    /// its reader thread says. A wake for a pane that is not open came
+    /// late, and is ignored.
+    pub fn woken(&mut self, pane: PaneId) {
+        if self.index(pane).is_some() && !self.waiting.contains(&pane) {
+            self.waiting.push_back(pane);
+        }
+    }
+
+    /// True while a pane has something to pump.
+    pub fn has_output(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Applies waiting output for about `budget`, and returns true if some
+    /// is left. The caller should then pump again soon, without waiting for
+    /// a wake, but may do other work first.
+    ///
+    /// The panes that wait take turns, in the order they began to wait. A
+    /// turn is an equal share of `budget`, and a pane that still has output
+    /// after its turn goes to the back of the line. So a pane that prints
+    /// without end does not hold up the output of another, and as the time
+    /// is not overrun by more than a chunk of output, nothing else either.
+    ///
+    /// `pumped` is called with each pane that had a turn, after the turn:
+    /// its terminal may show something else now, and its shell may have
+    /// exited ([`Pane::has_exited`]).
+    pub fn pump(&mut self, budget: Duration, mut pumped: impl FnMut(&Pane)) -> bool {
+        let deadline = Instant::now() + budget;
+        let turn = budget / self.waiting.len().max(1) as u32;
+        while let Some(id) = self.waiting.pop_front() {
+            let Some(pane) = self.get_mut(id) else {
+                continue;
+            };
+            let more = pane.pump(turn);
+            pumped(pane);
+            if more {
+                self.waiting.push_back(id);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        self.has_output()
+    }
+
+    /// Puts on show the panes that `places` lists, each in the cells it is
+    /// listed with, and gives the terminal and the shell of each the size
+    /// of those cells. Every other pane is off show from now on, and keeps
+    /// the size it has.
+    pub fn show(&mut self, places: &[(PaneId, Area)]) {
+        for open in &mut self.open {
+            let place = places.iter().find(|(pane, _)| *pane == open.pane.id());
+            open.area = place.map(|&(_, area)| area);
+            if let Some(area) = open.area {
+                open.pane.resize(area.size());
+            }
+        }
+    }
+
+    /// The panes on show, each with the cells it takes. They come in the
+    /// same order every time, for as long as no pane is started or ended.
+    ///
+    /// This looks at every pane once and for nothing else, so it is cheap
+    /// enough to go through after every event.
+    pub fn shown_mut(&mut self) -> impl Iterator<Item = (&mut Pane, Area)> {
+        let open = self.open.iter_mut();
+        open.filter_map(|open| Some((&mut open.pane, open.area?)))
+    }
+
+    /// Ends every shell and waits until all of them are gone, those that
+    /// [`Panes::end`] told to go among them. Returns false if that took
+    /// longer than `timeout`.
+    ///
+    /// Call this before the process exits. A shell told to end needs a
+    /// moment to do so, several seconds if it was still starting, and would
+    /// be left running if the process exited first.
+    pub fn close(self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        // All of them are told before any is waited for, so that they go
+        // at the same time and not one after the other.
+        let mut ending = self.ending;
+        ending.extend(self.open.into_iter().map(|open| open.pane.end()));
+        let left = || deadline.saturating_duration_since(Instant::now());
+        ending.iter().all(|ending| ending.wait(left()))
+    }
+
+    /// Where the pane with this id is in `open`.
+    fn index(&self, pane: PaneId) -> Option<usize> {
+        self.open.iter().position(|open| open.pane.id() == pane)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::pane::tests::{TIMEOUT, ending, rows, shell};
+    use super::*;
+    use crate::pty::Shell;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::mpsc::{self, Receiver};
+
+    /// The size the panes of these tests start with.
+    const SIZE: Size = Size::new(80, 24);
+
+    /// What the panes of a test are started with.
+    pub struct Shells {
+        /// The program that the next pane runs: `cmd.exe` until a test
+        /// puts another here.
+        pub program: Rc<RefCell<Shell>>,
+        /// The wakes of every pane that was started.
+        pub wakes: Receiver<PaneId>,
+    }
+
+    impl Shells {
+        /// Makes every start from now on fail.
+        pub fn fail(&self) {
+            *self.program.borrow_mut() = shell("ferterm-no-such-program.exe", &[]);
+        }
+
+        /// Waits for a wake and returns the pane it is for.
+        pub fn wake(&self) -> PaneId {
+            let wake = self.wakes.recv_timeout(TIMEOUT);
+            wake.expect("timed out waiting for a shell to print something")
+        }
+    }
+
+    /// A way to start panes without a window, and what it starts them with.
+    pub fn spawner() -> (Spawn, Shells) {
+        let (sender, wakes) = mpsc::channel();
+        let program = Rc::new(RefCell::new(shell("cmd.exe", &[])));
+        let next = Rc::clone(&program);
+        let spawn = move |id, size| {
+            let sender = sender.clone();
+            let wake = move |pane| {
+                // The test may be over by the time the shell exits.
+                let _ = sender.send(pane);
+            };
+            let pane = Pane::spawn(id, &next.borrow(), size, wake);
+            pane.map_err(|error| format!("cannot start a shell: {error}"))
+        };
+        (Box::new(spawn), Shells { program, wakes })
+    }
+
+    fn panes() -> (Panes, Shells) {
+        let (spawn, shells) = spawner();
+        (Panes::new(spawn), shells)
+    }
+
+    /// The ids of the panes on show, with the cells of each.
+    fn shown(panes: &mut Panes) -> Vec<(PaneId, Area)> {
+        let shown = panes.shown_mut();
+        shown.map(|(pane, area)| (pane.id(), area)).collect()
+    }
+
+    fn size_of(panes: &Panes, pane: PaneId) -> Size {
+        panes.get(pane).unwrap().terminal().size()
+    }
+
+    fn close(panes: Panes) {
+        assert!(panes.close(TIMEOUT), "a shell outlived its pane");
+    }
+
+    #[test]
+    fn panes_are_started_with_ids_that_count_up_and_the_size_asked_for() {
+        let (mut panes, _shells) = panes();
+        assert_eq!(panes.next_id(), PaneId(0));
+        assert_eq!(panes.start(SIZE), Ok(PaneId(0)));
+        assert_eq!(panes.next_id(), PaneId(1));
+        assert_eq!(panes.start(Size::new(40, 10)), Ok(PaneId(1)));
+
+        assert_eq!(panes.get(PaneId(1)).unwrap().id(), PaneId(1));
+        assert_eq!(size_of(&panes, PaneId(0)), SIZE);
+        assert_eq!(size_of(&panes, PaneId(1)), Size::new(40, 10));
+        assert!(panes.get(PaneId(2)).is_none());
+        assert!(panes.get_mut(PaneId(2)).is_none());
+        // Neither is on show for having been started.
+        assert_eq!(shown(&mut panes), []);
+        close(panes);
+    }
+
+    #[test]
+    fn a_shell_that_cannot_be_started_changes_nothing() {
+        let (mut panes, shells) = panes();
+        shells.fail();
+        let error = panes.start(SIZE).unwrap_err();
+        assert!(error.starts_with("cannot start a shell: "), "{error}");
+        assert_eq!(panes.next_id(), PaneId(0));
+        assert!(panes.get(PaneId(0)).is_none());
+        assert!(!panes.has_output());
+
+        // The id is still to be had.
+        *shells.program.borrow_mut() = shell("cmd.exe", &[]);
+        assert_eq!(panes.start(SIZE), Ok(PaneId(0)));
+        close(panes);
+    }
+
+    #[test]
+    fn panes_on_show_have_the_size_of_their_cells_and_the_others_keep_theirs() {
+        let (mut panes, _shells) = panes();
+        let (first, second) = (panes.start(SIZE).unwrap(), panes.start(SIZE).unwrap());
+        let (left, right) = (Area::new(0, 0, 30, 20), Area::new(31, 0, 29, 20));
+        panes.show(&[(second, right), (first, left)]);
+        // In the order they were started, whatever order they are listed in.
+        assert_eq!(shown(&mut panes), [(first, left), (second, right)]);
+        assert_eq!(size_of(&panes, first), Size::new(30, 20));
+        assert_eq!(size_of(&panes, second), Size::new(29, 20));
+
+        // A pane that is not listed, and ids that no pane has.
+        let whole = Area::new(0, 0, 61, 20);
+        panes.show(&[(PaneId(9), left), (second, whole)]);
+        assert_eq!(shown(&mut panes), [(second, whole)]);
+        assert_eq!(size_of(&panes, first), Size::new(30, 20));
+        assert_eq!(size_of(&panes, second), Size::new(61, 20));
+
+        panes.show(&[]);
+        assert_eq!(shown(&mut panes), []);
+        assert_eq!(size_of(&panes, second), Size::new(61, 20));
+        close(panes);
+    }
+
+    #[test]
+    fn a_pane_that_floods_leaves_the_others_their_turn() {
+        let (mut panes, shells) = panes();
+        // A step of nothing never gets to the end of the count.
+        let flood = "for /l %i in (0,0,1) do @echo flood-line";
+        *shells.program.borrow_mut() = shell("cmd.exe", &["/c", flood]);
+        let flooding = panes.start(SIZE).unwrap();
+        assert_eq!(shells.wake(), flooding);
+        // While the second shell starts, the output of the first piles up:
+        // it gets no second wake before it is pumped.
+        *shells.program.borrow_mut() = shell("cmd.exe", &["/k", "echo marker-5"]);
+        let quiet = panes.start(SIZE).unwrap();
+        assert_eq!(shells.wake(), quiet);
+        assert!(!panes.has_output());
+        panes.woken(flooding);
+        panes.woken(quiet);
+        panes.woken(flooding);
+        assert!(panes.has_output());
+
+        // A budget of nothing is one turn, of one chunk, after which the
+        // time is up. The flood has the first turn and not the second.
+        let mut turns = Vec::new();
+        for _ in 0..2 {
+            assert!(panes.pump(Duration::ZERO, |pane| turns.push(pane.id())));
+        }
+        assert_eq!(turns, [flooding, quiet]);
+
+        // However long the flood goes on, what the other prints is applied.
+        let marked = |panes: &Panes| {
+            let rows = rows(panes.get(quiet).unwrap());
+            rows.iter().any(|row| row == "marker-5")
+        };
+        let deadline = Instant::now() + TIMEOUT;
+        while !marked(&panes) {
+            assert!(Instant::now() < deadline, "the flood held up the marker");
+            if !panes.has_output() {
+                panes.woken(shells.wake());
+            }
+            shells.wakes.try_iter().for_each(|pane| panes.woken(pane));
+            panes.pump(Duration::from_millis(4), |_| {});
+        }
+        let flooded = rows(panes.get(flooding).unwrap());
+        assert!(flooded.iter().any(|row| row == "flood-line"));
+        assert!(!panes.get(flooding).unwrap().has_exited());
+        close(panes);
+    }
+
+    #[test]
+    fn a_wake_for_a_pane_that_is_not_open_is_ignored() {
+        let (mut panes, _shells) = panes();
+        panes.woken(PaneId(0));
+        assert!(!panes.has_output());
+        assert!(!panes.pump(Duration::from_millis(4), |_| panic!("no pane")));
+
+        let pane = panes.start(SIZE).unwrap();
+        panes.woken(pane);
+        assert!(panes.has_output());
+        // Ended while it waits for its turn.
+        panes.end(pane);
+        assert!(!panes.has_output());
+        panes.woken(pane);
+        assert!(!panes.has_output());
+        close(panes);
+    }
+
+    #[test]
+    fn ending_a_pane_closes_it_at_once_and_its_shell_is_waited_for_at_the_end() {
+        let (mut panes, _shells) = panes();
+        let (first, second) = (panes.start(SIZE).unwrap(), panes.start(SIZE).unwrap());
+        panes.show(&[(first, Area::of(SIZE))]);
+        panes.end(first);
+        assert!(panes.get(first).is_none());
+        assert_eq!(shown(&mut panes), []);
+        assert_eq!(panes.ending.len(), 1);
+        // A second time, and a pane there never was.
+        panes.end(first);
+        panes.end(PaneId(7));
+        assert_eq!(panes.ending.len(), 1);
+        assert!(panes.get(second).is_some());
+
+        // Its id is not given out again.
+        assert_eq!(panes.next_id(), PaneId(2));
+        close(panes);
+    }
+
+    #[test]
+    fn closing_waits_for_the_shells_that_were_told_to_end_before() {
+        let (gone, reading) = ending();
+        drop(reading);
+        let (still_going, reading) = ending();
+        let (mut panes, _shells) = panes();
+        panes.ending.extend([gone, still_going]);
+        assert!(!panes.close(Duration::from_millis(50)));
+
+        // With that one gone too, there is nothing to wait for.
+        let (still_going, also_reading) = ending();
+        let (mut panes, _shells) = self::panes();
+        panes.ending.push(still_going);
+        drop((reading, also_reading));
+        assert!(panes.close(Duration::ZERO));
+    }
+
+    #[test]
+    fn shells_that_are_gone_are_no_longer_waited_for() {
+        let (mut panes, _shells) = panes();
+        let (gone, reading) = ending();
+        let (still_going, _reading) = ending();
+        panes.ending.extend([gone, still_going]);
+        drop(reading);
+
+        // Looked at when the next pane ends.
+        let pane = panes.start(SIZE).unwrap();
+        panes.end(pane);
+        assert_eq!(panes.ending.len(), 2);
+        assert!(panes.ending[1].wait(TIMEOUT), "the shell outlived its pane");
+        assert!(!panes.ending[0].wait(Duration::ZERO));
+    }
+}
