@@ -1,4 +1,5 @@
-//! The program as a whole: one window running one shell.
+//! The program as a whole: one window with tabs, each tab divided into
+//! panes, and a shell running in every pane.
 //!
 //! This is the only module that knows all the others. Its parts are divided
 //! by what each one knows:
@@ -6,29 +7,40 @@
 //! - `args`: the command line.
 //! - `pane`: how a shell's output gets from its PTY into a terminal, on which
 //!   thread, and how the shell is ended.
-//! - `session`: the modes, the key bindings and what every command does.
+//! - `panes`: the panes that are open: how their shells are started and
+//!   ended, and how the main thread shares its time among their output.
+//! - `tabs`: which panes there are, in which tab, the cells each takes in
+//!   the window and which one has the focus. It only names panes, and knows
+//!   nothing of shells.
+//! - `session`: the modes, the key bindings and what every command does to
+//!   the tabs, the panes and the keyboard.
 //! - `normal`: the cursor of normal mode, its selection and its search,
-//!   worked out from the terminal alone.
+//!   worked out from one terminal alone.
 //! - `keys`: how winit describes a key press, and the traps in that.
+//! - `area`: a rectangle of cells, which is what a pane takes of the window.
 //! - `line`: how many cells a line of text takes, and what it is cut down to
 //!   where there are fewer.
 //! - `strip`: the strip along the top of the window that stands in for a
 //!   title bar: what is in it, where, and how it looks.
-//! - `frame`: the pixels, where the strip and the cells are in them, and
-//!   which of them a change touches.
+//! - `frame`: the pixels, where the strip, the panes and their cells are in
+//!   them, and which of them a change touches.
 //! - `window`: the window and the surface that puts a frame on the screen,
 //!   and what the mouse does to the window.
 //!
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
-//! arrives: nothing polls and no timer runs while nothing is going on.
+//! arrives: nothing polls and no timer runs while nothing is going on,
+//! however many panes there are.
 //!
 //! ```text
 //! key press ─► keys::translate ─► Session::key_press ─► command, or bytes to the shell
+//!                                                        of the focused pane
 //!
-//! reader thread ─► Wake ─► Session::pump, a slice at a time ─► redraw, once per frame
+//! reader threads ─► Wake(pane) ─► Session::pump, a slice at a time, ─► redraw, once
+//!                                 the panes in turns                    per frame
 //!
-//! mouse ─► View ─► a button of the strip, or the window moved or resized; never the shell
+//! mouse ─► View ─► a button or a tab of the strip, or the window moved or resized;
+//!                  never a shell
 //! ```
 
 mod area;
