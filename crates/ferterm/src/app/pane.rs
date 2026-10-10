@@ -258,7 +258,8 @@ impl Pane {
     /// shell is reading its input: the PTY keeps the bytes in memory until
     /// the shell takes them. A paste may be written whole.
     fn write(&mut self, bytes: &[u8]) {
-        // Fails once the shell has exited, which `pump` reports.
+        // Cannot fail. Input for a shell that has exited is dropped, and
+        // `pump` reports the exit.
         let _ = self.pty.write_all(bytes);
     }
 }
