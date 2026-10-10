@@ -34,6 +34,12 @@
 //! arrives: nothing polls and no timer runs while nothing is going on,
 //! however many panes there are.
 //!
+//! At the start two things take tens of milliseconds each and neither
+//! needs the other: starting the first shell and opening the window. So
+//! the shell is started first of all, on a thread of its own, and the
+//! window is opened meanwhile. The window is shown once the shell is known
+//! to have started, and with its first picture in it.
+//!
 //! ```text
 //! key press ─► keys::translate ─► Session::key_press ─► command, or bytes to the shell
 //!                                                        of the focused pane
