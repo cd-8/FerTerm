@@ -986,6 +986,7 @@ mod tests {
         CONSOLE_SCREEN_BUFFER_INFO, FreeConsole, GetConsoleScreenBufferInfo, GetStdHandle,
         STD_OUTPUT_HANDLE, SetConsoleMode,
     };
+    use windows_sys::Win32::System::Pipes::GetNamedPipeInfo;
     use windows_sys::Win32::System::Threading::{
         CREATE_SUSPENDED, GetCurrentProcess, GetExitCodeProcess, GetProcessId,
     };
@@ -1235,9 +1236,43 @@ mod tests {
         (pty, read_until(reader, "flooding"))
     }
 
-    /// Gives a flooding child the time to fill the buffers and block.
-    fn let_output_pile_up() {
-        thread::sleep(Duration::from_millis(300));
+    /// How many bytes a pipe takes in before a write to it has to wait, as seen
+    /// from its read end.
+    fn capacity(pipe: &Handle) -> usize {
+        let mut capacity = 0;
+        // SAFETY: the handle is a pipe and the size asked for goes through a
+        // pointer valid for writes. The other out-pointers may be null.
+        let ok = unsafe {
+            GetNamedPipeInfo(
+                pipe.0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut capacity,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+        capacity as usize
+    }
+
+    /// Waits until a write to `pipe` is stuck: more is waiting to be read than
+    /// the pipe holds, and the rest of it is a write that cannot finish until
+    /// somebody reads. Nobody may be reading the pipe meanwhile.
+    fn wait_for_a_write_to_get_stuck(pipe: &Handle) {
+        let holds = capacity(pipe);
+        assert!(holds > 0, "the pipe does not say how much it holds");
+        let deadline = Instant::now() + TIMEOUT;
+        while pipe.waiting().unwrap().expect("the stream ended") <= holds {
+            assert!(Instant::now() < deadline, "timed out: no write got stuck");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Waits until the output of a flooding child has piled up: the console
+    /// host is stuck writing it to a pipe that nobody reads, and the child,
+    /// which goes on printing, is stuck behind the host.
+    fn let_output_pile_up(pty: &Pty) {
+        wait_for_a_write_to_get_stuck(&pty.output.pipe);
     }
 
     /// The exit code of a console program that was ended by closing its console,
@@ -1304,7 +1339,7 @@ mod tests {
     fn dropping_the_pty_closes_a_child_blocked_on_output_nobody_reads() {
         with_each_close(|close| {
             let (pty, reader) = spawn_flood(close);
-            let_output_pile_up();
+            let_output_pile_up(&pty);
             // A child that could not be told to close would be stopped by force
             // and exit with a different code.
             assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
@@ -1318,7 +1353,7 @@ mod tests {
     fn dropping_the_pty_closes_a_child_whose_reader_is_gone() {
         with_each_close(|close| {
             let (pty, reader) = spawn_flood(close);
-            let_output_pile_up();
+            let_output_pile_up(&pty);
             drop(reader);
             assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
         });
@@ -1394,7 +1429,7 @@ mod tests {
         // A child blocked on output that nobody reads takes no input, and
         // neither does the console host on its behalf.
         let (pty, reader) = spawn_flood(Close::Native);
-        let_output_pile_up();
+        let_output_pile_up(&pty);
         let pty = write_without_waiting(pty, vec![b'x'; LARGE_INPUT], LARGE_INPUT);
         drop(pty);
         read_to_end(reader);
@@ -1452,8 +1487,11 @@ mod tests {
     /// runs.
     fn spawn_with_input_stuck(close: Close) -> (Pty, PtyReader, Weak<AtomicBool>) {
         let (pty, reader) = spawn_flood(close);
-        let_output_pile_up();
+        let_output_pile_up(&pty);
         let pty = write_without_waiting(pty, vec![b'x'; LARGE_INPUT], LARGE_INPUT);
+        // The far end of the input pipe is the console host's, so there is no
+        // looking into it. Should this not be long enough for the writer
+        // thread to get stuck, the tests that follow prove less, but pass.
         thread::sleep(Duration::from_millis(100));
         let writer = Arc::downgrade(&pty.input.abandoned);
         (pty, reader, writer)
@@ -1498,7 +1536,8 @@ mod tests {
     }
 
     /// A large input queued for a pipe that nobody reads, and the read end of
-    /// that pipe. The writer thread is given the time to get stuck.
+    /// that pipe. The writer thread is stuck in a write by the time this
+    /// returns.
     fn input_stuck_in_a_pipe() -> (Input, Handle) {
         let (read, write) = pipe().unwrap();
         let input = within_timeout("queueing input", move || {
@@ -1506,7 +1545,7 @@ mod tests {
             input.push(&vec![b'x'; LARGE_INPUT]);
             input
         });
-        thread::sleep(Duration::from_millis(100));
+        wait_for_a_write_to_get_stuck(&read);
         (input, read)
     }
 
@@ -1677,7 +1716,7 @@ mod tests {
         // The tests above prove little unless a `Close::Blocking` close really
         // does block while the console host is stuck with output.
         let (pty, reader) = spawn_flood(Close::Blocking);
-        let_output_pile_up();
+        let_output_pile_up(&pty);
         let session = Arc::clone(&pty.session);
         let (done, closed) = mpsc::channel();
         thread::spawn(move || {
