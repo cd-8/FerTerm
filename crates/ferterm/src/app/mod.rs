@@ -24,6 +24,7 @@
 mod args;
 mod frame;
 mod keys;
+mod normal;
 mod pane;
 mod session;
 mod window;
