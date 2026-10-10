@@ -58,7 +58,7 @@ use self::frame::{Overlay, PaneView};
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::session::{DEFAULT_FONT_PX, Session};
-use self::window::View;
+use self::window::{Request, View};
 use crate::command::Command;
 use crate::pty::Shell;
 
@@ -259,9 +259,14 @@ impl Ui {
             WindowEvent::CursorMoved { position, .. } => self.view.pointer_moved(position),
             WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
             WindowEvent::MouseInput { state, button, .. } => {
-                if self.view.mouse_button(button, state) {
+                match self.view.mouse_button(button, state) {
                     // The close button asks for what the system asks for.
-                    self.window_event(WindowEvent::CloseRequested);
+                    Some(Request::Close) => self.window_event(WindowEvent::CloseRequested),
+                    Some(Request::NewTab) => self.session.execute(Command::NewTab),
+                    // Nothing shows a tab by its place among the tabs yet:
+                    // this is where what does is to be called.
+                    Some(Request::SelectTab(_tab)) => {}
+                    None => {}
                 }
             }
             WindowEvent::Resized(_) => {
