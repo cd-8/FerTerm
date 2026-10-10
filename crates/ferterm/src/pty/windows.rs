@@ -14,6 +14,18 @@
 //!   pseudoconsole has been closed and the console host has gone away. Each
 //!   session therefore has a watcher thread that waits for the child and then
 //!   closes the pseudoconsole; that is what gives the reader its end of stream.
+//! - The console host does not always go away. Closing the pseudoconsole tells
+//!   the processes attached to it at that moment to exit, and the host stays
+//!   for as long as any process holds on to the console. A process that was
+//!   started in the terminal but has yet to attach is not told. If it is the
+//!   only one there the host exits anyway and it fails to start. Otherwise it
+//!   attaches later and runs on as if nothing had happened, with the pipe open
+//!   for as long as it likes. The console cannot be closed a second time, and
+//!   nothing tells such a process from one that was started in the terminal to
+//!   outlive it, so it is left alone, and the end of the stream is not left to
+//!   the pipe. Once the child is gone a reader no longer waits in the pipe: it
+//!   looks for output at short intervals, and when it has waited for what was
+//!   left of the grace period, it reports the end itself.
 //!
 //! Dropping a `Pty` whose child is still running has to end the session from
 //! this side, which takes three steps. Each of them can wait on the other two,
@@ -45,22 +57,25 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferterm_core::Size;
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_OPERATION_ABORTED, HANDLE, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
-use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::IO::CancelIoEx;
+use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     INFINITE, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
+    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::core::HRESULT;
 
@@ -73,6 +88,10 @@ const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
 /// The exit code given to a child that had to be stopped by force.
 const FORCED_EXIT_CODE: u32 = 1;
+
+/// How often a reader looks for output once the child is gone. Until then it
+/// waits inside the pipe and the output itself wakes it.
+const OUTPUT_POLL: Duration = Duration::from_millis(10);
 
 /// The most input handed to the pipe in one call. A call returns only when the
 /// pipe has taken all of it, so this bounds what is still written after the
@@ -103,12 +122,17 @@ const WRITE_PIECE: usize = 4096;
 /// The reader then reaches its end; output it had not read by the time of the
 /// drop may be lost.
 ///
+/// One thing can outlive the session: a program that the child was only just
+/// starting when it was told to close. Such a program may miss the message and
+/// run on, in a terminal nobody sees any more. The reader reaches its end
+/// within the same few seconds all the same.
+///
 /// A `Pty` can be moved to another thread.
 pub struct Pty {
     input: Input,
     /// The reader's end of the output pipe, kept so that `drop` can consume
     /// output the reader does not.
-    output: Arc<Handle>,
+    output: Arc<Output>,
     session: Arc<Session>,
 }
 
@@ -122,12 +146,20 @@ pub struct Pty {
 /// remaining output has been read. That is the only notification of the
 /// child's exit, and every later read returns `Ok(0)` as well.
 ///
+/// Processes the child leaves running in the terminal do not keep the output
+/// open. They are told to close when the child exits, and what they print until
+/// they are gone is still read. One that is still there a few seconds later is
+/// not waited for: the reader reports the end without it. Only waiting for more
+/// output is cut short this way, never output that is waiting to be read,
+/// however late the reader gets round to it.
+///
 /// Output that is not read is not discarded: the child blocks once the buffer in
 /// between is full. Dropping the reader does not change that, and does not end
 /// the session; dropping the [`Pty`] does.
 pub struct PtyReader {
-    /// Read end of the pipe the console host writes the child's output to.
-    output: Arc<Handle>,
+    output: Arc<Output>,
+    /// How long this reader has waited for output since the child was gone.
+    waited: Duration,
 }
 
 impl Pty {
@@ -154,13 +186,14 @@ impl Pty {
         // to go, or the output pipe would stay open after the host has exited
         // and the reader would never see the end of the stream.
         drop((input_read, output_write));
+        let output = Arc::new(Output::new(output_read));
 
-        let process = match spawn_process(shell, &console) {
+        let process = match spawn_process(shell, &console, 0) {
             Ok(process) => process,
             Err(err) => {
                 // Closing the console can wait for its output to be consumed, so
                 // let go of the output first: then there is nothing to wait for.
-                drop(output_read);
+                drop(output);
                 return Err(err);
             }
         };
@@ -169,6 +202,7 @@ impl Pty {
             console: Mutex::new(Some(console)),
             process,
             dropped,
+            output: Arc::downgrade(&output),
         });
         let watcher = Arc::clone(&session);
         let watching = thread::Builder::new()
@@ -179,18 +213,20 @@ impl Pty {
             // spawn; dropping `session` closes the console on this thread, with
             // the same precaution as above.
             session.process.terminate();
-            drop(output_read);
+            drop(output);
             return Err(err);
         }
 
-        let output = Arc::new(output_read);
         Ok((
             Pty {
                 input,
                 output: Arc::clone(&output),
                 session,
             },
-            PtyReader { output },
+            PtyReader {
+                output,
+                waited: Duration::ZERO,
+            },
         ))
     }
 
@@ -244,7 +280,103 @@ impl Drop for Pty {
 
 impl Read for PtyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.output.read(buf)
+        self.output.read(buf, &mut self.waited)
+    }
+}
+
+/// A session's end of the output pipe, shared by all who read it: the reader,
+/// and the thread that consumes the output for a dropped `Pty`.
+///
+/// While the child runs, a read waits in the pipe for as long as it takes. The
+/// pipe does not tell when the output is over, though: the console host can
+/// keep it open long after the child is gone (see the top of this file). So
+/// from then on a reader waits for output only so long in all, and then takes
+/// the output to be over.
+struct Output {
+    /// Read end of the pipe the console host writes the child's output to.
+    pipe: Handle,
+    /// Held while the pipe is read or looked into, so that output seen waiting
+    /// is still there when it is read. It also tells `child_is_gone` whether a
+    /// read is under way.
+    reading: Mutex<()>,
+    /// Set once the child is gone: how long a reader may spend waiting for
+    /// output from then on.
+    patience: OnceLock<Duration>,
+}
+
+impl Output {
+    fn new(pipe: Handle) -> Self {
+        Self {
+            pipe,
+            reading: Mutex::new(()),
+            patience: OnceLock::new(),
+        }
+    }
+
+    /// Reads output, blocking until there is some. `Ok(0)` means the output is
+    /// over: the stream has ended, or the child is gone and the caller has
+    /// waited for more as long as it may.
+    ///
+    /// `waited` is how long the caller has waited for output since the child
+    /// was gone. Each reader keeps its own count, starting at zero.
+    fn read(&self, buf: &mut [u8], waited: &mut Duration) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            match self.read_what_there_is(buf, *waited) {
+                Ok(Some(len)) => return Ok(len),
+                Ok(None) => {
+                    thread::sleep(OUTPUT_POLL);
+                    *waited += OUTPUT_POLL;
+                }
+                // `child_is_gone` has interrupted a wait in the pipe. The next
+                // attempt does not wait there.
+                Err(err) if err.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    /// One attempt at reading. `None` means that there is no output now but
+    /// there may be later, which is only ever the answer once the child is
+    /// gone. While it runs, this waits for output instead.
+    fn read_what_there_is(&self, buf: &mut [u8], waited: Duration) -> io::Result<Option<usize>> {
+        let _reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(&patience) = self.patience.get() else {
+            return self.pipe.read(buf).map(Some);
+        };
+        if waited >= patience {
+            return Ok(Some(0));
+        }
+        match self.pipe.waiting()? {
+            // This cannot block: nobody else takes what is waiting.
+            Some(1..) => self.pipe.read(buf).map(Some),
+            Some(0) => Ok(None),
+            None => Ok(Some(0)),
+        }
+    }
+
+    /// Reads the output to its end and throws it away.
+    fn discard_until_end(&self) {
+        let mut scratch = [0; 4096];
+        let mut waited = Duration::ZERO;
+        while matches!(self.read(&mut scratch, &mut waited), Ok(1..)) {}
+    }
+
+    /// Tells the readers that the child is gone, and that from now on each of
+    /// them is to wait for output no longer than `patience` in all.
+    fn child_is_gone(&self, patience: Duration) {
+        // Said once per session, so this cannot fail.
+        let _ = self.patience.set(patience);
+        // A read that began before this may be waiting in the pipe, for output
+        // that never comes. Interrupting it once is not enough: a reader that
+        // was only about to wait there would not notice. So it is repeated
+        // until no read is under way. Every later one finds the patience set.
+        while let Err(TryLockError::WouldBlock) = self.reading.try_lock() {
+            self.pipe.interrupt_reads();
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -318,6 +450,10 @@ struct Session {
     process: Handle,
     /// An event, signalled when the `Pty` is dropped.
     dropped: Handle,
+    /// The output, unless nobody is left to read it. Keeping it here for good
+    /// would keep the pipe open, and a child blocked on output could then not
+    /// be told to close.
+    output: Weak<Output>,
 }
 
 impl Session {
@@ -341,10 +477,15 @@ impl Session {
     fn watch(self: &Arc<Self>) {
         wait_for_either(&self.process, &self.dropped);
 
+        // Whatever is in the terminal has the grace period to go away, counted
+        // from the closing of the console. If the child has exited by itself,
+        // that is now.
+        let mut left = CLOSE_GRACE;
         if !self.process.has_exited() {
             // The `Pty` was dropped under a running child. Closing the console
             // tells the child to exit, but it happens on another thread: this one
             // has to stay free to stop a child that does not react.
+            let closed = Instant::now();
             let closer = Arc::clone(self);
             let closing = thread::Builder::new()
                 .name("pty-close".into())
@@ -355,10 +496,18 @@ impl Session {
             if closing.is_err() || !self.process.wait(CLOSE_GRACE) {
                 self.process.terminate();
             }
+            left = CLOSE_GRACE.saturating_sub(closed.elapsed());
         }
 
-        // The child is gone. If the console is still open, closing it is what
-        // ends the output; nothing else depends on this thread, so it may block.
+        // The child is gone. The console host should follow, and end the output
+        // by that, but it can stay. Whoever reads the output is told not to wait
+        // for it beyond what is left of the time.
+        if let Some(output) = self.output.upgrade() {
+            output.child_is_gone(left);
+        }
+
+        // If the console is still open, closing it is what makes the host go;
+        // nothing else depends on this thread, so it may block.
         self.close_console();
     }
 }
@@ -368,8 +517,9 @@ impl Session {
 struct Handle(HANDLE);
 
 // SAFETY: a kernel handle names a process-wide object and is not tied to the
-// thread that opened it, and the calls made on these handles (read, write, wait,
-// signal, terminate) may all be made from several threads at once.
+// thread that opened it, and the calls made on these handles (read, write,
+// interrupt, wait, signal, terminate) may all be made from several threads at
+// once.
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
 
@@ -445,10 +595,39 @@ impl Handle {
         }
     }
 
-    /// Reads a pipe to the end of the stream and throws the data away.
-    fn discard_until_end(&self) {
-        let mut scratch = [0; 4096];
-        while matches!(self.read(&mut scratch), Ok(1..)) {}
+    /// How many bytes are waiting in a pipe to be read. `None` means the stream
+    /// has ended: every write end is closed and everything written was read.
+    fn waiting(&self) -> io::Result<Option<usize>> {
+        let mut waiting = 0;
+        // SAFETY: only the count is asked for, through a pointer valid for
+        // writes of one `u32`. The other out-pointers may be null.
+        let ok = unsafe {
+            PeekNamedPipe(
+                self.0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &mut waiting,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(code) if code == ERROR_BROKEN_PIPE as i32 => Ok(None),
+                _ => Err(err),
+            };
+        }
+        Ok(Some(waiting as usize))
+    }
+
+    /// Makes the reads that are waiting in a pipe for data fail with
+    /// `ERROR_OPERATION_ABORTED`, whichever threads they are on. A read that
+    /// begins after this is not affected.
+    fn interrupt_reads(&self) {
+        // SAFETY: the handle is valid for as long as `self` lives. A null
+        // OVERLAPPED selects every operation pending on it.
+        unsafe { CancelIoEx(self.0, ptr::null()) };
     }
 
     /// Writes to a pipe, blocking while it is full. Returns how much of `buf`
@@ -621,7 +800,13 @@ impl Drop for AttributeList {
 }
 
 /// Starts `shell` attached to `console` and returns the handle of its process.
-fn spawn_process(shell: &Shell, console: &PseudoConsole) -> io::Result<Handle> {
+/// `flags` are creation flags on top of those this takes care of; a session's
+/// child has none.
+fn spawn_process(
+    shell: &Shell,
+    console: &PseudoConsole,
+    flags: PROCESS_CREATION_FLAGS,
+) -> io::Result<Handle> {
     let mut command_line = command_line(shell)?;
     let cwd = shell
         .cwd
@@ -651,7 +836,7 @@ fn spawn_process(shell: &Shell, console: &PseudoConsole) -> io::Result<Handle> {
             ptr::null(),
             ptr::null(),
             0,
-            EXTENDED_STARTUPINFO_PRESENT,
+            EXTENDED_STARTUPINFO_PRESENT | flags,
             ptr::null(),
             cwd.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
             ptr::from_ref(&startup).cast(),
@@ -802,7 +987,7 @@ mod tests {
         STD_OUTPUT_HANDLE, SetConsoleMode,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetExitCodeProcess, GetProcessId,
+        CREATE_SUSPENDED, GetCurrentProcess, GetExitCodeProcess, GetProcessId,
     };
 
     /// Longer than any step of a test should take, even on a busy machine.
@@ -938,6 +1123,42 @@ mod tests {
             // and for longer than this test waits.
             let leave_behind = ["/c", "start", "/b", "ping", "-n", "100", "127.0.0.1"];
             let (_pty, reader) = spawn_closing(close, &shell("cmd.exe", &leave_behind));
+            read_to_end(reader);
+        });
+    }
+
+    /// A process in a session's terminal that has yet to attach to the console
+    /// and never will: it is suspended before it has run at all. To the console
+    /// host it is a program that is still starting. Dropping this stops it.
+    struct Unattached(Handle);
+
+    impl Unattached {
+        fn start_in(pty: &Pty) -> Self {
+            let console = pty.session.console();
+            let console = console.as_ref().expect("the console has been closed");
+            Self(spawn_process(&shell("cmd.exe", &[]), console, CREATE_SUSPENDED).unwrap())
+        }
+    }
+
+    impl Drop for Unattached {
+        fn drop(&mut self) {
+            self.0.terminate();
+        }
+    }
+
+    #[test]
+    fn output_ends_even_if_a_process_left_behind_has_yet_to_attach() {
+        with_each_close(|close| {
+            let (mut pty, reader) = spawn_closing(close, &shell("cmd.exe", &[]));
+            // One process that is running in the terminal when the child exits
+            // and is told to close with the console. Every reply `ping` prints
+            // has its time to live in it, whatever the system language.
+            pty.write_all(b"start \"\" /b ping -n 100 127.0.0.1\r\n")
+                .unwrap();
+            let reader = read_until(reader, "TTL=");
+            // And one that is not told, which keeps the console host.
+            let _unattached = Unattached::start_in(&pty);
+            pty.write_all(b"exit\r\n").unwrap();
             read_to_end(reader);
         });
     }
@@ -1114,6 +1335,18 @@ mod tests {
                 drop_and_wait_for_the_child(pty);
                 read_to_end(reader);
             }
+        });
+    }
+
+    #[test]
+    fn dropping_the_pty_ends_the_output_though_a_process_has_yet_to_attach() {
+        with_each_close(|close| {
+            let (pty, reader) = spawn_idle(close);
+            // The close reaches the child and not this one, which keeps the
+            // console host.
+            let _unattached = Unattached::start_in(&pty);
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+            read_to_end(reader);
         });
     }
 
@@ -1308,6 +1541,106 @@ mod tests {
                 thread::sleep(Duration::from_millis(10));
             }
         });
+    }
+
+    #[test]
+    fn the_bytes_waiting_in_a_pipe_are_counted_until_the_stream_has_ended() {
+        let (read, write) = pipe().unwrap();
+        assert_eq!(read.waiting().unwrap(), Some(0));
+        write.write(b"abc").unwrap();
+        assert_eq!(read.waiting().unwrap(), Some(3));
+        // The stream has not ended while there is something left to read.
+        drop(write);
+        assert_eq!(read.waiting().unwrap(), Some(3));
+        assert_eq!(read.read(&mut [0; 8]).unwrap(), 3);
+        assert_eq!(read.waiting().unwrap(), None);
+    }
+
+    /// An output with nothing but a pipe behind it, and the pipe's write end.
+    fn output_of_a_pipe() -> (Arc<Output>, Handle) {
+        let (read, write) = pipe().unwrap();
+        (Arc::new(Output::new(read)), write)
+    }
+
+    /// One read by a reader that has waited `waited` since the child was gone.
+    /// Returns what it read and how long the reader has waited by then.
+    fn read_once(output: &Arc<Output>, waited: Duration) -> (Vec<u8>, Duration) {
+        let output = Arc::clone(output);
+        within_timeout("reading the output", move || {
+            let (mut buf, mut waited) = ([0; 64], waited);
+            let len = output.read(&mut buf, &mut waited).unwrap();
+            (buf[..len].to_vec(), waited)
+        })
+    }
+
+    #[test]
+    fn a_read_waiting_in_the_pipe_gives_up_once_the_child_is_gone() {
+        // The write end stays open, as it does when the console host stays.
+        let (output, _write) = output_of_a_pipe();
+        let reader = Arc::clone(&output);
+        let (done, read) = mpsc::channel();
+        thread::spawn(move || {
+            let mut waited = Duration::ZERO;
+            let len = reader.read(&mut [0; 64], &mut waited).unwrap();
+            let _ = done.send((len, waited));
+        });
+        // Time for the read to get as far as waiting in the pipe. Should it
+        // not have, it gives up all the same.
+        thread::sleep(Duration::from_millis(100));
+        assert!(read.try_recv().is_err(), "the read did not wait");
+
+        let patience = Duration::from_millis(200);
+        within_timeout("interrupting the read", move || {
+            output.child_is_gone(patience)
+        });
+        let (len, waited) = read
+            .recv_timeout(TIMEOUT)
+            .expect("the read went on waiting");
+        assert_eq!(len, 0);
+        assert!(waited >= patience, "the read gave up after {waited:?}");
+    }
+
+    #[test]
+    fn output_waiting_when_the_child_goes_is_read_however_late() {
+        let (output, write) = output_of_a_pipe();
+        write.write(b"last words").unwrap();
+        let patience = Duration::from_millis(50);
+        output.child_is_gone(patience);
+        // Longer than a reader waits for output from here on. Not a moment of
+        // it is spent waiting, though.
+        thread::sleep(patience * 4);
+        let (read, waited) = read_once(&output, Duration::ZERO);
+        assert_eq!(read, b"last words");
+        assert_eq!(waited, Duration::ZERO);
+    }
+
+    #[test]
+    fn output_that_comes_after_the_child_went_is_read_while_the_reader_waits() {
+        let (output, write) = output_of_a_pipe();
+        output.child_is_gone(TIMEOUT);
+        let writing = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            write.write(b"late").unwrap();
+        });
+        let (read, waited) = read_once(&output, Duration::ZERO);
+        assert_eq!(read, b"late");
+        // The write end is gone with its thread. The stream ending is still
+        // what ends the output, long before the reader would give up.
+        writing.join().unwrap();
+        assert!(read_once(&output, waited).0.is_empty());
+    }
+
+    #[test]
+    fn a_reader_that_has_given_up_waiting_stays_at_the_end() {
+        let (output, write) = output_of_a_pipe();
+        let patience = Duration::from_millis(50);
+        output.child_is_gone(patience);
+        let (read, waited) = read_once(&output, Duration::ZERO);
+        assert!(read.is_empty());
+        assert!(waited >= patience, "the reader gave up after {waited:?}");
+
+        write.write(b"too late").unwrap();
+        assert!(read_once(&output, waited).0.is_empty());
     }
 
     #[test]
