@@ -1,6 +1,39 @@
 //! The terminal state machine.
+//!
+//! `Terminal` is the only way in. Behind it, each submodule keeps one kind of
+//! knowledge to itself:
+//!
+//! - `dispatch`: which bytes ask for which control function. The only user of
+//!   the `vte` crate.
+//! - `emulator`: what each control function does.
+//! - `screen`: where lines live and which are on show: the two pages,
+//!   scrollback, the viewport, damage.
+//! - `row`: a line of cells, and how double-width characters stay whole.
+//! - `scrollback`: the bounded history.
+//! - `sgr`, `charset`, `tabs`: the pen, the character sets, the tab stops.
+//! - `input`: what keys and pastes send to the child.
 
+mod charset;
+mod dispatch;
+mod emulator;
+mod input;
+mod row;
+mod screen;
+mod scrollback;
+mod sgr;
+mod tabs;
+
+#[cfg(test)]
+mod tests;
+
+use std::mem;
+
+use self::dispatch::Interpreter;
+use self::emulator::Emulator;
 use crate::{Cell, Key, Mods, Size};
+
+/// How many lines of scrollback a terminal keeps unless told otherwise.
+const DEFAULT_SCROLLBACK: usize = 10_000;
 
 /// How the cursor is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -14,7 +47,9 @@ pub enum CursorShape {
 /// Where the cursor is within the viewport and how to draw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
+    /// Always less than `size().cols`.
     pub col: u16,
+    /// Always less than `size().rows`, also when the cursor is not visible.
     pub row: u16,
     /// False when the shell hid the cursor, or when the viewport is scrolled
     /// into history and the cursor's row is off screen.
@@ -24,17 +59,20 @@ pub struct Cursor {
 
 /// The viewport rows that changed since damage was last taken.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Damage {}
+pub struct Damage {
+    /// In increasing order, without repeats.
+    rows: Vec<u16>,
+}
 
 impl Damage {
     /// True when nothing needs redrawing.
     pub fn is_empty(&self) -> bool {
-        todo!()
+        self.rows.is_empty()
     }
 
     /// The changed rows, top to bottom, each at most once.
     pub fn rows(&self) -> impl Iterator<Item = u16> + '_ {
-        std::iter::empty()
+        self.rows.iter().copied()
     }
 }
 
@@ -43,76 +81,155 @@ impl Damage {
 /// Feed it the bytes the child process writes; read back rows of cells. It
 /// performs no I/O. Bytes that the terminal itself must send to the child, such
 /// as the answer to a cursor-position query, are queued until `take_replies`.
-pub struct Terminal {}
+///
+/// The viewport is the part that is shown: `size().rows` rows, normally the
+/// live screen. `scroll_viewport` moves it back over scrollback. While it is
+/// scrolled back it stays on the lines it shows as new output arrives, until
+/// those lines fall off the far end of scrollback. Scrollback belongs to the
+/// main screen: while the child uses the alternate screen, as full-screen
+/// programs do, the viewport stays on the live screen.
+pub struct Terminal {
+    interpreter: Interpreter,
+    emulator: Emulator,
+    /// The cursor as of the last `take_damage`.
+    drawn_cursor: Cursor,
+}
 
 impl Terminal {
-    /// A blank terminal of the given size with the default scrollback limit.
+    /// A blank terminal of the given size with the default scrollback limit
+    /// of 10,000 lines. A size of zero columns or rows is treated as one.
     pub fn new(size: Size) -> Self {
-        todo!()
+        Self::with_scrollback(size, DEFAULT_SCROLLBACK)
+    }
+
+    /// A blank terminal of the given size that keeps at most `lines` lines of
+    /// scrollback. With zero, nothing that scrolls off the screen is kept.
+    pub fn with_scrollback(size: Size, lines: usize) -> Self {
+        let emulator = Emulator::new(size, lines);
+        Self {
+            interpreter: Interpreter::new(),
+            drawn_cursor: emulator.cursor(),
+            emulator,
+        }
     }
 
     /// Applies output from the child process. Never fails: malformed or
     /// unsupported sequences are ignored. A sequence may be split across calls
     /// at any byte.
     pub fn advance(&mut self, bytes: &[u8]) {
-        todo!()
+        self.interpreter.advance(&mut self.emulator, bytes);
     }
 
-    /// Changes the grid size, keeping as much content as fits.
+    /// Changes the grid size, keeping as much content as fits. A size of zero
+    /// columns or rows is treated as one.
+    ///
+    /// Lines are not rewrapped. Narrowing cuts every line off at the new
+    /// width, in scrollback too, and what is cut off does not come back.
+    /// Removing rows drops the rows below the cursor first and then moves
+    /// lines from the top into scrollback, so the cursor's row stays on
+    /// screen. Adding rows brings lines back from scrollback, and adds blank
+    /// rows at the bottom once scrollback is empty. The alternate screen has
+    /// no scrollback: lines that leave its top are gone.
     pub fn resize(&mut self, size: Size) {
-        todo!()
+        self.emulator.resize(size);
     }
 
+    /// The grid size. Never zero in either dimension.
     pub fn size(&self) -> Size {
-        todo!()
+        self.emulator.size()
     }
 
     /// The cells of viewport row `row`, where 0 is the top row currently
-    /// shown. Always exactly `size().cols` long.
+    /// shown. Always exactly `size().cols` long. A row below the viewport
+    /// reads as blank.
     pub fn row(&self, row: u16) -> &[Cell] {
-        todo!()
+        self.emulator.screen().visible_row(row.into())
     }
 
+    /// True when the line on viewport row `row` was too long for the row and
+    /// continues on the row below, rather than ending with a line break. Text
+    /// copied from two such rows belongs together without a newline between.
+    pub fn row_wrapped(&self, row: u16) -> bool {
+        self.emulator.screen().visible_row_wrapped(row.into())
+    }
+
+    /// The cursor's place in the viewport.
     pub fn cursor(&self) -> Cursor {
-        todo!()
+        self.emulator.cursor()
     }
 
     /// Returns the rows changed since the previous call and clears the record.
+    ///
+    /// A row counts as changed when its cells may have changed, when the
+    /// viewport moved, and when the cursor arrived on it, left it or changed
+    /// its look, so redrawing these rows and the cursor is enough to bring
+    /// the picture up to date. A new terminal and one that was just resized
+    /// report every row.
     pub fn take_damage(&mut self) -> Damage {
-        todo!()
+        let cursor = self.cursor();
+        let previous = mem::replace(&mut self.drawn_cursor, cursor);
+        let screen = self.emulator.screen_mut();
+        if cursor != previous {
+            for cursor in [previous, cursor] {
+                if cursor.visible {
+                    screen.mark_visible(cursor.row.into());
+                }
+            }
+        }
+        Damage {
+            rows: screen.take_dirty(),
+        }
     }
 
     /// Returns the bytes queued for the child process and clears the queue.
+    ///
+    /// The queue holds answers to the few questions the terminal answers:
+    /// whether it is there, where the cursor is, what kind of terminal it is.
+    /// Text supplied by the child is never sent back to it. The queue is
+    /// small; answers that do not fit because nobody took the earlier ones
+    /// are dropped.
     pub fn take_replies(&mut self) -> Vec<u8> {
-        todo!()
+        self.emulator.take_replies()
     }
 
     /// The bytes a key press sends to the child process. Depends on the modes
     /// the child has set, such as application cursor keys. Empty when the key
     /// sends nothing.
+    ///
+    /// Follows xterm. Alt puts an escape before what the key would otherwise
+    /// send, except on the keys that have a place for modifiers in their own
+    /// sequence. A key pressed with Super sends nothing, and neither does a
+    /// function key above F20.
     pub fn encode_key(&self, key: Key, mods: Mods) -> Vec<u8> {
-        todo!()
+        input::encode_key(key, mods, self.emulator.application_cursor_keys())
     }
 
     /// The bytes that pasting `text` sends to the child process, wrapped in
     /// bracketed-paste markers when the child asked for them.
+    ///
+    /// Line breaks are sent as carriage returns, as the Enter key is. The
+    /// marker that ends a bracketed paste is removed wherever it occurs in
+    /// `text`, so pasted text cannot end the paste early and pass the rest
+    /// of itself off as typed.
     pub fn encode_paste(&self, text: &str) -> Vec<u8> {
-        todo!()
+        input::encode_paste(text, self.emulator.bracketed_paste())
     }
 
     /// The window title set by the child process; empty if it never set one.
+    /// Contains no control characters.
     pub fn title(&self) -> &str {
-        todo!()
+        self.emulator.title()
     }
 
     /// Moves the viewport through scrollback. Positive `lines` moves back into
     /// history, negative moves toward the live screen. Clamped at both ends.
+    /// Does nothing while the child uses the alternate screen.
     pub fn scroll_viewport(&mut self, lines: i32) {
-        todo!()
+        self.emulator.screen_mut().scroll_viewport(lines);
     }
 
     /// Returns the viewport to the live screen.
     pub fn scroll_to_bottom(&mut self) {
-        todo!()
+        self.emulator.screen_mut().scroll_to_bottom();
     }
 }
