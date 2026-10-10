@@ -281,6 +281,21 @@ pub(super) mod tests {
         assert!(panes.close(TIMEOUT), "a shell outlived its pane");
     }
 
+    /// Applies output in slices, as an event loop does: on every wake, and
+    /// without waiting for one while some is left, until `done` says so.
+    /// Fails the test if that takes longer than `TIMEOUT`.
+    fn pump_until(panes: &mut Panes, shells: &Shells, done: impl Fn(&Panes) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !done(panes) {
+            assert!(Instant::now() < deadline, "timed out waiting for output");
+            if !panes.has_output() {
+                panes.woken(shells.wake());
+            }
+            shells.wakes.try_iter().for_each(|pane| panes.woken(pane));
+            panes.pump(Duration::from_millis(4), |_| {});
+        }
+    }
+
     #[test]
     fn panes_are_started_with_ids_that_count_up_and_the_size_asked_for() {
         let (mut panes, _shells) = panes();
@@ -366,22 +381,16 @@ pub(super) mod tests {
         }
         assert_eq!(turns, [flooding, quiet]);
 
-        // However long the flood goes on, what the other prints is applied.
-        let marked = |panes: &Panes| {
-            let rows = rows(panes.get(quiet).unwrap());
-            rows.iter().any(|row| row == "marker-5")
-        };
-        let deadline = Instant::now() + TIMEOUT;
-        while !marked(&panes) {
-            assert!(Instant::now() < deadline, "the flood held up the marker");
-            if !panes.has_output() {
-                panes.woken(shells.wake());
+        // However long the flood goes on, what the other prints is applied,
+        // and so is the flood.
+        let shows = |pane: PaneId, line: &'static str| {
+            move |panes: &Panes| {
+                let rows = rows(panes.get(pane).unwrap());
+                rows.iter().any(|row| row == line)
             }
-            shells.wakes.try_iter().for_each(|pane| panes.woken(pane));
-            panes.pump(Duration::from_millis(4), |_| {});
-        }
-        let flooded = rows(panes.get(flooding).unwrap());
-        assert!(flooded.iter().any(|row| row == "flood-line"));
+        };
+        pump_until(&mut panes, &shells, shows(quiet, "marker-5"));
+        pump_until(&mut panes, &shells, shows(flooding, "flood-line"));
         assert!(!panes.get(flooding).unwrap().has_exited());
         close(panes);
     }
