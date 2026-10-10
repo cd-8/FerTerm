@@ -183,9 +183,13 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
-/// What starts the shell of every pane: `shell`, in the directory the
-/// program was started in, with a reader thread that wakes the event loop
-/// through `waker`.
+/// What starts the shell of every pane: `shell`, with a reader thread that
+/// wakes the event loop through `waker`.
+///
+/// Every shell starts in the directory the program was started in. A split
+/// does not start where the shell beside it is: a terminal learns of that
+/// directory only from a shell that reports it, and nothing here reads such
+/// reports yet.
 fn spawner(shell: Shell, waker: EventLoopProxy<Wake>) -> Spawn {
     Box::new(move |id, size| {
         let waker = waker.clone();
