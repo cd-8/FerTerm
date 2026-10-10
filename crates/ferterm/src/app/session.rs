@@ -1900,6 +1900,14 @@ mod tests {
         session.execute(Command::NextTab);
         assert_eq!(tabs(&mut session), named(["build [NORMAL]", "logs"], 0));
         assert_eq!(session.title(), "build [NORMAL]");
+
+        // The names are worked out again only once the session has been
+        // told of something that may have changed them.
+        let terminal = pane_mut(&mut session).terminal_mut();
+        terminal.advance(b"\x1b]0;tests\x07");
+        assert_eq!(session.title(), "build [NORMAL]");
+        session.execute(Command::Cancel);
+        assert_eq!(session.title(), "tests [NORMAL]");
         close(session);
     }
 
