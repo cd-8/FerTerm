@@ -1,4 +1,4 @@
-# FerTerm plan
+﻿# FerTerm plan
 
 FerTerm is a terminal emulator written in Rust. It hosts a shell over a PTY and
 draws the result in its own window.
@@ -31,11 +31,11 @@ calls outward. When the terminal has to answer the shell, it queues the bytes an
 the app drains them.
 
 ```
-keys ─► keymap ─┬─ bound ───► Command ─► app (panes, modes, layout)
-                └─ unbound ─► Terminal::encode_key ─► PTY ─► shell
+keys â”€â–º keymap â”€â”¬â”€ bound â”€â”€â”€â–º Command â”€â–º app (panes, modes, layout)
+                â””â”€ unbound â”€â–º Terminal::encode_key â”€â–º PTY â”€â–º shell
 
-shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(bytes)
-                                                    └─► grid + damage ─► renderer
+shell â”€â–º PTY reader thread â”€(bounded channel)â”€â–º Terminal::advance(bytes)
+                                                    â””â”€â–º grid + damage â”€â–º renderer
 ```
 
 ### Modules
@@ -81,11 +81,11 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 ## Milestones
 
 - [x] **M0 Scaffold.** Workspace, the two crates, the shared types every module builds against.
-- [ ] **M1 Building blocks**, built in parallel:
-  - [ ] Core: `Terminal` with grid, cursor, colours, erase, scrolling, scrollback, alternate screen, resize, key encoding. Tested by feeding bytes and checking the grid.
-  - [ ] PTY: spawn a shell under ConPTY, read, write, resize, notice exit.
-  - [ ] Render: draw cells into a pixel buffer with a glyph cache.
-  - [ ] Input: `Command`, `Mode`, and a keymap with multi-key sequences.
+- [x] **M1 Building blocks**, built in parallel:
+  - [x] Core: `Terminal` with grid, cursor, colours, erase, scrolling, scrollback, alternate screen, resize, key encoding. Tested by feeding bytes and checking the grid.
+  - [x] PTY: spawn a shell under ConPTY, read, write, resize, notice exit.
+  - [x] Render: draw cells into a pixel buffer with a glyph cache.
+  - [x] Input: `Command`, `Mode`, and a keymap with multi-key sequences.
 - [ ] **M2 One usable pane.** `app` wires the blocks into a window running a shell.
 - [ ] **M3 Normal mode.** Scrollback movement, selection and copy, paste, search.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
