@@ -50,8 +50,9 @@ pub struct PaneView<'a> {
     /// pane, from the pane's own top-left cell, and its prompt takes the
     /// pane's bottom row.
     pub overlay: &'a Overlay,
-    /// The keyboard is in this pane. Its cursor is drawn as the shell asks,
-    /// and that of any other pane as an outline.
+    /// The keyboard is in this pane. Its cursor is drawn as the shell asks
+    /// and that of any other pane as an outline, and the lines between the
+    /// panes are in the theme's accent where they run along this one.
     pub focused: bool,
 }
 
