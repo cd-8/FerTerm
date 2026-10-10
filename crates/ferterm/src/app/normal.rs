@@ -5,9 +5,11 @@
 //!
 //! - `motion`: where each motion leads, and with that what a position, a
 //!   line of text and a word are.
+//! - `search`: the next occurrence from the cursor, and those in view.
 //! - `view`: which lines are on show, and so where on the screen a point is.
 
 mod motion;
+mod search;
 mod view;
 
 /// What the tests of this module and of its parts start from.
