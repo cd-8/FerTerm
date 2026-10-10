@@ -29,7 +29,7 @@ mod session;
 mod window;
 
 use std::ffi::OsString;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferterm_core::Size;
 use winit::application::ApplicationHandler;
@@ -51,6 +51,12 @@ const INITIAL_GRID: Size = Size::new(100, 30);
 
 /// How long shell output is applied before other events get their turn.
 const SLICE: Duration = Duration::from_millis(4);
+
+/// How long output that has just been applied in full is left to gather
+/// before more is applied. A shell printing line after line would otherwise
+/// wake the event loop for every one of them, which costs far more than
+/// applying the line does.
+const GATHER: Duration = Duration::from_millis(2);
 
 /// How long to wait for the shell to be gone before exiting regardless. A
 /// shell that was still starting when its terminal closed is given five
@@ -164,6 +170,10 @@ struct Ui {
     /// The pane has output to apply: its reader thread said so, or the last
     /// slice ended with some left.
     output_waiting: bool,
+    /// When output may next be applied. A pump that empties the queue puts
+    /// this a moment ahead, so that what follows gathers into one batch; a
+    /// pump that runs out of time clears it, to go on without delay.
+    gather_until: Option<Instant>,
     /// The window does not show the latest state and no redraw has been
     /// asked for yet.
     redraw_wanted: bool,
@@ -195,6 +205,7 @@ impl Ui {
             view,
             modifiers: ModifiersState::empty(),
             output_waiting: false,
+            gather_until: None,
             redraw_wanted: true,
         })
     }
@@ -277,9 +288,7 @@ impl Ui {
     /// meanwhile are handled between two slices, so Ctrl+C is never stuck
     /// behind the flood it is meant to stop.
     fn settle(&mut self, event_loop: &ActiveEventLoop) {
-        if self.output_waiting {
-            self.output_waiting = self.session.pane_mut().pump(SLICE);
-        }
+        self.apply_output();
         if self.session.is_over() {
             self.view.hide();
             leave(event_loop);
@@ -297,22 +306,43 @@ impl Ui {
             .set_ime_allowed(self.session.mode() == Mode::Insert);
         self.redraw_wanted |= self.session.pane_mut().take_changed() || self.view.is_stale();
 
-        let mut flow = if self.output_waiting {
-            ControlFlow::Poll
-        } else {
-            ControlFlow::Wait
-        };
-        if self.redraw_wanted {
-            match self.view.next_frame() {
-                None => {
-                    self.view.request_redraw();
-                    self.redraw_wanted = false;
-                }
-                // The next slice of output comes first, without waiting.
-                Some(_) if self.output_waiting => {}
-                Some(frame) => flow = ControlFlow::WaitUntil(frame),
-            }
+        // A redraw that has to wait for the next frame is a time to wake up
+        // at; one that does not is asked for now.
+        let frame = self.redraw_wanted.then(|| self.view.next_frame()).flatten();
+        if self.redraw_wanted && frame.is_none() {
+            self.view.request_redraw();
+            self.redraw_wanted = false;
         }
+        let flow = match (self.output_waiting, self.gather_until) {
+            // More output is queued than fitted in the slice: come straight
+            // back, once the events that arrived meanwhile are handled.
+            (true, None) => ControlFlow::Poll,
+            (true, Some(gathered)) => {
+                ControlFlow::WaitUntil(frame.map_or(gathered, |frame| frame.min(gathered)))
+            }
+            // With nothing due, sleep until an event arrives.
+            (false, _) => frame.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        };
         event_loop.set_control_flow(flow);
+    }
+
+    /// Applies a slice of the output that is waiting, unless it arrived so
+    /// soon after the last that it is left to gather.
+    fn apply_output(&mut self) {
+        if !self.output_waiting {
+            return;
+        }
+        if self
+            .gather_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return;
+        }
+        self.output_waiting = self.session.pane_mut().pump(SLICE);
+        self.gather_until = if self.output_waiting {
+            None
+        } else {
+            Some(Instant::now() + GATHER)
+        };
     }
 }
