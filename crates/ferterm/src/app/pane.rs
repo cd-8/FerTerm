@@ -254,12 +254,9 @@ impl Pane {
 
     /// Writes to the shell's input.
     ///
-    /// This blocks while the shell is not reading its input and the pipe to
-    /// it is full, and a shell stops reading once nobody consumes its output,
-    /// which is this same thread's job. A key press or an answer to a query
-    /// is a few bytes and cannot fill the pipe. Paste (M3) can: it must not
-    /// write a large buffer from the main thread this way, or it deadlocks
-    /// against a full output queue.
+    /// This never blocks, however much is written and whether or not the
+    /// shell is reading its input: the PTY keeps the bytes in memory until
+    /// the shell takes them. A paste may be written whole.
     fn write(&mut self, bytes: &[u8]) {
         // Fails once the shell has exited, which `pump` reports.
         let _ = self.pty.write_all(bytes);
