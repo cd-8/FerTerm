@@ -6,6 +6,7 @@ mod emulator;
 mod row;
 mod screen;
 mod scrollback;
+mod sgr;
 mod tabs;
 
 #[cfg(test)]

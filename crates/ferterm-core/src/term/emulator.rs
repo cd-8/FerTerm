@@ -14,6 +14,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::charset::{Charset, Charsets};
 use super::screen::Screen;
+use super::sgr::Pen;
 use super::tabs::TabStops;
 use super::{Cursor, CursorShape};
 use crate::{Cell, Size};
@@ -24,6 +25,7 @@ pub(super) struct Emulator {
     region: Region,
     tabs: TabStops,
     charsets: Charsets,
+    pen: Pen,
     modes: Modes,
     shape: CursorShape,
     /// The character printed most recently, which `repeat` prints again.
@@ -88,6 +90,7 @@ impl Emulator {
             },
             tabs: TabStops::new(screen.cols()),
             charsets: Charsets::default(),
+            pen: Pen::default(),
             modes: Modes::default(),
             shape: CursorShape::default(),
             last_printed: None,
@@ -177,23 +180,23 @@ impl Emulator {
     /// cursor.
     fn put(&mut self, c: char, width: usize) {
         let cols = self.screen.cols();
+        if width > cols {
+            return;
+        }
         if self.cursor.wrap_pending {
             self.wrap();
         }
         // The cursor is always on the page, so only a double-width character
         // can fail to fit in what is left of the row.
         if self.cursor.col + width > cols {
-            if !self.modes.autowrap || width > cols {
+            if !self.modes.autowrap {
                 return;
             }
             self.wrap();
         }
 
         let Position { row, col, .. } = self.cursor;
-        let cell = Cell {
-            ch: c,
-            ..Cell::default()
-        };
+        let cell = self.pen.cell(c);
         let blank = self.blank();
         let insert = self.modes.insert;
         let line = self.screen.row_mut(row);
@@ -221,9 +224,16 @@ impl Emulator {
         self.index();
     }
 
+    /// Changes the colours and attributes of what is printed from now on,
+    /// as the parameters of an SGR sequence say. Each item is a parameter
+    /// followed by its sub-parameters.
+    pub fn select_graphic_rendition<'a>(&mut self, params: impl IntoIterator<Item = &'a [u16]>) {
+        self.pen.apply(params);
+    }
+
     /// The cell that erased and newly exposed areas are filled with.
     fn blank(&self) -> Cell {
-        Cell::default()
+        self.pen.blank()
     }
 }
 

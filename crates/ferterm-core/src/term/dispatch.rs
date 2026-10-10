@@ -100,6 +100,7 @@ impl Perform for Performer<'_> {
                 3 => emulator.clear_all_tab_stops(),
                 _ => {}
             },
+            ([], 'm') => emulator.select_graphic_rendition(params.iter()),
             ([], 'r') => {
                 let bottom = args.number(1).checked_sub(1).map(usize::from);
                 emulator.set_scroll_region(args.count(0) - 1, bottom);

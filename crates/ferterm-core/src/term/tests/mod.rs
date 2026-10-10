@@ -6,6 +6,7 @@ mod erase;
 mod movement;
 mod printing;
 mod scrolling;
+mod sgr;
 
 use crate::{Attrs, Size, Terminal};
 
