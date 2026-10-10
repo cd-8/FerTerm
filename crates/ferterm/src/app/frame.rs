@@ -27,8 +27,9 @@ use crate::render::{Canvas, Fonts, Renderer, Theme};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overlay {
     /// Where a block cursor is drawn, as (column, row), over whatever is
-    /// there. The shell's cursor is then not drawn, wherever it is. `None`
-    /// draws the shell's cursor as usual.
+    /// there and over all of a double-width character. The shell's cursor is
+    /// then not drawn, wherever it is. `None` draws the shell's cursor as
+    /// usual.
     pub cursor: Option<(u16, u16)>,
     /// Runs of cells drawn highlighted, in any order. Where runs overlap,
     /// the strongest kind is the one shown: `CurrentMatch` before `Match`
@@ -268,9 +269,15 @@ impl Frame {
             mark(rows.saturating_sub(1));
         }
 
-        if *overlay != self.shown {
-            self.shown.clone_from(overlay);
-        }
+        // Copied part by part, into the memory the overlay before it used.
+        let Overlay {
+            cursor,
+            highlights,
+            prompt,
+        } = overlay;
+        self.shown.cursor = *cursor;
+        self.shown.highlights.clone_from(highlights);
+        self.shown.prompt.clone_from(prompt);
     }
 
     /// The picture as of the last [`Frame::draw`]: `width() * height()`

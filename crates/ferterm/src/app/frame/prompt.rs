@@ -41,8 +41,8 @@ impl PromptLine {
         // A character without a width of its own counts here and then takes
         // no cell, so text full of those is cut shorter than it had to be.
         let shown = |c: &char| !c.is_control();
-        let last = text.char_indices().rev().filter(|(_, c)| shown(c));
-        let start = last.take(usize::from(limit)).last();
+        let backwards = text.char_indices().rev().filter(|(_, c)| shown(c));
+        let start = backwards.take(usize::from(limit)).last();
         let tail = start.map_or("", |(start, _)| &text[start..]);
 
         // Back to the first column and rid of the line before, then the text.
