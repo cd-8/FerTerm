@@ -39,6 +39,7 @@
 //! of the newest line with anything on it: the rows below a shell's prompt
 //! are often blank, and they are not where the output ends.
 
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 use ferterm_core::{Attrs, Cell, Point, Terminal};
@@ -132,15 +133,14 @@ enum Step {
 
 /// A position that can step to the one after it and the one before it in
 /// reading order, from the first cell held to the last.
-#[derive(Clone, Copy)]
 struct Walker<'a> {
     terminal: &'a Terminal,
     /// The numbers of the first line held and of the last.
     first: u64,
     last: u64,
     line: u64,
-    /// The cells of `line`.
-    cells: &'a [Cell],
+    /// The cells of `line`, read once for all the steps along it.
+    cells: Cow<'a, [Cell]>,
     col: usize,
 }
 
@@ -156,7 +156,7 @@ impl<'a> Walker<'a> {
             first: held.start,
             last: held.end - 1,
             line,
-            cells: terminal.line(line),
+            cells: Cow::from(terminal.line(line)),
             col: usize::from(point.col),
         }
     }
@@ -193,7 +193,7 @@ impl<'a> Walker<'a> {
         }
         let wrapped = self.terminal.line_wrapped(self.line);
         self.line += 1;
-        self.cells = self.terminal.line(self.line);
+        self.cells = Cow::from(self.terminal.line(self.line));
         self.col = 0;
         Some(if wrapped { Step::Within } else { Step::Break })
     }
@@ -209,7 +209,7 @@ impl<'a> Walker<'a> {
             return None;
         }
         self.line -= 1;
-        self.cells = self.terminal.line(self.line);
+        self.cells = Cow::from(self.terminal.line(self.line));
         self.col = self.position_at(self.cells.len() - 1);
         let wrapped = self.terminal.line_wrapped(self.line);
         Some(if wrapped { Step::Within } else { Step::Break })
@@ -269,10 +269,10 @@ fn word_edge<'a>(from: Point, terminal: &'a Terminal, step: Stepper<'a>) -> Poin
     }
     let word = walker.class();
     loop {
-        let mut next = walker;
-        match step(&mut next) {
-            Some(Step::Within) if next.class() == word => walker = next,
-            _ => return walker.point(),
+        let reached = walker.point();
+        match step(&mut walker) {
+            Some(Step::Within) if walker.class() == word => {}
+            _ => return reached,
         }
     }
 }
