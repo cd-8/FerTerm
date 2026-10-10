@@ -22,6 +22,9 @@
 //! command. Turning them into a theme, a keymap, fonts and a shell is the
 //! app's work, as is deciding where the warnings are shown.
 //!
+//! `docs/config.example.toml` is the file's reference: every key at its
+//! default with what it takes. The tests hold it to the code.
+//!
 //! The parts, by what each knows:
 //!
 //! - `settings`: what can be set, and every default.

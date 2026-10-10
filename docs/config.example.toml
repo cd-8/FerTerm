@@ -1,0 +1,161 @@
+# FerTerm configuration: every setting, set to its default.
+#
+# FerTerm looks for its settings in
+#
+#   Windows          %APPDATA%\ferterm\config.toml
+#   Linux and macOS  $XDG_CONFIG_HOME/ferterm/config.toml, or
+#                    ~/.config/ferterm/config.toml when that is not set
+#
+# and runs with the values below when there is no file, so a copy of this
+# file changes nothing. Keep only the lines you want to change.
+#
+# The file is TOML (https://toml.io). A mistake in it never stops FerTerm
+# from starting. A table or key that FerTerm does not know is ignored, and a
+# value that a key cannot take leaves that key at its default; each gets a
+# warning that names its line, and the rest of the file still applies. Only
+# a file that is not valid TOML is left out as a whole.
+#
+# A Windows path is best written in single quotes, 'C:\Fonts\Mono.ttf'. In
+# double quotes each backslash has to be written twice.
+
+[font]
+# The family to draw text in, by its name among the installed fonts: a
+# string, such as "Cascadia Mono". Empty means the platform's usual
+# monospace font.
+family = ""
+# A font file to draw text with in place of an installed family: a string,
+# the path of a .ttf or .otf file. Empty means none. If the file cannot be
+# used, the family is.
+file = ""
+# The size of the text, in pixels on a display at 100% scale: a number from
+# 6 to 72. The commands that change the size stay within the same limits,
+# and reset_font_size returns to this one.
+size = 16
+
+[window]
+# How many characters wide a new window is: a whole number from 20 to 1000.
+columns = 100
+# How many lines of text tall a new window is: a whole number from 5 to 500.
+rows = 30
+
+[scrollback]
+# How many lines that have scrolled off the top of the screen each pane
+# keeps: a whole number from 0 to 100000. With 0 none are kept.
+lines = 10000
+
+[shell]
+# The program that runs in every pane: a string, either a path or a file
+# name to look for on the PATH. Empty means the platform's usual shell,
+# which on Windows is PowerShell.
+program = ""
+# What is passed to the program: an array of strings, one for each
+# argument, as in ["-NoLogo", "-NoProfile"].
+args = []
+
+# Each of these is a colour written as "#RRGGBB": two hexadecimal digits
+# each for red, green and blue.
+[colors]
+# Text that asks for no colour of its own.
+foreground = "#CCCCCC"
+# What lies behind text that asks for no background of its own.
+background = "#0C0C0C"
+# The cursor.
+cursor = "#FFFFFF"
+# What selected text is tinted with.
+selection = "#2C54A4"
+# What lies behind text that a search found.
+search_match = "#C19C00"
+# The same for the one match the search is at.
+current_match = "#FF9E3B"
+# The strip along the top of the window, behind its tabs and its buttons.
+strip = "#1A1A1A"
+# The titles in the strip and the icons of its buttons.
+strip_text = "#A6A6A6"
+# What lies behind the close button while the pointer is on it.
+close_hover = "#C42B1C"
+# The lines between the panes of a window and between its tabs.
+separator = "#3A3A3A"
+# What marks the pane and the tab that the keyboard is in.
+accent = "#4C9AE8"
+
+# The sixteen colours that programs ask for by number: eight colours, then
+# the bright variant of each. Each is a colour written as "#RRGGBB".
+[colors.ansi]
+black = "#0C0C0C"           # 0
+red = "#C50F1F"             # 1
+green = "#13A10E"           # 2
+yellow = "#C19C00"          # 3
+blue = "#0037DA"            # 4
+magenta = "#881798"         # 5
+cyan = "#3A96DD"            # 6
+white = "#CCCCCC"           # 7
+bright_black = "#767676"    # 8
+bright_red = "#E74856"      # 9
+bright_green = "#16C60C"    # 10
+bright_yellow = "#F9F1A5"   # 11
+bright_blue = "#3B78FF"     # 12
+bright_magenta = "#B4009E"  # 13
+bright_cyan = "#61D6D6"     # 14
+bright_white = "#F2F2F2"    # 15
+
+# Key bindings.
+#
+# FerTerm comes with bindings for every command. The three tables below
+# change them, one table for each mode, and are empty by default. A line in
+# a table is a key sequence in quotes and what becomes of it:
+#
+#   "ctrl+shift+t" = "new_tab"   the keys run the command, in place of
+#                                whatever they ran before
+#   "Z Z" = "unbind"             the keys are not bound any more: in insert
+#                                mode they go to the shell again, in the
+#                                other modes they do nothing
+#
+# A binding that is wanted in two modes is written in both tables.
+#
+# A key sequence is one or more presses with spaces between them: "G",
+# "g g", "ctrl+w v". A press is any of ctrl+, shift+, alt+ and super+, then
+# a key. The key is a name (space, enter, tab, esc, backspace, up, down,
+# left, right, home, end, pageup, pagedown, insert, delete, f1 to f12) or
+# any other single character, which stands for itself: g, G, $, +. Names
+# are lower case. shift+ goes before a letter or a named key only, as in
+# "ctrl+shift+c" and "shift+tab"; for any other character, write the one
+# that Shift produces: "?" and not "shift+/".
+#
+# A sequence cannot be bound while it is the start of another binding, or
+# another binding is the start of it: "g" and "g g" cannot both be bound,
+# as FerTerm would not know whether to wait for the second g. To bind "g"
+# in normal mode, unbind what starts with it first ("g g", "g t" and
+# "g T"). All the unbinding in a file is done before any of the binding,
+# whatever order the lines are in.
+#
+# The commands:
+#
+#   enter_insert enter_normal enter_visual enter_visual_line cancel
+#   move_left move_down move_up move_right
+#   move_word_forward move_word_backward move_word_end
+#   move_line_start move_line_end move_top move_bottom
+#   scroll_line_up scroll_line_down
+#   scroll_half_page_up scroll_half_page_down
+#   scroll_page_up scroll_page_down
+#   yank copy paste
+#   search_forward search_backward search_next search_previous
+#   split_horizontal split_vertical
+#   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
+#   close_pane
+#   new_tab next_tab previous_tab close_tab
+#   increase_font_size decrease_font_size reset_font_size
+#   quit
+
+# Insert mode: keys go to the shell, except the few that are bound.
+[keys.insert]
+# "ctrl+shift+t" = "new_tab"
+
+# Normal mode: keys run commands and move a cursor over the screen and the
+# scrollback.
+[keys.normal]
+# "ctrl+w z" = "close_pane"
+# "Z Z" = "unbind"
+
+# Visual mode: normal mode with a selection.
+[keys.visual]
+# "ctrl+j" = "scroll_line_down"

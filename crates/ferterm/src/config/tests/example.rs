@@ -1,0 +1,152 @@
+//! Tests that hold `docs/config.example.toml` to the code it documents.
+
+use crate::command::Command;
+use crate::config::document::{self, Entry, Table, Value};
+use crate::config::layout::tests::every_key;
+use crate::config::layout::{self, Takes};
+use crate::config::{Settings, read};
+
+/// The file's reference, which users copy from.
+const EXAMPLE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/config.example.toml"
+));
+
+/// The example is every setting at its default, so reading it must change
+/// nothing. A default changed in the code and not in the example, or the
+/// other way round, fails here.
+#[test]
+fn the_example_file_gives_the_defaults_without_a_warning() {
+    let (settings, warnings) = read::read(EXAMPLE);
+    let warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(warnings, [] as [&str; 0]);
+    assert_eq!(settings, Settings::default());
+}
+
+/// The entry of the example at a path of keys.
+fn example_entry<'a>(root: &'a Table, path: &[&str]) -> Option<&'a Entry> {
+    let (last, tables) = path.split_last()?;
+    let mut table = root;
+    for name in tables {
+        match &table.0.iter().find(|entry| entry.key == *name)?.item.value {
+            Value::Table(inner) => table = inner,
+            _ => return None,
+        }
+    }
+    table.0.iter().find(|entry| entry.key == *last)
+}
+
+/// A setting added to the code and not to the example fails here.
+#[test]
+fn the_example_file_sets_every_key() {
+    let root = document::parse(EXAMPLE).unwrap();
+    for (path, takes) in every_key(layout::ROOT) {
+        let entry = example_entry(&root, &path)
+            .unwrap_or_else(|| panic!("the example does not set `{}`", path.join(".")));
+        let is_table = matches!(entry.item.value, Value::Table(_));
+        let takes_table = matches!(takes, Takes::Table(_) | Takes::Bindings(_));
+        assert_eq!(is_table, takes_table, "`{}`", path.join("."));
+    }
+}
+
+/// The comment lines right above line `index`, as one line of text.
+fn comment_above(lines: &[&str], index: usize) -> String {
+    let mut words = Vec::new();
+    for line in lines[..index].iter().rev() {
+        let Some(comment) = line.trim_start().strip_prefix('#') else {
+            break;
+        };
+        words.splice(0..0, comment.split_whitespace());
+    }
+    words.join(" ")
+}
+
+/// Every key has a comment that says what it is, and what the key takes is
+/// in the words the warnings use: either above the key, or once above its
+/// table for all the keys in it. A limit changed in the code and not in
+/// the example fails here.
+#[test]
+fn the_example_file_says_what_every_key_takes() {
+    let root = document::parse(EXAMPLE).unwrap();
+    let lines: Vec<&str> = EXAMPLE.lines().collect();
+    let line_of = |at: usize| document::position(EXAMPLE, at).0 - 1;
+    for (path, takes) in every_key(layout::ROOT) {
+        let name = path.join(".");
+        let entry = example_entry(&root, &path).unwrap();
+        let line = line_of(entry.key_at);
+        if matches!(takes, Takes::Table(_) | Takes::Bindings(_)) {
+            // Its own header, or that of the first table within it.
+            let header = lines[line];
+            assert!(
+                header == format!("[{name}]") || header.starts_with(&format!("[{name}.")),
+                "`{name}` is first met in `{header}`, not in a header of its own"
+            );
+            continue;
+        }
+        let above = comment_above(&lines, line);
+        let beside = lines[line]
+            .split_once('#')
+            .map_or("", |(_, comment)| comment);
+        assert!(
+            !above.is_empty() || !beside.trim().is_empty(),
+            "`{name}` has no comment"
+        );
+
+        let table = example_entry(&root, &path[..path.len() - 1]).unwrap();
+        let above_table = comment_above(&lines, line_of(table.key_at));
+        let expected = takes.expected();
+        assert!(
+            above.contains(&expected) || above_table.contains(&expected),
+            "`{name}` takes {expected}, which the example does not say"
+        );
+    }
+}
+
+/// The commands the example lists: the words of the indented comment lines
+/// under "The commands:".
+fn example_commands() -> Vec<&'static str> {
+    let listed = EXAMPLE
+        .lines()
+        .skip_while(|line| *line != "# The commands:")
+        .skip(2)
+        .map_while(|line| line.strip_prefix("#   "));
+    listed.flat_map(str::split_whitespace).collect()
+}
+
+/// A command added, renamed or removed and not in the example fails here.
+#[test]
+fn the_example_file_lists_every_command() {
+    let names: Vec<&str> = Command::ALL.iter().map(|command| command.name()).collect();
+    assert_eq!(example_commands(), names);
+}
+
+/// The bindings the example shows commented out, under each table of
+/// bindings, are ones that work.
+#[test]
+fn the_bindings_the_example_shows_are_read_without_a_warning() {
+    // `# "keys" = "command"` at the start of a line, and no other comment.
+    let binding = |line: &'static str| {
+        let shown = line.strip_prefix("# ")?;
+        (shown.starts_with('"') && shown.contains("\" = \"")).then_some(shown)
+    };
+    let uncommented: Vec<&str> = EXAMPLE
+        .lines()
+        .map(|line| binding(line).unwrap_or(line))
+        .collect();
+    let (settings, warnings) = read::read(&uncommented.join("\n"));
+    assert_eq!(warnings, []);
+    let shown: Vec<(&str, Option<&str>)> = settings
+        .keys
+        .iter()
+        .map(|binding| (binding.keys.as_str(), binding.command.map(Command::name)))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Z Z", None),
+            ("ctrl+shift+t", Some("new_tab")),
+            ("ctrl+w z", Some("close_pane")),
+            ("ctrl+j", Some("scroll_line_down")),
+        ]
+    );
+}

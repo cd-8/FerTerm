@@ -1,5 +1,7 @@
 //! Tests of loading a file from disk.
 
+mod example;
+
 use std::fs;
 use std::path::PathBuf;
 
