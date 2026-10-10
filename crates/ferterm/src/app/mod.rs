@@ -12,7 +12,10 @@
 //! - `keys`: how winit describes a key press, and the traps in that.
 //! - `line`: how many cells a line of text takes, and what it is cut down to
 //!   where there are fewer.
-//! - `frame`: the pixels, and which of them a change to the terminal touches.
+//! - `strip`: the strip along the top of the window that stands in for a
+//!   title bar: what is in it, where, and how it looks.
+//! - `frame`: the pixels, where the strip and the cells are in them, and
+//!   which of them a change touches.
 //! - `window`: the window and the surface that puts a frame on the screen.
 //!
 //! This file is the event loop that connects them, and it decides when things
@@ -32,6 +35,7 @@ mod line;
 mod normal;
 mod pane;
 mod session;
+mod strip;
 mod window;
 
 use std::ffi::OsString;
