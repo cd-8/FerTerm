@@ -828,6 +828,66 @@ fn a_canvas_with_no_pixels_accepts_drawing() {
     }
 }
 
+/// Numbers that look random but are the same on every run, so that a failure
+/// can be reproduced.
+struct Dice(u64);
+
+impl Dice {
+    /// A number in `0..bound`.
+    fn below(&mut self, bound: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 32) as u32 % bound
+    }
+
+    fn pick<T: Copy>(&mut self, choices: &[T]) -> T {
+        choices[self.below(choices.len() as u32) as usize]
+    }
+
+    /// A position near a small canvas or, now and then, as far from it as
+    /// positions go.
+    fn position(&mut self) -> i32 {
+        match self.below(8) {
+            0 => self.pick(&[i32::MIN, i32::MIN + 1, i32::MAX - 1, i32::MAX]),
+            _ => self.below(140) as i32 - 70,
+        }
+    }
+}
+
+#[test]
+fn no_cells_at_any_position_on_any_canvas_cause_a_panic() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let mut dice = Dice(0x2545_F491_4F6C_DD1D);
+    let chars = [' ', 'a', 'W', 'j', '|', 'é', '→', '漢', '\0', '\u{10ffff}'];
+    let shapes = [CursorShape::Block, CursorShape::Underline, CursorShape::Bar];
+    for _ in 0..3000 {
+        let (width, height) = (dice.below(50), dice.below(50));
+        // The buffer may hold fewer or more pixels than the size given for it.
+        let length = (width * height + dice.below(60)).saturating_sub(dice.below(60));
+        let mut pixels = vec![UNTOUCHED; length as usize];
+        let mut canvas = Canvas::new(&mut pixels, width, height);
+
+        // Any mixture of attributes, including ones that never occur together.
+        let any_cell = |dice: &mut Dice| Cell {
+            ch: dice.pick(&chars),
+            fg: Color::Indexed(dice.below(256) as u8),
+            bg: Color::Indexed(dice.below(256) as u8),
+            attrs: Attrs::from_bits_truncate(dice.below(1 << 9) as u16),
+        };
+        let cells: Vec<Cell> = (0..dice.below(12)).map(|_| any_cell(&mut dice)).collect();
+        let under_cursor = any_cell(&mut dice);
+
+        renderer.draw_cells(&mut canvas, dice.position(), dice.position(), &cells);
+        let (x, y, shape) = (dice.position(), dice.position(), dice.pick(&shapes));
+        renderer.draw_cursor(&mut canvas, x, y, &under_cursor, shape);
+        let (width, height) = (dice.below(100), dice.below(100));
+        canvas.fill(dice.position(), dice.position(), width, height, RED);
+    }
+}
+
 #[test]
 fn drawing_the_same_run_again_gives_the_same_pixels() {
     let Some(mut renderer) = renderer() else {
