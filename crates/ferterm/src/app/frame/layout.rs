@@ -2,6 +2,7 @@
 
 use ferterm_core::Size;
 
+use super::super::area::Area;
 use super::super::strip::{Metrics, Part};
 
 /// The space left blank around the grid on a display at 100% scale, in
@@ -44,6 +45,16 @@ pub enum Target {
     Strip(Part),
     /// Everything below the strip: the terminal and the space around it.
     Terminal,
+}
+
+/// A rectangle of pixels of the window: `width` by `height` of them, the
+/// top-left one at (left, top).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Where everything is in a window of one size, at one display scale, with
@@ -111,7 +122,6 @@ impl Layout {
     /// The width and height in pixels of the smallest window that holds
     /// `grid` cells.
     pub fn size_for(&self, grid: Size) -> (u32, u32) {
-        let span = |cells: u16, cell: u32| u32::from(cells).saturating_mul(cell);
         let around = self.above_grid() + self.pad_bottom;
         let width = span(grid.cols, self.cell_width).saturating_add(2 * self.pad_sides);
         let height = span(grid.rows, self.cell_height).saturating_add(around);
@@ -126,6 +136,64 @@ impl Layout {
     /// Where the top edge of row `row` of the grid is.
     pub fn row_top(&self, row: u16) -> i32 {
         offset(self.above_grid(), row, self.cell_height)
+    }
+
+    /// The part of `area` that is on the grid. That may be none of it, which
+    /// is an area without columns or without rows.
+    pub fn on_grid(&self, area: Area) -> Area {
+        let grid = self.grid_size();
+        let (col, row) = (area.col.min(grid.cols), area.row.min(grid.rows));
+        let (cols, rows) = (grid.cols - col, grid.rows - row);
+        Area::new(col, row, area.cols.min(cols), area.rows.min(rows))
+    }
+
+    /// Where the cell at column `col` and row `row` of `area` starts, as
+    /// (x, y). The cells of an area are cells of the grid, counted from the
+    /// area's own top-left one, so this is the one mapping from cells to
+    /// pixels whatever the area.
+    pub fn cell(&self, area: Area, col: u16, row: u16) -> (i32, i32) {
+        let (col, row) = (area.col.saturating_add(col), area.row.saturating_add(row));
+        (self.col_left(col), self.row_top(row))
+    }
+
+    /// The pixels the cells of `area` take.
+    pub fn cells(&self, area: Area) -> Rect {
+        let (left, top) = self.cell(area, 0, 0);
+        Rect {
+            left,
+            top,
+            width: span(area.cols, self.cell_width),
+            height: span(area.rows, self.cell_height),
+        }
+    }
+
+    /// Finds the cells of the grid that are in none of `areas`, and calls
+    /// `gap` with the pixels of each stretch of them along a row.
+    ///
+    /// Where the areas cover the grid between them, as the panes of a tab
+    /// and the lines between them do, there is none.
+    pub fn gaps(&self, areas: impl Iterator<Item = Area> + Clone, mut gap: impl FnMut(Rect)) {
+        let grid = self.grid_size();
+        for row in 0..grid.rows {
+            let on_row = areas
+                .clone()
+                .filter(|area| row >= area.row && row - area.row < area.rows);
+            let mut col = 0;
+            while col < grid.cols {
+                let has_col = |area: &Area| col >= area.col && col - area.col < area.cols;
+                if let Some(area) = on_row.clone().find(has_col) {
+                    // On to the cell after it, which is further along.
+                    col = area.col.saturating_add(area.cols);
+                    continue;
+                }
+                // Nothing has this cell, nor those up to the next area.
+                let starts = on_row.clone().map(|area| area.col);
+                let next = starts.filter(|&start| start > col).min();
+                let end = next.map_or(grid.cols, |next| next.min(grid.cols));
+                gap(self.cells(Area::new(col, row, end - col, 1)));
+                col = end;
+            }
+        }
     }
 
     /// What the place at (x, y) is for, or `None` if it is not in the
@@ -195,6 +263,11 @@ impl Layout {
 fn offset(origin: u32, index: u16, cell: u32) -> i32 {
     let offset = u64::from(origin) + u64::from(index) * u64::from(cell);
     i32::try_from(offset).unwrap_or(i32::MAX)
+}
+
+/// How many pixels `cells` cells of `cell` pixels take.
+fn span(cells: u16, cell: u32) -> u32 {
+    u32::from(cells).saturating_mul(cell)
 }
 
 #[cfg(test)]
@@ -274,6 +347,102 @@ mod tests {
             // And no further cell would have fitted.
             assert!(right + 8 + 9 > width && bottom + 4 + 19 > height);
         }
+    }
+
+    #[test]
+    fn the_cells_of_an_area_are_those_of_the_grid_from_its_own_corner() {
+        // A grid of 109 by 34 cells.
+        let layout = layout(1000, 700);
+        let area = Area::new(50, 10, 20, 5);
+        let corner = (layout.col_left(50), layout.row_top(10));
+        assert_eq!(layout.cell(area, 0, 0), corner);
+        let within = (layout.col_left(53), layout.row_top(12));
+        assert_eq!(layout.cell(area, 3, 2), within);
+        let cells = Rect {
+            left: 8 + 50 * 9,
+            top: 38 + 10 * 19,
+            width: 20 * 9,
+            height: 5 * 19,
+        };
+        assert_eq!(layout.cells(area), cells);
+
+        // The whole grid is an area like any other.
+        let whole = Area::of(layout.grid_size());
+        let anywhere = (layout.col_left(7), layout.row_top(9));
+        assert_eq!(layout.cell(whole, 7, 9), anywhere);
+        // Places that cannot be are survived.
+        let far = Area::new(u16::MAX, u16::MAX, u16::MAX, u16::MAX);
+        assert_eq!(layout.cell(far, u16::MAX, 0).0, layout.col_left(u16::MAX));
+        assert_eq!(layout.cells(far).width, 65_535 * 9);
+    }
+
+    #[test]
+    fn an_area_is_cut_off_at_the_edges_of_the_grid() {
+        // A grid of 109 by 34 cells.
+        let layout = layout(1000, 700);
+        let on_grid = |col, row, cols, rows| layout.on_grid(Area::new(col, row, cols, rows));
+        assert_eq!(on_grid(0, 0, 109, 34), Area::new(0, 0, 109, 34));
+        assert_eq!(on_grid(5, 6, 20, 10), Area::new(5, 6, 20, 10));
+        assert_eq!(on_grid(100, 30, 20, 10), Area::new(100, 30, 9, 4));
+        assert_eq!(on_grid(0, 0, u16::MAX, u16::MAX), Area::new(0, 0, 109, 34));
+        // Nothing is left of one that starts outside it.
+        assert_eq!(on_grid(109, 0, 5, 5).cols, 0);
+        assert_eq!(on_grid(0, 34, 5, 5).rows, 0);
+        let far = on_grid(u16::MAX, u16::MAX, u16::MAX, u16::MAX);
+        assert_eq!(far.size(), Size::new(0, 0));
+    }
+
+    #[test]
+    fn the_gaps_are_the_cells_of_the_grid_that_no_area_has() {
+        // A grid of 100 by 30 cells.
+        let layout = layout(916, 612);
+        let gaps = |areas: &[Area]| {
+            let mut found = Vec::new();
+            layout.gaps(areas.iter().copied(), |gap| found.push(gap));
+            found
+        };
+        let cells = |gaps: &[Rect]| -> u32 {
+            let cells = |gap: &Rect| (gap.width / CELL.0) * (gap.height / CELL.1);
+            gaps.iter().map(cells).sum()
+        };
+
+        // Areas that cover the grid between them leave none: three panes
+        // and the two lines between them.
+        let tiled = [
+            Area::new(0, 0, 49, 30),
+            Area::new(49, 0, 1, 30),
+            Area::new(50, 0, 50, 14),
+            Area::new(50, 14, 50, 1),
+            Area::new(50, 15, 50, 15),
+        ];
+        assert_eq!(gaps(&tiled), []);
+        // Nor do areas that overlap or reach beyond the grid.
+        assert_eq!(
+            gaps(&[Area::new(0, 0, 60, 30), Area::new(40, 0, 60, 30)]),
+            []
+        );
+        assert_eq!(gaps(&[Area::new(0, 0, u16::MAX, u16::MAX)]), []);
+
+        // Without the lower right pane, its cells are the gaps, row by row.
+        let lower_right = gaps(&tiled[..4]);
+        assert_eq!(lower_right.len(), 15);
+        assert_eq!(lower_right[0], layout.cells(Area::new(50, 15, 50, 1)));
+        assert_eq!(lower_right[14], layout.cells(Area::new(50, 29, 50, 1)));
+
+        // Around an area in the middle: the rows above it and below it
+        // whole, and its own rows left and right of it.
+        let around = gaps(&[Area::new(10, 2, 5, 2)]);
+        assert_eq!(around.len(), 2 + 4 + 26);
+        assert_eq!(around[1], layout.cells(Area::new(0, 1, 100, 1)));
+        assert_eq!(around[2], layout.cells(Area::new(0, 2, 10, 1)));
+        assert_eq!(around[3], layout.cells(Area::new(15, 2, 85, 1)));
+        assert_eq!(cells(&around), 100 * 30 - 5 * 2);
+
+        // With no areas, or none that has a cell, it is the whole grid.
+        for none in [&[][..], &[Area::new(20, 3, 0, 9), Area::new(7, 7, 4, 0)]] {
+            assert_eq!(cells(&gaps(none)), 100 * 30, "{none:?}");
+        }
+        assert_eq!(cells(&gaps(&[Area::new(u16::MAX, 0, u16::MAX, 30)])), 3000);
     }
 
     #[test]
