@@ -333,8 +333,11 @@ impl Output {
             match self.read_what_there_is(buf, *waited) {
                 Ok(Some(len)) => return Ok(len),
                 Ok(None) => {
+                    // Measured, because a sleep can take a good deal longer
+                    // than it was asked to.
+                    let asleep = Instant::now();
                     thread::sleep(OUTPUT_POLL);
-                    *waited += OUTPUT_POLL;
+                    *waited += asleep.elapsed();
                 }
                 // `child_is_gone` has interrupted a wait in the pipe. The next
                 // attempt does not wait there.
