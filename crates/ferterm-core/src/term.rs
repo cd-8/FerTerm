@@ -1,4 +1,17 @@
 //! The terminal state machine.
+//!
+//! `Terminal` is the only way in. Behind it, each submodule keeps one kind of
+//! knowledge to itself:
+//!
+//! - `dispatch`: which bytes ask for which control function. The only user of
+//!   the `vte` crate.
+//! - `emulator`: what each control function does.
+//! - `screen`: where lines live and which are on show: the two pages,
+//!   scrollback, the viewport, damage.
+//! - `row`: a line of cells, and how double-width characters stay whole.
+//! - `scrollback`: the bounded history.
+//! - `sgr`, `charset`, `tabs`: the pen, the character sets, the tab stops.
+//! - `input`: what keys and pastes send to the child.
 
 mod charset;
 mod dispatch;
@@ -112,7 +125,7 @@ impl Terminal {
     ///
     /// Lines are not rewrapped. Narrowing cuts every line off at the new
     /// width, in scrollback too, and what is cut off does not come back.
-    /// Removing rows drops blank space below the cursor first and then moves
+    /// Removing rows drops the rows below the cursor first and then moves
     /// lines from the top into scrollback, so the cursor's row stays on
     /// screen. Adding rows brings lines back from scrollback, and adds blank
     /// rows at the bottom once scrollback is empty.

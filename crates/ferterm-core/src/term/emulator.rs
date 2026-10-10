@@ -20,6 +20,7 @@ use super::tabs::TabStops;
 use super::{Cursor, CursorShape};
 use crate::{Cell, Size};
 
+/// The state that control functions act on, and the functions themselves.
 pub(super) struct Emulator {
     screen: Screen,
     cursor: Position,
@@ -215,9 +216,7 @@ impl Emulator {
         }
         // How far the lines of the main page and of the alternate page moved.
         let shifts = [self.screen.resize(cols, rows, self.cursor.row), 0];
-        self.cursor = self
-            .cursor
-            .after_resize(shifts[self.page()], rows, cols);
+        self.cursor = self.cursor.after_resize(shifts[self.page()], rows, cols);
         for (saved, shift) in self.saved.iter_mut().zip(shifts) {
             if let Some(saved) = saved {
                 saved.position = saved.position.after_resize(shift, rows, cols);
@@ -431,10 +430,7 @@ impl Emulator {
     /// top of the scroll region and the cursor stays inside the region.
     pub fn goto(&mut self, row: usize, col: usize) {
         let row = if self.modes.origin {
-            self.region
-                .top
-                .saturating_add(row)
-                .min(self.region.bottom)
+            self.region.top.saturating_add(row).min(self.region.bottom)
         } else {
             row
         };
@@ -550,14 +546,14 @@ pub(super) enum Extent {
 /// blank cell; nothing here moves the cursor off its row.
 impl Emulator {
     pub fn erase_display(&mut self, extent: Extent) {
-        let (row, rows, cols) = (self.cursor.row, self.screen.rows(), self.screen.cols());
-        let other_rows = match extent {
-            Extent::ToEnd => row + 1..rows,
-            Extent::ToStart => 0..row,
-            Extent::Whole => 0..rows,
-        };
-        for row in other_rows {
-            self.erase(row, 0..cols);
+        let (above, below) = (0..self.cursor.row, self.cursor.row + 1..self.screen.rows());
+        match extent {
+            Extent::ToEnd => self.erase_rows(below),
+            Extent::ToStart => self.erase_rows(above),
+            Extent::Whole => {
+                self.erase_rows(above);
+                self.erase_rows(below);
+            }
         }
         self.erase_line(extent);
     }
@@ -620,6 +616,12 @@ impl Emulator {
     /// Forgets the lines that have scrolled off the screen.
     pub fn clear_scrollback(&mut self) {
         self.screen.clear_history();
+    }
+
+    fn erase_rows(&mut self, rows: Range<usize>) {
+        for row in rows {
+            self.erase(row, 0..self.screen.cols());
+        }
     }
 
     fn erase(&mut self, row: usize, cols: Range<usize>) {

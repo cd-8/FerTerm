@@ -12,6 +12,8 @@ use super::row::Row;
 use super::scrollback::Scrollback;
 use crate::Cell;
 
+/// The two pages, scrollback, the viewport over them and the record of which
+/// viewport rows changed. All rows, wherever they are, are `cols` cells long.
 pub(super) struct Screen {
     cols: usize,
     /// The page being drawn on, top to bottom. Never empty.
