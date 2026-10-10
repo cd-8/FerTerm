@@ -188,11 +188,6 @@ impl Session {
         &self.pane
     }
 
-    /// The shell this session is about: to pump, resize and draw.
-    pub fn pane_mut(&mut self) -> &mut Pane {
-        &mut self.pane
-    }
-
     /// Whether the terminal's picture may have changed since this was last
     /// asked, as [`Pane::take_changed`] tells it. The overlay is not part of
     /// that: compare [`Session::overlay`] with the one that was drawn.

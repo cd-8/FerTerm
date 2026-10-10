@@ -7,6 +7,8 @@
 //! - `pane`: how a shell's output gets from its PTY into a terminal, on which
 //!   thread, and how the shell is ended.
 //! - `session`: the modes, the key bindings and what every command does.
+//! - `normal`: the cursor of normal mode, its selection and its search,
+//!   worked out from the terminal alone.
 //! - `keys`: how winit describes a key press, and the traps in that.
 //! - `frame`: the pixels, and which of them a change to the terminal touches.
 //! - `window`: the window and the surface that puts a frame on the screen.
@@ -18,7 +20,7 @@
 //! ```text
 //! key press ─► keys::translate ─► Session::key_press ─► command, or bytes to the shell
 //!
-//! reader thread ─► Wake ─► Pane::pump, a slice at a time ─► redraw, once per frame
+//! reader thread ─► Wake ─► Session::pump, a slice at a time ─► redraw, once per frame
 //! ```
 
 mod args;
@@ -40,12 +42,11 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
 
-use self::frame::Overlay;
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::session::{DEFAULT_FONT_PX, Session};
 use self::window::View;
-use crate::command::{Command, Mode};
+use crate::command::Command;
 use crate::pty::Shell;
 
 /// The grid a new window is sized for.
@@ -215,7 +216,7 @@ impl Ui {
     /// A reader thread reports that `pane` has something to pump.
     fn woken(&mut self, pane: PaneId) {
         // There is one pane. With several, this is where `pane` picks one.
-        if pane == self.session.pane_mut().id() {
+        if pane == self.session.pane().id() {
             self.output_waiting = true;
         }
     }
@@ -236,11 +237,10 @@ impl Ui {
                 self.fit_terminal();
             }
             WindowEvent::RedrawRequested => {
-                let overlay = self.overlay();
-                let pane = self.session.pane_mut();
-                self.view.draw(pane.terminal_mut(), &overlay);
+                let (terminal, overlay) = self.session.picture();
+                self.view.draw(terminal, overlay);
                 // Whatever had changed is on the screen now.
-                pane.take_changed();
+                self.session.take_changed();
                 self.redraw_wanted = false;
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -263,14 +263,7 @@ impl Ui {
     /// show a terminal of the wrong size for a frame.
     fn fit_terminal(&mut self) {
         let grid = self.view.grid_size();
-        self.session.pane_mut().resize(grid);
-    }
-
-    /// What the window shows over the terminal. Nothing yet: the session will
-    /// supply it once it has a normal mode, whose cursor, selection, search
-    /// matches and prompt this is for.
-    fn overlay(&self) -> Overlay {
-        Overlay::default()
+        self.session.resize(grid);
     }
 
     /// Handles a key going down, repeats included.
@@ -310,15 +303,14 @@ impl Ui {
         self.view.set_font_px(self.session.font_px());
         self.fit_terminal();
         self.view.set_title(&self.session.title());
-        // Key presses belong to the bindings outside insert mode, not to an
-        // input method.
-        self.view
-            .set_ime_allowed(self.session.mode() == Mode::Insert);
+        // An input method composes text. Where key presses are not text but
+        // belong to the bindings, it would only swallow them.
+        self.view.set_ime_allowed(self.session.takes_text());
         // An overlay that the window does not show yet is as good a reason to
-        // draw as a terminal that changed.
-        let overlay = self.overlay();
-        self.redraw_wanted |=
-            self.session.pane_mut().take_changed() || self.view.is_stale(&overlay);
+        // draw as a terminal that changed. The session hands out the one it
+        // has unless something changed, so asking costs nothing.
+        let changed = self.session.take_changed();
+        self.redraw_wanted |= changed || self.view.is_stale(self.session.overlay());
 
         // A redraw that has to wait for the next frame is a time to wake up
         // at; one that does not is asked for now.
@@ -352,7 +344,7 @@ impl Ui {
         {
             return;
         }
-        self.output_waiting = self.session.pane_mut().pump(SLICE);
+        self.output_waiting = self.session.pump(SLICE);
         self.gather_until = if self.output_waiting {
             None
         } else {
