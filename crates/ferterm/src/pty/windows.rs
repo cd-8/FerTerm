@@ -788,6 +788,7 @@ fn invalid_input(message: &'static str) -> io::Error {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::windows::io::AsRawHandle;
     use std::process;
     use std::sync::Weak;
     use std::sync::mpsc::RecvTimeoutError;
@@ -798,7 +799,7 @@ mod tests {
     };
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFO, FreeConsole, GetConsoleScreenBufferInfo, GetStdHandle,
-        STD_OUTPUT_HANDLE,
+        STD_OUTPUT_HANDLE, SetConsoleMode,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetExitCodeProcess, GetProcessId,
@@ -1166,6 +1167,34 @@ mod tests {
         read_to_end(reader);
     }
 
+    /// Text in which no stretch looks like another: the numbers from zero up.
+    /// A part of it that is lost, repeated or out of place shows.
+    fn counting() -> impl Iterator<Item = u8> {
+        (0u32..).flat_map(|number| format!("{number} ").into_bytes())
+    }
+
+    /// How much input the echoing child is sent. Its echo alone is far more
+    /// than the buffers on the way back hold.
+    const ECHOED_INPUT: usize = 256 * 1024;
+
+    #[test]
+    fn input_written_in_pieces_arrives_complete_and_in_order() {
+        let helper = "echo_the_input_when_run_as_a_child";
+        let (pty, reader) = spawn(&this_binary_running(helper, &[]));
+        let mut input: Vec<u8> = counting().take(ECHOED_INPUT).collect();
+        input.push(b'\r');
+        // All of it is written before any of the echo is read, the way a paste
+        // is.
+        let _pty = write_without_waiting(pty, input, 1000);
+
+        let output = read_to_end(reader);
+        let verdict = output.rfind('<').map_or("", |start| &output[start..]);
+        assert!(
+            verdict.starts_with(&format!("<{ECHOED_INPUT} bytes in order>")),
+            "{verdict:?}"
+        );
+    }
+
     #[test]
     fn writes_are_accepted_and_discarded_once_the_child_has_exited() {
         let (mut pty, reader) = spawn(&shell("cmd.exe", &["/c", "echo", "bye"]));
@@ -1446,6 +1475,48 @@ mod tests {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Not a test of its own: run as a PTY child, it prints back what it is
+    /// sent, up to the first Enter. Then it says how much that was and whether
+    /// it was the start of `counting`.
+    #[test]
+    fn echo_the_input_when_run_as_a_child() {
+        if child_arguments().is_none() {
+            return;
+        }
+        let stdin = io::stdin();
+        // SAFETY: the handle is this process's standard input and stays open.
+        // A mode of zero makes reads return input as it arrives, unedited and
+        // without the console echoing it.
+        assert_ne!(
+            unsafe { SetConsoleMode(stdin.as_raw_handle(), 0) },
+            0,
+            "the input is not a console"
+        );
+
+        let mut input = stdin.lock();
+        let mut expected = counting();
+        let mut count = 0;
+        let mut buf = [0; 4096];
+        loop {
+            let len = input.read(&mut buf).unwrap();
+            assert!(len > 0, "the input ended");
+            for &byte in &buf[..len] {
+                // The verdict gets a line to itself: the terminal breaks up
+                // text that runs past the end of a row.
+                if byte == b'\r' {
+                    println!("\n<{count} bytes in order>");
+                    return;
+                }
+                if expected.next() != Some(byte) {
+                    println!("\n<byte {count} is out of order>");
+                    return;
+                }
+                count += 1;
+            }
+            print!("{}", String::from_utf8_lossy(&buf[..len]));
         }
     }
 
