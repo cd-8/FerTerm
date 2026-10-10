@@ -14,7 +14,7 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::window::Window;
 
-use super::frame::Frame;
+use super::frame::{Frame, Overlay};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
 /// that arrives faster is drawn together.
@@ -146,9 +146,13 @@ impl View {
     }
 
     /// True when the window has to be drawn even if its terminal did not
-    /// change: it is new, or its size, scale or font changed.
-    pub fn is_stale(&self) -> bool {
-        self.frame.is_stale()
+    /// change: it is new, its size, scale or font changed, or `overlay` is
+    /// not the one it was last drawn with.
+    ///
+    /// Ask with the overlay the next draw will be given. That draw makes the
+    /// answer false, so an overlay that changes is drawn once.
+    pub fn is_stale(&self, overlay: &Overlay) -> bool {
+        self.frame.is_stale(overlay)
     }
 
     /// `None` if the window may be drawn now. Otherwise the time to wait
@@ -165,9 +169,11 @@ impl View {
     }
 
     /// Brings the picture up to date with `terminal`, taking its damage, and
-    /// puts it on the screen. Always pass the same terminal.
-    pub fn draw(&mut self, terminal: &mut Terminal) {
-        self.frame.draw(terminal);
+    /// with `overlay` shown over it, and puts it on the screen. Always pass
+    /// the same terminal, and all of the overlay: the view works out what
+    /// changed in it.
+    pub fn draw(&mut self, terminal: &mut Terminal, overlay: &Overlay) {
+        self.frame.draw(terminal, overlay);
         self.drawn = Some(Instant::now());
         // Nothing can be done about a failure but to try again next frame.
         if let Err(error) = self.present() {

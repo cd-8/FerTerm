@@ -39,6 +39,7 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
 
+use self::frame::Overlay;
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::session::{DEFAULT_FONT_PX, Session};
@@ -234,8 +235,9 @@ impl Ui {
                 self.fit_terminal();
             }
             WindowEvent::RedrawRequested => {
+                let overlay = self.overlay();
                 let pane = self.session.pane_mut();
-                self.view.draw(pane.terminal_mut());
+                self.view.draw(pane.terminal_mut(), &overlay);
                 // Whatever had changed is on the screen now.
                 pane.take_changed();
                 self.redraw_wanted = false;
@@ -261,6 +263,13 @@ impl Ui {
     fn fit_terminal(&mut self) {
         let grid = self.view.grid_size();
         self.session.pane_mut().resize(grid);
+    }
+
+    /// What the window shows over the terminal. Nothing yet: the session will
+    /// supply it once it has a normal mode, whose cursor, selection, search
+    /// matches and prompt this is for.
+    fn overlay(&self) -> Overlay {
+        Overlay::default()
     }
 
     /// Handles a key going down, repeats included.
@@ -304,7 +313,11 @@ impl Ui {
         // input method.
         self.view
             .set_ime_allowed(self.session.mode() == Mode::Insert);
-        self.redraw_wanted |= self.session.pane_mut().take_changed() || self.view.is_stale();
+        // An overlay that the window does not show yet is as good a reason to
+        // draw as a terminal that changed.
+        let overlay = self.overlay();
+        self.redraw_wanted |=
+            self.session.pane_mut().take_changed() || self.view.is_stale(&overlay);
 
         // A redraw that has to wait for the next frame is a time to wake up
         // at; one that does not is asked for now.
