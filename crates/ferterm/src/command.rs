@@ -1,1 +1,380 @@
 //! Every user-facing action, and the modes that decide what a key means.
+//!
+//! A [`Command`] is the only way a user action reaches the app. The keymap
+//! produces commands; the config file and the command palette will refer to them
+//! by name. The names are therefore a public interface that has to stay stable.
+//! They are all listed in one place, the `command_names!` table in this file.
+
+use std::fmt;
+use std::str::FromStr;
+
+/// What the keyboard is for at the moment. Each mode has its own key bindings.
+///
+/// Search, hint and palette modes will join this list when they are built.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Mode {
+    /// Keys go to the shell, except the few that are bound.
+    #[default]
+    Insert,
+    /// Keys run commands and move a cursor over the screen and the scrollback.
+    /// Nothing reaches the shell.
+    Normal,
+    /// Normal mode with a selection that stretches from where the mode was
+    /// entered to the cursor. The selection is made of characters or of whole
+    /// lines, depending on the command that entered the mode; both kinds share
+    /// one set of bindings.
+    Visual,
+}
+
+/// One of the four neighbours of a pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Left,
+    Down,
+    Up,
+    Right,
+}
+
+/// Where a cursor motion in normal or visual mode goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Motion {
+    /// One cell to the left.
+    Left,
+    /// One line down.
+    Down,
+    /// One line up.
+    Up,
+    /// One cell to the right.
+    Right,
+    /// To the start of the next word.
+    WordForward,
+    /// To the start of the current word, or of the previous one when already there.
+    WordBackward,
+    /// To the end of the current word, or of the next one when already there.
+    WordEnd,
+    /// To the first cell of the line.
+    LineStart,
+    /// To the last cell of the line.
+    LineEnd,
+    /// To the oldest line of the scrollback.
+    Top,
+    /// To the newest line.
+    Bottom,
+}
+
+/// How far a scroll command moves the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollAmount {
+    Line,
+    HalfPage,
+    Page,
+}
+
+/// How a split divides a pane. The names describe the dividing line, as in vim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Axis {
+    /// A horizontal divider: the new pane goes below (vim's `:split`).
+    Horizontal,
+    /// A vertical divider: the new pane goes to the right (vim's `:vsplit`).
+    Vertical,
+}
+
+/// An action the user can ask for.
+///
+/// Every value has a stable name ([`Command::name`]) that parses back to it
+/// (`FromStr`), and [`Command::ALL`] lists them all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Command {
+    /// Switch to the given mode. Entering visual mode this way starts a
+    /// selection of characters at the cursor.
+    EnterMode(Mode),
+    /// Switch to visual mode with a selection of whole lines.
+    EnterVisualLine,
+    /// Drop the selection and anything else that is half done, staying in the
+    /// current mode.
+    Cancel,
+
+    /// Move the cursor of normal mode. In visual mode the selection follows.
+    Move(Motion),
+    /// Scroll the view towards older output.
+    ScrollUp(ScrollAmount),
+    /// Scroll the view towards newer output.
+    ScrollDown(ScrollAmount),
+
+    /// Copy the selection to the clipboard and return to normal mode.
+    Yank,
+    /// Copy the selection to the clipboard without changing mode.
+    Copy,
+    /// Send the clipboard contents to the shell.
+    Paste,
+
+    /// Start typing a pattern to search for after the cursor.
+    SearchForward,
+    /// Start typing a pattern to search for before the cursor.
+    SearchBackward,
+    /// Jump to the next match, in the direction of the current search.
+    SearchNext,
+    /// Jump to the previous match, against the direction of the current search.
+    SearchPrevious,
+
+    /// Divide the focused pane and start a shell in the new half.
+    Split(Axis),
+    /// Move the focus to the neighbouring pane in the given direction.
+    FocusPane(Direction),
+    /// Close the focused pane and end its shell.
+    ClosePane,
+
+    /// Open a tab with one pane and switch to it.
+    NewTab,
+    /// Switch to the tab after the current one, wrapping around.
+    NextTab,
+    /// Switch to the tab before the current one, wrapping around.
+    PreviousTab,
+    /// Close the current tab and every pane in it.
+    CloseTab,
+
+    IncreaseFontSize,
+    DecreaseFontSize,
+    /// Return to the configured font size.
+    ResetFontSize,
+
+    /// Close every tab and exit.
+    Quit,
+}
+
+/// Gives every command its name. The list is written once and yields the three
+/// things that have to agree: `Command::ALL`, `Command::name`, and through them
+/// parsing. Because `name` is an exhaustive `match` over the rows, a command
+/// value left out of the list fails to compile.
+macro_rules! command_names {
+    ($($name:literal => $variant:ident $(($($argument:tt)+))?,)*) => {
+        impl Command {
+            /// Every command, in the order a list of them should be shown.
+            pub const ALL: &'static [Command] = &[
+                $(Command::$variant $(($($argument)+))?,)*
+            ];
+
+            /// The stable name of the command, as written in a config file and
+            /// shown in the command palette. Parsing the name gives the
+            /// command back.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Command::$variant $(($($argument)+))? => $name,)*
+                }
+            }
+        }
+    };
+}
+
+// Users write these names in their config files: renaming one breaks them.
+command_names! {
+    "enter_insert"          => EnterMode(Mode::Insert),
+    "enter_normal"          => EnterMode(Mode::Normal),
+    "enter_visual"          => EnterMode(Mode::Visual),
+    "enter_visual_line"     => EnterVisualLine,
+    "cancel"                => Cancel,
+
+    "move_left"             => Move(Motion::Left),
+    "move_down"             => Move(Motion::Down),
+    "move_up"               => Move(Motion::Up),
+    "move_right"            => Move(Motion::Right),
+    "move_word_forward"     => Move(Motion::WordForward),
+    "move_word_backward"    => Move(Motion::WordBackward),
+    "move_word_end"         => Move(Motion::WordEnd),
+    "move_line_start"       => Move(Motion::LineStart),
+    "move_line_end"         => Move(Motion::LineEnd),
+    "move_top"              => Move(Motion::Top),
+    "move_bottom"           => Move(Motion::Bottom),
+
+    "scroll_line_up"        => ScrollUp(ScrollAmount::Line),
+    "scroll_line_down"      => ScrollDown(ScrollAmount::Line),
+    "scroll_half_page_up"   => ScrollUp(ScrollAmount::HalfPage),
+    "scroll_half_page_down" => ScrollDown(ScrollAmount::HalfPage),
+    "scroll_page_up"        => ScrollUp(ScrollAmount::Page),
+    "scroll_page_down"      => ScrollDown(ScrollAmount::Page),
+
+    "yank"                  => Yank,
+    "copy"                  => Copy,
+    "paste"                 => Paste,
+
+    "search_forward"        => SearchForward,
+    "search_backward"       => SearchBackward,
+    "search_next"           => SearchNext,
+    "search_previous"       => SearchPrevious,
+
+    "split_horizontal"      => Split(Axis::Horizontal),
+    "split_vertical"        => Split(Axis::Vertical),
+    "focus_pane_left"       => FocusPane(Direction::Left),
+    "focus_pane_down"       => FocusPane(Direction::Down),
+    "focus_pane_up"         => FocusPane(Direction::Up),
+    "focus_pane_right"      => FocusPane(Direction::Right),
+    "close_pane"            => ClosePane,
+
+    "new_tab"               => NewTab,
+    "next_tab"              => NextTab,
+    "previous_tab"          => PreviousTab,
+    "close_tab"             => CloseTab,
+
+    "increase_font_size"    => IncreaseFontSize,
+    "decrease_font_size"    => DecreaseFontSize,
+    "reset_font_size"       => ResetFontSize,
+
+    "quit"                  => Quit,
+}
+
+impl FromStr for Command {
+    type Err = UnknownCommand;
+
+    /// Parses a name as returned by [`Command::name`]. The match is exact.
+    fn from_str(name: &str) -> Result<Self, UnknownCommand> {
+        Command::ALL
+            .iter()
+            .copied()
+            .find(|command| command.name() == name)
+            .ok_or_else(|| UnknownCommand(name.to_owned()))
+    }
+}
+
+/// The error for a name that no command has. Holds the name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownCommand(pub String);
+
+impl fmt::Display for UnknownCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown command `{}`", self.0)
+    }
+}
+
+impl std::error::Error for UnknownCommand {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn insert_is_the_default_mode() {
+        assert_eq!(Mode::default(), Mode::Insert);
+    }
+
+    #[test]
+    fn every_command_round_trips_through_its_name() {
+        for &command in Command::ALL {
+            assert_eq!(command.name().parse(), Ok(command), "{}", command.name());
+        }
+    }
+
+    #[test]
+    fn names_are_unique_snake_case() {
+        let mut seen = HashSet::new();
+        for &command in Command::ALL {
+            let name = command.name();
+            assert!(seen.insert(name), "`{name}` names two commands");
+            let words: Vec<&str> = name.split('_').collect();
+            assert!(
+                words
+                    .iter()
+                    .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase())),
+                "`{name}` is not snake_case"
+            );
+        }
+    }
+
+    #[test]
+    fn all_lists_each_command_once() {
+        let distinct: HashSet<Command> = Command::ALL.iter().copied().collect();
+        assert_eq!(distinct.len(), Command::ALL.len());
+    }
+
+    /// The names are in users' config files. This list is a tripwire: a rename
+    /// has to be made here too, which is the moment to think about migration.
+    #[test]
+    fn names_are_stable() {
+        let names: Vec<&str> = Command::ALL.iter().map(|command| command.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "enter_insert",
+                "enter_normal",
+                "enter_visual",
+                "enter_visual_line",
+                "cancel",
+                "move_left",
+                "move_down",
+                "move_up",
+                "move_right",
+                "move_word_forward",
+                "move_word_backward",
+                "move_word_end",
+                "move_line_start",
+                "move_line_end",
+                "move_top",
+                "move_bottom",
+                "scroll_line_up",
+                "scroll_line_down",
+                "scroll_half_page_up",
+                "scroll_half_page_down",
+                "scroll_page_up",
+                "scroll_page_down",
+                "yank",
+                "copy",
+                "paste",
+                "search_forward",
+                "search_backward",
+                "search_next",
+                "search_previous",
+                "split_horizontal",
+                "split_vertical",
+                "focus_pane_left",
+                "focus_pane_down",
+                "focus_pane_up",
+                "focus_pane_right",
+                "close_pane",
+                "new_tab",
+                "next_tab",
+                "previous_tab",
+                "close_tab",
+                "increase_font_size",
+                "decrease_font_size",
+                "reset_font_size",
+                "quit",
+            ]
+        );
+    }
+
+    #[test]
+    fn names_carry_their_arguments() {
+        assert_eq!(
+            Command::FocusPane(Direction::Left).name(),
+            "focus_pane_left"
+        );
+        assert_eq!(
+            Command::ScrollUp(ScrollAmount::HalfPage).name(),
+            "scroll_half_page_up"
+        );
+        assert_eq!("enter_visual".parse(), Ok(Command::EnterMode(Mode::Visual)));
+        assert_eq!("split_vertical".parse(), Ok(Command::Split(Axis::Vertical)));
+        assert_eq!("move_word_end".parse(), Ok(Command::Move(Motion::WordEnd)));
+    }
+
+    #[test]
+    fn unknown_name_is_an_error_that_includes_the_name() {
+        let error = "teleport".parse::<Command>().unwrap_err();
+        assert_eq!(error, UnknownCommand("teleport".to_owned()));
+        assert!(error.to_string().contains("teleport"), "{error}");
+    }
+
+    #[test]
+    fn parsing_is_exact() {
+        for name in [
+            "",
+            "Quit",
+            " quit",
+            "quit ",
+            "focus_pane",
+            "focus-pane-left",
+        ] {
+            assert!(name.parse::<Command>().is_err(), "`{name}` parsed");
+        }
+    }
+}

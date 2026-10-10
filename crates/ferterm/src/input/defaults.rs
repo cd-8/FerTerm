@@ -1,0 +1,458 @@
+//! The built-in key bindings.
+//!
+//! The table below is the whole key model. Each row is a binding as a user
+//! would write it in the config file: keys in the notation of `KeyPress`, and
+//! the name of a command.
+
+use super::keymap::Keymap;
+use crate::command::{Command, Mode};
+
+// The modes a row of the table applies to.
+const INSERT: &[Mode] = &[Mode::Insert];
+const NORMAL: &[Mode] = &[Mode::Normal];
+const VISUAL: &[Mode] = &[Mode::Visual];
+/// The modes with a cursor on the screen. They share moving, scrolling and
+/// yanking.
+const CURSOR: &[Mode] = &[Mode::Normal, Mode::Visual];
+const ANY: &[Mode] = &[Mode::Insert, Mode::Normal, Mode::Visual];
+
+/// Modes, keys, command name.
+#[rustfmt::skip]
+const BINDINGS: &[(&[Mode], &str, &str)] = &[
+    // Insert mode leaves the keyboard to the shell. It takes only chords that
+    // no terminal program expects to receive, so in particular not `esc`.
+    (INSERT, "ctrl+shift+space", "enter_normal"),
+    (INSERT, "ctrl+shift+c",     "copy"),
+    (INSERT, "ctrl+shift+v",     "paste"),
+
+    (ANY,    "ctrl+=",           "increase_font_size"),
+    (ANY,    "ctrl+-",           "decrease_font_size"),
+    (ANY,    "ctrl+0",           "reset_font_size"),
+
+    // Modes.
+    (NORMAL, "i",                "enter_insert"),
+    (NORMAL, "a",                "enter_insert"),
+    (NORMAL, "v",                "enter_visual"),
+    (NORMAL, "V",                "enter_visual_line"),
+    (NORMAL, "esc",              "cancel"),
+    (VISUAL, "v",                "enter_normal"),
+    (VISUAL, "esc",              "enter_normal"),
+
+    // Moving the cursor.
+    (CURSOR, "h",                "move_left"),
+    (CURSOR, "j",                "move_down"),
+    (CURSOR, "k",                "move_up"),
+    (CURSOR, "l",                "move_right"),
+    (CURSOR, "left",             "move_left"),
+    (CURSOR, "down",             "move_down"),
+    (CURSOR, "up",               "move_up"),
+    (CURSOR, "right",            "move_right"),
+    (CURSOR, "w",                "move_word_forward"),
+    (CURSOR, "b",                "move_word_backward"),
+    (CURSOR, "e",                "move_word_end"),
+    (CURSOR, "0",                "move_line_start"),
+    (CURSOR, "$",                "move_line_end"),
+    (CURSOR, "home",             "move_line_start"),
+    (CURSOR, "end",              "move_line_end"),
+    (CURSOR, "g g",              "move_top"),
+    (CURSOR, "G",                "move_bottom"),
+
+    // Scrolling.
+    (CURSOR, "ctrl+y",           "scroll_line_up"),
+    (CURSOR, "ctrl+e",           "scroll_line_down"),
+    (CURSOR, "ctrl+u",           "scroll_half_page_up"),
+    (CURSOR, "ctrl+d",           "scroll_half_page_down"),
+    (CURSOR, "ctrl+b",           "scroll_page_up"),
+    (CURSOR, "ctrl+f",           "scroll_page_down"),
+    (CURSOR, "pageup",           "scroll_page_up"),
+    (CURSOR, "pagedown",         "scroll_page_down"),
+
+    // Clipboard.
+    (CURSOR, "y",                "yank"),
+    (NORMAL, "p",                "paste"),
+
+    // Search.
+    (NORMAL, "/",                "search_forward"),
+    (NORMAL, "?",                "search_backward"),
+    (NORMAL, "n",                "search_next"),
+    (NORMAL, "N",                "search_previous"),
+
+    // Panes, behind `ctrl+w` as in vim.
+    (NORMAL, "ctrl+w s",         "split_horizontal"),
+    (NORMAL, "ctrl+w v",         "split_vertical"),
+    (NORMAL, "ctrl+w h",         "focus_pane_left"),
+    (NORMAL, "ctrl+w j",         "focus_pane_down"),
+    (NORMAL, "ctrl+w k",         "focus_pane_up"),
+    (NORMAL, "ctrl+w l",         "focus_pane_right"),
+    (NORMAL, "ctrl+w c",         "close_pane"),
+    (NORMAL, "ctrl+w q",         "close_pane"),
+
+    // Tabs. `g t` and `g T` are vim's. Vim has no keys for opening and closing
+    // a tab; these follow its `ctrl+w T` (move the window to a new tab) and
+    // mirror `ctrl+w c` one size up.
+    (NORMAL, "g t",              "next_tab"),
+    (NORMAL, "g T",              "previous_tab"),
+    (NORMAL, "ctrl+w T",         "new_tab"),
+    (NORMAL, "ctrl+w C",         "close_tab"),
+
+    (NORMAL, "Z Z",              "quit"),
+];
+
+impl Default for Keymap {
+    /// The built-in bindings.
+    fn default() -> Self {
+        // A mistake in the table would panic here. The tests build this keymap,
+        // so such a mistake does not get as far as a user.
+        let mut keymap = Keymap::new();
+        for &(modes, keys, name) in BINDINGS {
+            let command: Command = name
+                .parse()
+                .unwrap_or_else(|error| panic!("default binding `{keys}`: {error}"));
+            for &mode in modes {
+                keymap
+                    .bind(mode, keys, command)
+                    .unwrap_or_else(|error| panic!("default binding `{keys}`: {error}"));
+            }
+        }
+        keymap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::keymap::Outcome;
+    use super::super::press::{KeyPress, parse_sequence};
+    use super::*;
+    use crate::command::{Axis, Direction, Motion, ScrollAmount};
+    use ferterm_core::{Key, Mods};
+    use std::collections::HashSet;
+
+    const TO_NORMAL: Command = Command::EnterMode(Mode::Normal);
+
+    /// What moving and scrolling keys do, in normal and in visual mode.
+    const MOVING_AND_SCROLLING: &[(&str, Command)] = &[
+        ("h", Command::Move(Motion::Left)),
+        ("j", Command::Move(Motion::Down)),
+        ("k", Command::Move(Motion::Up)),
+        ("l", Command::Move(Motion::Right)),
+        ("left", Command::Move(Motion::Left)),
+        ("down", Command::Move(Motion::Down)),
+        ("up", Command::Move(Motion::Up)),
+        ("right", Command::Move(Motion::Right)),
+        ("w", Command::Move(Motion::WordForward)),
+        ("b", Command::Move(Motion::WordBackward)),
+        ("e", Command::Move(Motion::WordEnd)),
+        ("0", Command::Move(Motion::LineStart)),
+        ("$", Command::Move(Motion::LineEnd)),
+        ("home", Command::Move(Motion::LineStart)),
+        ("end", Command::Move(Motion::LineEnd)),
+        ("g g", Command::Move(Motion::Top)),
+        ("G", Command::Move(Motion::Bottom)),
+        ("ctrl+y", Command::ScrollUp(ScrollAmount::Line)),
+        ("ctrl+e", Command::ScrollDown(ScrollAmount::Line)),
+        ("ctrl+u", Command::ScrollUp(ScrollAmount::HalfPage)),
+        ("ctrl+d", Command::ScrollDown(ScrollAmount::HalfPage)),
+        ("ctrl+b", Command::ScrollUp(ScrollAmount::Page)),
+        ("ctrl+f", Command::ScrollDown(ScrollAmount::Page)),
+        ("pageup", Command::ScrollUp(ScrollAmount::Page)),
+        ("pagedown", Command::ScrollDown(ScrollAmount::Page)),
+    ];
+
+    const FONT_SIZE: &[(&str, Command)] = &[
+        ("ctrl+=", Command::IncreaseFontSize),
+        ("ctrl+-", Command::DecreaseFontSize),
+        ("ctrl+0", Command::ResetFontSize),
+    ];
+
+    /// Types a key sequence and returns the outcome of its last press, having
+    /// checked that the presses before it were swallowed.
+    fn type_keys(keymap: &mut Keymap, mode: Mode, keys: &str) -> Outcome {
+        let presses = parse_sequence(keys).unwrap();
+        let (last, prefix) = presses.split_last().unwrap();
+        for &press in prefix {
+            assert_eq!(
+                keymap.feed(mode, press),
+                Outcome::Pending,
+                "`{press}` of `{keys}` in {mode:?}"
+            );
+        }
+        keymap.feed(mode, *last)
+    }
+
+    fn assert_bound(mode: Mode, expected: &[(&str, Command)]) {
+        let mut keymap = Keymap::default();
+        for &(keys, command) in expected {
+            assert_eq!(
+                type_keys(&mut keymap, mode, keys),
+                Outcome::Command(command),
+                "`{keys}` in {mode:?}"
+            );
+            assert!(keymap.pending().is_empty());
+        }
+    }
+
+    fn assert_unbound(mode: Mode, keys: &[&str]) {
+        let mut keymap = Keymap::default();
+        for key in keys {
+            assert_eq!(
+                keymap.feed(mode, key.parse().unwrap()),
+                Outcome::Unbound,
+                "`{key}` in {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_row_overrides_another() {
+        let mut seen = HashSet::new();
+        for &(modes, keys, _) in BINDINGS {
+            for &mode in modes {
+                let presses = parse_sequence(keys).unwrap();
+                assert!(seen.insert((mode, presses)), "`{keys}` twice in {mode:?}");
+            }
+        }
+    }
+
+    /// Keyboard only: there is no other way to reach a command.
+    #[test]
+    fn every_command_has_a_default_binding() {
+        for command in Command::ALL {
+            assert!(
+                BINDINGS.iter().any(|&(_, _, name)| name == command.name()),
+                "nothing is bound to `{}`",
+                command.name()
+            );
+        }
+    }
+
+    #[test]
+    fn insert_mode_chords_match_real_key_events() {
+        let ctrl_shift = Mods::CTRL | Mods::SHIFT;
+        let events = [
+            (KeyPress::new(Key::Char(' '), ctrl_shift), TO_NORMAL),
+            (KeyPress::new(Key::Char('C'), ctrl_shift), Command::Copy),
+            (KeyPress::new(Key::Char('V'), ctrl_shift), Command::Paste),
+            (
+                KeyPress::new(Key::Char('='), Mods::CTRL),
+                Command::IncreaseFontSize,
+            ),
+            (
+                KeyPress::new(Key::Char('-'), Mods::CTRL),
+                Command::DecreaseFontSize,
+            ),
+            (
+                KeyPress::new(Key::Char('0'), Mods::CTRL),
+                Command::ResetFontSize,
+            ),
+        ];
+        let mut keymap = Keymap::default();
+        for (event, command) in events {
+            assert_eq!(
+                keymap.feed(Mode::Insert, event),
+                Outcome::Command(command),
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn insert_mode_leaves_esc_and_ordinary_keys_to_the_shell() {
+        assert_unbound(
+            Mode::Insert,
+            &[
+                "esc",
+                "a",
+                "i",
+                "v",
+                "G",
+                "g",
+                "0",
+                "$",
+                "/",
+                "space",
+                "enter",
+                "tab",
+                "backspace",
+                "up",
+                "ctrl+c",
+                "ctrl+v",
+                "ctrl+d",
+                "ctrl+w",
+                "ctrl+space",
+                "shift+tab",
+                "alt+b",
+            ],
+        );
+    }
+
+    /// Every key under every set of modifiers: only the six chords are taken.
+    #[test]
+    fn insert_mode_binds_nothing_else() {
+        let taken: Vec<(KeyPress, Command)> = [
+            ("ctrl+shift+space", TO_NORMAL),
+            ("ctrl+shift+c", Command::Copy),
+            ("ctrl+shift+v", Command::Paste),
+        ]
+        .iter()
+        .chain(FONT_SIZE)
+        .map(|&(key, command)| (key.parse().unwrap(), command))
+        .collect();
+
+        let named = [
+            Key::Enter,
+            Key::Tab,
+            Key::Backspace,
+            Key::Escape,
+            Key::Up,
+            Key::Down,
+            Key::Left,
+            Key::Right,
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Insert,
+            Key::Delete,
+        ];
+        let keys = (' '..='~')
+            .map(Key::Char)
+            .chain(named)
+            .chain((1..=12).map(Key::F));
+
+        let mut keymap = Keymap::default();
+        let mut commands = 0;
+        for key in keys {
+            for bits in 0..=Mods::all().bits() {
+                let press = KeyPress::new(key, Mods::from_bits_truncate(bits));
+                let expected = match taken.iter().find(|(chord, _)| *chord == press) {
+                    Some(&(_, command)) => Outcome::Command(command),
+                    None => Outcome::Unbound,
+                };
+                let outcome = keymap.feed(Mode::Insert, press);
+                assert_eq!(outcome, expected, "{press}");
+                commands += usize::from(outcome != Outcome::Unbound);
+            }
+        }
+        // Each chord is met once per state of Shift where Shift is dropped
+        // (`C`, `V`, `=`, `-`, `0`) and once where it is kept (space).
+        assert_eq!(commands, 5 * 2 + 1);
+    }
+
+    #[test]
+    fn normal_mode_changes_mode() {
+        assert_bound(
+            Mode::Normal,
+            &[
+                ("i", Command::EnterMode(Mode::Insert)),
+                ("a", Command::EnterMode(Mode::Insert)),
+                ("v", Command::EnterMode(Mode::Visual)),
+                ("V", Command::EnterVisualLine),
+                ("esc", Command::Cancel),
+            ],
+        );
+    }
+
+    #[test]
+    fn normal_mode_moves_and_scrolls() {
+        assert_bound(Mode::Normal, MOVING_AND_SCROLLING);
+    }
+
+    #[test]
+    fn normal_mode_yanks_pastes_and_searches() {
+        assert_bound(
+            Mode::Normal,
+            &[
+                ("y", Command::Yank),
+                ("p", Command::Paste),
+                ("/", Command::SearchForward),
+                ("?", Command::SearchBackward),
+                ("n", Command::SearchNext),
+                ("N", Command::SearchPrevious),
+            ],
+        );
+    }
+
+    #[test]
+    fn normal_mode_manages_panes_and_tabs() {
+        assert_bound(
+            Mode::Normal,
+            &[
+                ("ctrl+w s", Command::Split(Axis::Horizontal)),
+                ("ctrl+w v", Command::Split(Axis::Vertical)),
+                ("ctrl+w h", Command::FocusPane(Direction::Left)),
+                ("ctrl+w j", Command::FocusPane(Direction::Down)),
+                ("ctrl+w k", Command::FocusPane(Direction::Up)),
+                ("ctrl+w l", Command::FocusPane(Direction::Right)),
+                ("ctrl+w c", Command::ClosePane),
+                ("ctrl+w q", Command::ClosePane),
+                ("g t", Command::NextTab),
+                ("g T", Command::PreviousTab),
+                ("ctrl+w T", Command::NewTab),
+                ("ctrl+w C", Command::CloseTab),
+                ("Z Z", Command::Quit),
+            ],
+        );
+    }
+
+    #[test]
+    fn normal_mode_ignores_keys_without_a_meaning() {
+        assert_unbound(
+            Mode::Normal,
+            &["x", "q", "s", "t", "T", "enter", "ctrl+c", "ctrl+shift+c"],
+        );
+    }
+
+    #[test]
+    fn esc_backs_out_of_a_half_typed_sequence() {
+        let mut keymap = Keymap::default();
+        for prefix in ["ctrl+w", "g", "Z"] {
+            assert_eq!(
+                keymap.feed(Mode::Normal, prefix.parse().unwrap()),
+                Outcome::Pending
+            );
+            assert_eq!(
+                keymap.feed(Mode::Normal, "esc".parse().unwrap()),
+                Outcome::Command(Command::Cancel)
+            );
+            assert!(keymap.pending().is_empty());
+        }
+    }
+
+    #[test]
+    fn visual_mode_moves_and_scrolls_like_normal_mode() {
+        assert_bound(Mode::Visual, MOVING_AND_SCROLLING);
+    }
+
+    #[test]
+    fn visual_mode_yanks_and_returns_to_normal() {
+        assert_bound(
+            Mode::Visual,
+            &[("y", Command::Yank), ("esc", TO_NORMAL), ("v", TO_NORMAL)],
+        );
+    }
+
+    #[test]
+    fn visual_mode_binds_nothing_from_the_rest_of_normal_mode() {
+        assert_unbound(
+            Mode::Visual,
+            &["i", "a", "V", "p", "/", "?", "n", "N", "ctrl+w", "Z", "x"],
+        );
+        // `g` is still a prefix, for `g g`, but the tab keys are not behind it.
+        let mut keymap = Keymap::default();
+        assert_eq!(
+            type_keys(&mut keymap, Mode::Visual, "g t"),
+            Outcome::Unbound
+        );
+        assert_eq!(
+            type_keys(&mut keymap, Mode::Visual, "g T"),
+            Outcome::Unbound
+        );
+    }
+
+    #[test]
+    fn font_size_keys_work_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, FONT_SIZE);
+        }
+    }
+}
