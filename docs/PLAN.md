@@ -89,7 +89,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Input: `Command`, `Mode`, and a keymap with multi-key sequences.
 - [x] **M2 One usable pane.** `app` wires the blocks into a window running a shell.
 - [ ] **M3 Normal mode.** Scrollback movement, selection and copy, paste, search.
-  - [ ] Core: line numbers that stay valid while output arrives, the text of a span, search.
+  - [x] Core: line numbers that stay valid while output arrives, the text of a span, search.
   - [x] PTY: writes that never block, so a large paste cannot deadlock.
   - [x] Clipboard: read and write text.
   - [x] Frame: an overlay for the mode's cursor, highlights and a prompt line.
