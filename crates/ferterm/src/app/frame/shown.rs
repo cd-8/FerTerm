@@ -8,19 +8,30 @@ use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
 use super::super::area::Area;
 use super::super::line::Line;
 use super::super::pane::PaneId;
-use super::layout::Layout;
+use super::layout::{Layout, Rect};
 use super::marks::{Mark, Marks};
-use super::{Overlay, PaneView, fill};
-use crate::render::{Canvas, Renderer};
+use super::painted::Painted;
+use super::{Overlay, PaneView};
+use crate::render::{Canvas, Renderer, Rgb};
 
-/// What panes are painted with, which is the same for every pane of a draw:
-/// the pixels, where the cells are in them, and what turns cells into
-/// pixels.
+/// What a draw paints with, which is the same for every pane of it: the
+/// pixels, where the cells are in them, what turns cells into pixels, and
+/// the note of which pixels were painted.
 pub struct Painter<'a, 'pixels> {
     pub renderer: &'a mut Renderer,
     pub canvas: &'a mut Canvas<'pixels>,
     pub layout: &'a Layout,
     pub scratch: &'a mut Scratch,
+    pub painted: &'a mut Painted,
+}
+
+impl Painter<'_, '_> {
+    /// Paints `rect` in `color`, as far as it is in the picture, and notes
+    /// it as painted.
+    pub fn fill(&mut self, rect: Rect, color: Rgb) {
+        fill(self.canvas, rect, color);
+        self.painted.add(rect);
+    }
 }
 
 /// Working memory of a draw, kept from one to the next only to be used
@@ -122,7 +133,8 @@ impl Shown {
     /// pane's area is painted: its rows, and the background where the
     /// terminal has no cells. Otherwise only the rows are that the terminal
     /// reports or where the look of the pane differs from what was drawn.
-    /// Either way no pixel outside the area is touched.
+    /// Either way no pixel outside the area is touched, and what was
+    /// painted is noted with the painter.
     pub fn draw(
         &mut self,
         view: &PaneView<'_>,
@@ -151,6 +163,7 @@ impl Shown {
             canvas,
             layout,
             scratch,
+            painted,
         } = painter;
         let Extent { cols, rows, .. } = extent;
         for row in (0..rows).filter(|&row| scratch.dirty[usize::from(row)]) {
@@ -184,6 +197,14 @@ impl Shown {
             let below = Area::new(area.col, area.row + rows, area.cols, area.rows - rows);
             fill(canvas, layout.cells(right), background);
             fill(canvas, layout.cells(below), background);
+            // With that, every pixel of the area has been painted.
+            painted.add(layout.cells(area));
+        } else {
+            // Of the rows that were painted, as much as the terminal has
+            // cells for.
+            let dirty = (0..rows).filter(|&row| scratch.dirty[usize::from(row)]);
+            let cells = |row| layout.cells(Area::new(area.col, area.row + row, cols, 1));
+            dirty.for_each(|row| painted.add(cells(row)));
         }
 
         self.blank = false;
@@ -281,6 +302,11 @@ fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
     };
     let shell = || Some(terminal.cursor()).filter(|cursor| cursor.visible);
     overlay.cursor.map(block).or_else(shell)
+}
+
+/// Paints `rect` in `color`, as far as it is on the canvas.
+fn fill(canvas: &mut Canvas<'_>, rect: Rect, color: Rgb) {
+    canvas.fill(rect.left, rect.top, rect.width, rect.height, color);
 }
 
 /// Draws `cells` as a row of a pane, each cell highlighted as `marks` has it

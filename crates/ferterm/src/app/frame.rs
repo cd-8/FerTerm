@@ -1,20 +1,26 @@
 //! The picture of the window, kept from one frame to the next: the strip
 //! along its top and the panes below.
 //!
-//! A [`Frame`] owns the pixels and what fills them. Because the pixels
-//! persist, bringing the picture up to date means repainting only what
-//! changed: the strip when it looks different, and of each pane the rows its
-//! terminal reports and those where the pane does not look as it was drawn
-//! before. Nothing here knows about a window: the frame is a block of memory
-//! that something else puts on the screen.
+//! A [`Frame`] knows what the picture shows and paints it, but has no pixels
+//! of its own: it is lent them for the length of a draw, as [`Pixels`], by
+//! whatever puts the picture on the screen. So the picture is in memory
+//! once. The lender says whether the pixels still hold what the frame's last
+//! draw left in them. If they do, bringing the picture up to date means
+//! repainting only what changed: the strip when it looks different, and of
+//! each pane the rows its terminal reports and those where the pane does not
+//! look as it was drawn before. If they do not, all of it is painted. Either
+//! way the draw says which pixels it painted, and those are the ones to put
+//! on the screen. Nothing here knows about a window.
 //!
 //! Where the strip ends, where the cells are and where the lines between
 //! panes run is the knowledge of `layout`, which everything that paints or
 //! tells a place apart asks. What the pixels show of one pane, and so what a
-//! change to it repaints, is that of `shown`.
+//! change to it repaints, is that of `shown`, and which pixels a draw
+//! painted is noted in `painted`.
 
 mod layout;
 mod marks;
+mod painted;
 mod shown;
 
 use std::io;
@@ -22,14 +28,15 @@ use std::ops::RangeInclusive;
 
 use ferterm_core::{Size, Terminal};
 
-pub use self::layout::{Edge, Target};
-use self::layout::{Layout, Rect};
+use self::layout::Layout;
+pub use self::layout::{Edge, Rect, Target};
+use self::painted::Painted;
 use self::shown::{Painter, Scratch, Shown};
 use super::area::Area;
 use super::pane::PaneId;
 use super::strip::{Button, Look, Strip};
 pub use crate::render::HighlightKind;
-use crate::render::{Canvas, Fonts, Renderer, Rgb, Theme};
+use crate::render::{Canvas, Fonts, Renderer, Theme};
 
 /// One pane as the picture should show it, apart from what is in its
 /// terminal.
@@ -91,8 +98,26 @@ pub struct Highlight {
     pub kind: HighlightKind,
 }
 
-/// A pixel buffer showing the window's strip and the panes of a tab, and the
-/// fonts they are drawn in.
+/// The memory a draw paints the picture in, lent to the frame for that draw
+/// and no longer.
+pub struct Pixels<'a> {
+    /// One pixel of `0x00RRGGBB` for each of the picture, in rows from the
+    /// top: [`Frame::width`] times [`Frame::height`] of them. Of a picture
+    /// that does not fit, the rows that do are painted.
+    pub memory: &'a mut [u32],
+    /// The memory holds what the last draw of the same frame left in it,
+    /// and nothing has written to it since. Then a draw paints only what
+    /// has changed.
+    ///
+    /// Say false when in doubt: memory that is new, or was used for
+    /// something else in between, or holds a picture older than the last.
+    /// The draw then paints every pixel, which is always right.
+    pub current: bool,
+}
+
+/// What a window shows, the strip and the panes of a tab, and the fonts
+/// they are drawn in: everything of the picture but its pixels, which are
+/// lent to each draw.
 ///
 /// The strip is along the top. The grid of cells is below it, with a little
 /// space around it that is the theme's background, as is whatever is left
@@ -112,13 +137,12 @@ pub struct Frame {
     scale: f64,
     /// The window is maximised, and so has no edges to resize it by.
     maximized: bool,
-    /// `width * height` pixels in the layout `Canvas` describes, which is
-    /// also the one `softbuffer` presents.
-    pixels: Vec<u32>,
+    /// The size of the picture, in pixels.
     width: u32,
     height: u32,
-    /// The pixels show nothing that can be kept: the next draw paints
-    /// everything, not only what changed.
+    /// Nothing that was painted can be kept, whatever the pixels of the
+    /// next draw hold: there has been no draw yet, or the picture has had
+    /// another size, scale or font since. That draw paints everything.
     stale: bool,
     /// What the pixels show of each pane that was in the last draw, in the
     /// order that draw was given them. A pane that is not in a draw is
@@ -131,13 +155,16 @@ pub struct Frame {
     focus: Option<Area>,
     /// Working memory of a draw.
     scratch: Scratch,
+    /// Which pixels the last draw painted.
+    painted: Painted,
 }
 
 impl Frame {
-    /// A frame without pixels yet, for a display of the given scale, where
-    /// 1.0 is 100%. Its terminals are drawn in the system's monospace font
-    /// at `font_px` pixels per em at 100% scale, and so at more on a display
-    /// of a larger scale. Give it a size with [`Frame::resize`].
+    /// A frame for a picture of no size yet, on a display of the given
+    /// scale, where 1.0 is 100%. Its terminals are drawn in the system's
+    /// monospace font at `font_px` pixels per em at 100% scale, and so at
+    /// more on a display of a larger scale. Give it a size with
+    /// [`Frame::resize`].
     ///
     /// # Errors
     ///
@@ -154,7 +181,6 @@ impl Frame {
             font_px,
             scale,
             maximized: false,
-            pixels: Vec::new(),
             width: 0,
             height: 0,
             stale: true,
@@ -162,6 +188,7 @@ impl Frame {
             separators: Vec::new(),
             focus: None,
             scratch: Scratch::new(),
+            painted: Painted::new(),
         })
     }
 
@@ -198,17 +225,15 @@ impl Frame {
         Ok(())
     }
 
-    /// Changes the size of the picture, in pixels. Either may be zero.
+    /// Changes the size of the picture, in pixels. Either may be zero. The
+    /// next draw is to be lent pixels for a picture of this size, and
+    /// paints all of them.
     pub fn resize(&mut self, width: u32, height: u32) {
         if (width, height) == (self.width, self.height) {
             return;
         }
         self.width = width;
         self.height = height;
-        let len = (width as usize).saturating_mul(height as usize);
-        // New memory and not the old made to fit: what a larger picture
-        // took, that of a maximised window for one, is given back.
-        self.pixels = vec![0; len];
         self.lay_out();
     }
 
@@ -298,24 +323,34 @@ impl Frame {
         self.layout.target_at(x, y, self.maximized, strip)
     }
 
-    /// Brings the picture up to date with the strip as it has been set, with
-    /// `panes`, those of the tab that is shown, each with its terminal,
-    /// whose damage is taken, and with the `separators` between them.
+    /// Brings the picture in `pixels` up to date with the strip as it has
+    /// been set, with `panes`, those of the tab that is shown, each with its
+    /// terminal, whose damage is taken, and with the `separators` between
+    /// them.
     ///
-    /// Only what changed is repainted. The strip is, when its title, its
-    /// marked button or the maximised state is not what was drawn before,
-    /// and then nothing below it is for that. Of a pane, the rows are that
-    /// its terminal reports and those where its overlay or its focus differ
-    /// from the draw before. The frame remembers what it drew of each pane
-    /// by the pane's id, so pass all of every pane's look every time, never
-    /// what changed in it, and always the same terminal for the same id: the
-    /// damage of one says nothing about what the picture shows of another.
+    /// Returns the pixels it painted, as rectangles within the picture,
+    /// none of them empty. No pixel outside them was touched, so they are
+    /// all that is left to put on the screen, and there are none when
+    /// nothing has changed. A few pixels that were not painted may be
+    /// among them, where that keeps the rectangles few.
+    ///
+    /// Only what changed is repainted, as long as the pixels are still
+    /// those of the draw before ([`Pixels::current`]). The strip is, when
+    /// its title, its marked button or the maximised state is not what was
+    /// drawn before, and then nothing below it is for that. Of a pane, the
+    /// rows are that its terminal reports and those where its overlay or
+    /// its focus differ from the draw before. The frame remembers what it
+    /// drew of each pane by the pane's id, so pass all of every pane's look
+    /// every time, never what changed in it, and always the same terminal
+    /// for the same id: the damage of one says nothing about what the
+    /// picture shows of another.
     ///
     /// A pane that was not in the draw before, or had another area in it, is
     /// painted whole, and so is one whose terminal has another size. What a
     /// pane that is gone or has moved leaves uncovered becomes background.
     /// If the picture is new, has been resized or has a new scale or font,
-    /// all of it is painted.
+    /// or the pixels are not those of the draw before, all of it is
+    /// painted.
     ///
     /// Each pane is painted in its own area and nowhere else, and only as
     /// far as that area is on the grid: see [`PaneView::area`].
@@ -329,24 +364,51 @@ impl Frame {
     /// else, and not otherwise.
     pub fn draw<'a>(
         &mut self,
+        pixels: Pixels<'_>,
         panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
         separators: &[Area],
-    ) {
-        let strip_height = self.layout.strip_height().min(self.height);
-        if self.stale || self.strip.is_stale() {
+    ) -> &[Rect] {
+        let Pixels { memory, current } = pixels;
+        let (width, height) = (self.width, self.height);
+        // Nothing can be kept of pixels that are not the picture as it was
+        // last painted, any more than of a picture that has to change all
+        // over.
+        let all = self.stale || !current;
+        self.painted.start(width, height);
+
+        let strip_height = self.layout.strip_height().min(height);
+        if all || self.strip.is_stale() {
             // On a canvas that ends where the strip does, so that whatever
             // the strip draws, nothing of it lands on the panes.
-            let mut canvas = Canvas::new(&mut self.pixels, self.width, strip_height);
+            let mut canvas = Canvas::new(memory, width, strip_height);
             self.strip.draw(&mut canvas);
+            self.painted.add(Rect {
+                left: 0,
+                top: 0,
+                width,
+                height: strip_height,
+            });
         }
 
         let theme = self.renderer.theme();
         let (background, plain, accent) = (theme.background, theme.separator, theme.accent);
         let layout = self.layout;
-        let mut canvas = Canvas::new(&mut self.pixels, self.width, self.height);
-        if self.stale {
-            let below = self.height - strip_height;
-            canvas.fill(0, strip_height as i32, self.width, below, background);
+        let mut canvas = Canvas::new(memory, width, height);
+        let mut painter = Painter {
+            renderer: &mut self.renderer,
+            canvas: &mut canvas,
+            layout: &layout,
+            scratch: &mut self.scratch,
+            painted: &mut self.painted,
+        };
+        if all {
+            let below = Rect {
+                left: 0,
+                top: strip_height as i32,
+                width,
+                height: height - strip_height,
+            };
+            painter.fill(below, background);
             // Nothing of any pane or line is in the pixels now.
             self.panes.clear();
             self.separators.clear();
@@ -358,16 +420,10 @@ impl Frame {
         let lines_moved = separators != self.separators;
         if lines_moved {
             for &old in &self.separators {
-                fill(&mut canvas, layout.line(old, &self.separators), background);
+                painter.fill(layout.line(old, &self.separators), background);
             }
         }
 
-        let mut painter = Painter {
-            renderer: &mut self.renderer,
-            canvas: &mut canvas,
-            layout: &layout,
-            scratch: &mut self.scratch,
-        };
         // The panes this draw has come to are the first `count` of the list,
         // in its order. What is behind them is left from the draw before.
         let (mut count, mut rearranged, mut focus) = (0, lines_moved, None);
@@ -394,16 +450,16 @@ impl Frame {
 
         // Where a pane was and neither a pane nor a separator is now, its
         // picture is still there. Not where everything was just painted.
-        if rearranged && !self.stale {
+        if rearranged && !all {
             let areas = self.panes.iter().map(Shown::area);
             let areas = areas.chain(separators.iter().copied());
-            layout.gaps(areas, |gap| fill(&mut canvas, gap, background));
+            layout.gaps(areas, |gap| painter.fill(gap, background));
         }
         if lines_moved {
             // The cells of a separator may have been a pane's until now.
             for &separator in separators {
                 let cells = layout.cells(layout.on_grid(separator));
-                fill(&mut canvas, cells, background);
+                painter.fill(cells, background);
             }
             self.separators.clear();
             self.separators.extend_from_slice(separators);
@@ -412,20 +468,21 @@ impl Frame {
             // All of every line, and over that the parts along the pane the
             // keyboard is in: those of a draw before are painted over.
             for &separator in separators {
-                fill(&mut canvas, layout.line(separator, separators), plain);
+                painter.fill(layout.line(separator, separators), plain);
             }
             let along = |&separator| layout.line_along(separator, separators, focus?);
             for part in separators.iter().filter_map(along) {
-                fill(&mut canvas, part, accent);
+                painter.fill(part, accent);
             }
             self.focus = focus;
         }
         self.stale = false;
+        self.painted.rects()
     }
 
     /// Works out again where everything is, which is due when the size of
-    /// the picture, the scale or the size of a cell has changed. Nothing the
-    /// pixels show can be kept then.
+    /// the picture, the scale or the size of a cell has changed. Nothing
+    /// that was painted can be kept then.
     fn lay_out(&mut self) {
         self.strip.set_width(self.width);
         let (strip, cell) = (self.strip.metrics(), self.renderer.cell_size());
@@ -433,16 +490,12 @@ impl Frame {
         self.stale = true;
     }
 
-    /// The picture as of the last [`Frame::draw`]: `width() * height()`
-    /// pixels, each `0x00RRGGBB`, in rows from the top.
-    pub fn pixels(&self) -> &[u32] {
-        &self.pixels
-    }
-
+    /// How many pixels wide the picture is.
     pub fn width(&self) -> u32 {
         self.width
     }
 
+    /// How many pixels tall the picture is.
     pub fn height(&self) -> u32 {
         self.height
     }
@@ -457,31 +510,133 @@ fn renderer(font_px: f32, scale: f64) -> io::Result<Renderer> {
     Renderer::new(fonts, font_px, Theme::default()).map_err(io::Error::other)
 }
 
-/// Paints `rect` in `color`, as far as it is on the canvas.
-fn fill(canvas: &mut Canvas<'_>, rect: Rect, color: Rgb) {
-    canvas.fill(rect.left, rect.top, rect.width, rect.height, color);
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::strip::Part;
     use super::layout::Edge;
     use super::*;
     use crate::render::HighlightKind::{CurrentMatch, Match, Selection};
+    use crate::render::Rgb;
     use ferterm_core::Cell;
-    use std::ops::Range;
+    use std::ops::{Deref, DerefMut, Range};
 
     mod scenes;
 
     /// A colour that nothing draws, so a pixel holding it was not repainted.
     const MARK: u32 = 0x00FE_01FD;
 
-    /// A frame at the default font size for a display at 100% scale, or
-    /// `None` after saying why the calling test is skipped: a machine
-    /// without a known font should not fail the tests.
-    fn frame() -> Option<Frame> {
+    /// Another colour that nothing draws: what memory holds that has lost
+    /// the picture.
+    const LOST: u32 = 0x00FD_02FE;
+
+    /// A frame with the memory it draws in, as a window has the two: the
+    /// same memory for every draw, until the picture has another size.
+    ///
+    /// The tests use it as they would the frame, which it stands in for
+    /// wherever one is asked for. Because the memory stays, a test can mark
+    /// every pixel and then see which of them a draw painted. And every
+    /// draw is held to what all of them owe whoever shows the picture,
+    /// which [`Screen::draw`] lists.
+    struct Screen {
+        frame: Frame,
+        /// The picture as the draws so far have left it.
+        pixels: Vec<u32>,
+        /// What the next draw is told of the pixels: that they are those of
+        /// the draw before, unless [`Screen::lose`] has taken those away.
+        current: bool,
+        /// What the last draw said it painted.
+        painted: Vec<Rect>,
+    }
+
+    impl Deref for Screen {
+        type Target = Frame;
+
+        fn deref(&self) -> &Frame {
+            &self.frame
+        }
+    }
+
+    impl DerefMut for Screen {
+        fn deref_mut(&mut self) -> &mut Frame {
+            &mut self.frame
+        }
+    }
+
+    impl Screen {
+        /// Gives the picture another size and other memory with it, as a
+        /// window does. The frame is still told that its pixels are
+        /// current, so that it is the size alone that makes it paint
+        /// everything.
+        fn resize(&mut self, width: u32, height: u32) {
+            if (width, height) != (self.frame.width(), self.frame.height()) {
+                self.frame.resize(width, height);
+                self.pixels = vec![0; (width * height) as usize];
+            }
+        }
+
+        /// Puts something else than the picture in the memory and has the
+        /// next draw told so, as a window does whose surface hands out
+        /// other memory than it did before.
+        fn lose(&mut self) {
+            self.pixels.fill(LOST);
+            self.current = false;
+        }
+
+        /// Draws as [`Frame::draw`] does, in the screen's memory, and fails
+        /// unless the frame gave a true account of the draw: every pixel
+        /// that looks different after it is in a rectangle the frame said
+        /// it painted, every such rectangle has pixels and lies within the
+        /// picture, and no pixel is left of memory that had lost the
+        /// picture.
+        fn draw<'a>(
+            &mut self,
+            panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
+            separators: &[Area],
+        ) {
+            let before = self.pixels.clone();
+            let pixels = Pixels {
+                memory: &mut self.pixels,
+                current: self.current,
+            };
+            let painted = self.frame.draw(pixels, panes, separators).to_vec();
+
+            let (width, height) = (self.frame.width(), self.frame.height());
+            let mut said = vec![false; self.pixels.len()];
+            for rect in &painted {
+                assert!(rect.width > 0 && rect.height > 0, "{rect:?} is empty");
+                assert!(rect.left >= 0 && rect.top >= 0, "{rect:?} starts outside");
+                let (left, top) = (rect.left as u32, rect.top as u32);
+                let (right, bottom) = (left + rect.width, top + rect.height);
+                assert!(right <= width && bottom <= height, "{rect:?} ends outside");
+                for y in top..bottom {
+                    let row = (y * width) as usize;
+                    said[row + left as usize..row + right as usize].fill(true);
+                }
+            }
+            let changed = |at: &usize| self.pixels[*at] != before[*at];
+            if let Some(at) = (0..said.len()).filter(changed).find(|&at| !said[at]) {
+                let (x, y) = (at as u32 % width, at as u32 / width);
+                panic!("the pixel at ({x}, {y}) changed and is not said to be painted");
+            }
+            if !self.current {
+                assert!(none(&self.pixels, LOST), "pixels of no picture are left");
+            }
+            self.painted = painted;
+            self.current = true;
+        }
+    }
+
+    /// A frame at the default font size for a display at 100% scale, with
+    /// memory to draw in, or `None` after saying why the calling test is
+    /// skipped: a machine without a known font should not fail the tests.
+    fn frame() -> Option<Screen> {
         match Frame::new(16.0, 1.0) {
-            Ok(frame) => Some(frame),
+            Ok(frame) => Some(Screen {
+                frame,
+                pixels: Vec::new(),
+                current: true,
+                painted: Vec::new(),
+            }),
             Err(error) => {
                 eprintln!("skipped: {error}");
                 None
@@ -491,7 +646,7 @@ mod tests {
 
     /// A frame of `grid` cells and a few pixels more each way, as a window
     /// usually is, with a blank terminal that fits it.
-    fn frame_of(grid: Size) -> Option<(Frame, Terminal)> {
+    fn frame_of(grid: Size) -> Option<(Screen, Terminal)> {
         let mut frame = frame()?;
         let (width, height) = frame.size_of(grid);
         frame.resize(width + 5, height + 3);
@@ -501,7 +656,7 @@ mod tests {
 
     /// The pane of a frame that shows one: it fills the grid and has the
     /// keyboard.
-    fn alone<'a>(frame: &Frame, overlay: &'a Overlay) -> PaneView<'a> {
+    fn alone<'a>(frame: &Screen, overlay: &'a Overlay) -> PaneView<'a> {
         PaneView {
             id: PaneId(0),
             area: Area::of(frame.grid_size()),
@@ -511,13 +666,13 @@ mod tests {
     }
 
     /// Draws `terminal` as the only pane of `frame`, with `overlay` over it.
-    fn draw(frame: &mut Frame, terminal: &mut Terminal, overlay: &Overlay) {
+    fn draw(frame: &mut Screen, terminal: &mut Terminal, overlay: &Overlay) {
         let view = alone(frame, overlay);
         frame.draw([(view, terminal)], &[]);
     }
 
     /// Whether a draw of that one pane with `overlay` is due.
-    fn is_stale(frame: &Frame, overlay: &Overlay) -> bool {
+    fn is_stale(frame: &Screen, overlay: &Overlay) -> bool {
         frame.is_stale([alone(frame, overlay)], &[])
     }
 
@@ -530,7 +685,7 @@ mod tests {
     }
 
     /// The pixels in the given columns and rows of pixels.
-    fn area(frame: &Frame, columns: Range<u32>, rows: Range<u32>) -> Vec<u32> {
+    fn area(frame: &Screen, columns: Range<u32>, rows: Range<u32>) -> Vec<u32> {
         let mut pixels = Vec::new();
         for y in rows {
             let start = (y * frame.width) as usize;
@@ -543,25 +698,25 @@ mod tests {
     }
 
     /// The columns of pixels that the grid columns `cols` take.
-    fn across(frame: &Frame, cols: Range<u32>) -> Range<u32> {
+    fn across(frame: &Screen, cols: Range<u32>) -> Range<u32> {
         let left = |col: u32| frame.layout.col_left(col as u16) as u32;
         left(cols.start)..left(cols.end)
     }
 
     /// The rows of pixels that the grid rows `rows` take.
-    fn down(frame: &Frame, rows: Range<u32>) -> Range<u32> {
+    fn down(frame: &Screen, rows: Range<u32>) -> Range<u32> {
         let top = |row: u32| frame.layout.row_top(row as u16) as u32;
         top(rows.start)..top(rows.end)
     }
 
     /// The pixels of the cells of one grid row.
-    fn row(frame: &Frame, row: u32) -> Vec<u32> {
+    fn row(frame: &Screen, row: u32) -> Vec<u32> {
         let cols = u32::from(frame.grid_size().cols);
         area(frame, across(frame, 0..cols), down(frame, row..row + 1))
     }
 
     /// The pixels of one cell.
-    fn cell(frame: &Frame, col: u32, row: u32) -> Vec<u32> {
+    fn cell(frame: &Screen, col: u32, row: u32) -> Vec<u32> {
         area(
             frame,
             across(frame, col..col + 1),
@@ -570,12 +725,12 @@ mod tests {
     }
 
     /// The pixels of the strip.
-    fn strip(frame: &Frame) -> Vec<u32> {
+    fn strip(frame: &Screen) -> Vec<u32> {
         area(frame, 0..frame.width, 0..frame.layout.strip_height())
     }
 
     /// The pixels below the strip: the grid and the space around it.
-    fn below_strip(frame: &Frame) -> Vec<u32> {
+    fn below_strip(frame: &Screen) -> Vec<u32> {
         area(
             frame,
             0..frame.width,
@@ -585,7 +740,7 @@ mod tests {
 
     /// The pixels below the strip that the grid does not cover: the space
     /// above it, left of it, right of it and below it.
-    fn margins(frame: &Frame) -> Vec<u32> {
+    fn margins(frame: &Screen) -> Vec<u32> {
         let grid = frame.grid_size();
         let (cols, rows) = (u32::from(grid.cols), u32::from(grid.rows));
         let (grid_across, grid_down) = (across(frame, 0..cols), down(frame, 0..rows));
@@ -597,14 +752,14 @@ mod tests {
         pixels
     }
 
-    fn mark_everything(frame: &mut Frame) {
+    fn mark_everything(frame: &mut Screen) {
         frame.pixels.fill(MARK);
     }
 
     /// Which of the grid's rows have been painted since everything was
     /// marked. Fails if a row was painted in part, or the strip or the
     /// margins at all.
-    fn repainted_rows(frame: &Frame) -> Vec<u32> {
+    fn repainted_rows(frame: &Screen) -> Vec<u32> {
         assert!(all(&strip(frame), MARK), "the strip was painted");
         assert!(all(&margins(frame), MARK), "the margins were painted");
         let rows = 0..u32::from(frame.grid_size().rows);
@@ -662,7 +817,7 @@ mod tests {
 
     /// The colour of a blank cell highlighted as `kind`, by the renderer's
     /// own account.
-    fn highlight_color(frame: &mut Frame, kind: HighlightKind) -> u32 {
+    fn highlight_color(frame: &mut Screen, kind: HighlightKind) -> u32 {
         let (width, height) = frame.renderer.cell_size();
         let mut pixels = vec![MARK; (width * height) as usize];
         let mut canvas = Canvas::new(&mut pixels, width, height);
@@ -809,8 +964,11 @@ mod tests {
             assert_eq!(frame.grid_size(), Size::new(1, 1));
             let mut terminal = Terminal::new(frame.grid_size());
             terminal.advance(b"x");
+            mark_everything(&mut frame);
             draw(&mut frame, &mut terminal, &Overlay::default());
-            assert_eq!(frame.pixels().len(), (width * height) as usize);
+            // What little there is of the picture is all painted.
+            assert_eq!(frame.pixels.len(), (width * height) as usize);
+            assert!(none(&frame.pixels, MARK));
         }
     }
 
@@ -1442,7 +1600,6 @@ mod tests {
             let mut terminal = Terminal::new(frame.grid_size());
             draw(&mut frame, &mut terminal, &overlay);
             assert!(!is_stale(&frame, &overlay));
-            assert_eq!(frame.pixels().len(), (width * height) as usize);
         }
     }
 
@@ -1649,7 +1806,7 @@ mod tests {
             return;
         };
         let (right, bottom) = (frame.width - 1, frame.height - 1);
-        let at = |frame: &Frame, x: u32, y: u32| frame.target_at(f64::from(x), f64::from(y));
+        let at = |frame: &Screen, x: u32, y: u32| frame.target_at(f64::from(x), f64::from(y));
         let close = Some(Target::Strip(Part::Button(Button::Close)));
         assert_eq!(at(&frame, 200, 16), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(&frame, right - 20, 16), close);
@@ -1739,13 +1896,155 @@ mod tests {
         assert!(strip(&frame) == titled);
     }
 
+    /// All of the picture, as a rectangle.
+    fn everything(frame: &Screen) -> Rect {
+        Rect {
+            left: 0,
+            top: 0,
+            width: frame.width,
+            height: frame.height,
+        }
+    }
+
+    /// The pixels that the cells of the grid rows `rows` take, as a
+    /// rectangle.
+    fn rows_rect(frame: &Screen, rows: Range<u32>) -> Rect {
+        let cols = u32::from(frame.grid_size().cols);
+        let (across, down) = (across(frame, 0..cols), down(frame, rows));
+        Rect {
+            left: across.start as i32,
+            top: down.start as i32,
+            width: across.end - across.start,
+            height: down.end - down.start,
+        }
+    }
+
     #[test]
-    fn a_frame_that_shrinks_gives_back_the_memory_of_the_larger_picture() {
-        let Some(mut frame) = frame() else { return };
-        frame.resize(2000, 1000);
-        frame.resize(200, 100);
-        assert_eq!(frame.pixels().len(), 20_000);
-        assert!(frame.pixels.capacity() < 40_000);
+    fn a_draw_says_which_pixels_it_painted() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 6)) else {
+            return;
+        };
+        let plain = Overlay::default();
+        // All of a picture that is new.
+        terminal.advance(b"\x1b[?25l");
+        draw(&mut frame, &mut terminal, &plain);
+        assert_eq!(frame.painted, [everything(&frame)]);
+
+        // None when nothing has changed.
+        draw(&mut frame, &mut terminal, &plain);
+        assert_eq!(frame.painted, []);
+
+        // The cells of one row: a letter appears on the third.
+        terminal.advance(b"\x1b[3;1Hx");
+        draw(&mut frame, &mut terminal, &plain);
+        assert_eq!(frame.painted, [rows_rect(&frame, 2..3)]);
+
+        // Rows that are apart, each by itself.
+        terminal.advance(b"\x1b[1;1Ha\x1b[5;1Hb");
+        draw(&mut frame, &mut terminal, &plain);
+        let apart = [rows_rect(&frame, 0..1), rows_rect(&frame, 4..5)];
+        assert_eq!(frame.painted, apart);
+
+        // Rows that follow one another, as one: here all of them, which
+        // is what a screen that scrolls comes to.
+        terminal.advance(b"\x1b[1;1H1\x1b[2;1H2\x1b[3;1H3\x1b[4;1H4\x1b[5;1H5\x1b[6;1H6");
+        draw(&mut frame, &mut terminal, &plain);
+        assert_eq!(frame.painted, [rows_rect(&frame, 0..6)]);
+
+        // The rows an overlay changes, like those a terminal does.
+        draw(&mut frame, &mut terminal, &cursor_at(3, 1));
+        assert_eq!(frame.painted, [rows_rect(&frame, 1..2)]);
+        draw(&mut frame, &mut terminal, &prompt("/"));
+        let rows = [rows_rect(&frame, 1..2), rows_rect(&frame, 5..6)];
+        assert_eq!(frame.painted, rows);
+        draw(&mut frame, &mut terminal, &plain);
+        assert_eq!(frame.painted, [rows_rect(&frame, 5..6)]);
+
+        // The strip, and nothing below it.
+        frame.set_title("another title");
+        draw(&mut frame, &mut terminal, &plain);
+        let strip = Rect {
+            height: frame.layout.strip_height(),
+            ..everything(&frame)
+        };
+        assert_eq!(frame.painted, [strip]);
+
+        // And all of it again when all of it has changed.
+        frame.set_font_px(20.0).unwrap();
+        draw(&mut frame, &mut terminal, &plain);
+        assert_eq!(frame.painted, [everything(&frame)]);
+        frame.resize(frame.width + 9, frame.height + 4);
+        draw(&mut frame, &mut terminal, &plain);
+        assert_eq!(frame.painted, [everything(&frame)]);
+    }
+
+    #[test]
+    fn pixels_that_have_lost_the_picture_are_painted_all_over() {
+        let grid = Size::new(20, 6);
+        let Some((mut frame, mut terminal)) = frame_of(grid) else {
+            return;
+        };
+        terminal.advance(b"some\r\ntext");
+        let overlay = full_overlay();
+        draw(&mut frame, &mut terminal, &overlay);
+        let before = frame.pixels.clone();
+
+        // Nothing has changed that the frame could know of: it is whoever
+        // lends the pixels that says they are not those of before.
+        frame.lose();
+        assert!(!is_stale(&frame, &overlay));
+        draw(&mut frame, &mut terminal, &overlay);
+        assert!(frame.pixels == before);
+        assert_eq!(frame.painted, [everything(&frame)]);
+
+        // From then on they are kept again.
+        mark_everything(&mut frame);
+        draw(&mut frame, &mut terminal, &overlay);
+        assert!(all(&frame.pixels, MARK));
+        assert_eq!(frame.painted, []);
+
+        // Lost along with a change, the picture is the one a new frame
+        // paints of the same terminal.
+        terminal.advance(b"\x1b[4;1Hmore");
+        frame.lose();
+        draw(&mut frame, &mut terminal, &overlay);
+        assert_eq!(frame.painted, [everything(&frame)]);
+        let output = "some\r\ntext\x1b[4;1Hmore";
+        assert!(frame.pixels == picture(grid, output, &overlay).unwrap());
+    }
+
+    #[test]
+    fn a_draw_keeps_to_the_memory_it_is_lent() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        let overlay = full_overlay();
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        let mut lend = |memory: &mut [u32], frame: &mut Screen| {
+            let pixels = Pixels {
+                memory,
+                current: false,
+            };
+            let view = alone(frame, &overlay);
+            frame.frame.draw(pixels, [(view, &mut terminal)], &[]);
+        };
+
+        // More than the picture takes: what is behind it is left alone.
+        let mut long = vec![MARK; width * height + 2 * width + 3];
+        lend(&mut long, &mut frame);
+        assert!(none(&long[..width * height], MARK));
+        assert!(all(&long[width * height..], MARK));
+
+        // Less: the rows of the picture that fit whole are painted.
+        let mut short = vec![MARK; width * (height - 9) + 3];
+        lend(&mut short, &mut frame);
+        assert!(none(&short[..width * (height - 9)], MARK));
+        assert!(all(&short[width * (height - 9)..], MARK));
+        assert!(short[..width * (height - 9)] == long[..width * (height - 9)]);
+
+        // And none at all.
+        lend(&mut [], &mut frame);
+        lend(&mut [MARK; 5], &mut frame);
     }
 
     #[test]

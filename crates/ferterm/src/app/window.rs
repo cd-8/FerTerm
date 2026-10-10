@@ -2,8 +2,13 @@
 //!
 //! A [`View`] is the one thing that touches the windowing system's window and
 //! the surface its pixels are presented through. It keeps the [`Frame`] the
-//! same size as the window, sizes everything in it to the display, and
-//! copies the frame to the screen when asked to draw.
+//! same size as the window and sizes everything in it to the display.
+//!
+//! The picture is in memory once: in the surface's own pixels, which the
+//! view lends to the frame for each draw. The frame decides what to paint
+//! there. The view only says whether the pixels are still those of the draw
+//! before, and puts on the screen what the frame says it painted, or all of
+//! the picture when the system has lost some of it, which `exposure` tells.
 //!
 //! The window has no title bar or border from the system: the strip the
 //! frame draws stands in for them. So the view also carries the mouse to
@@ -11,6 +16,7 @@
 //! comes back: minimise it, maximise it, move it, resize it. What a click
 //! asks for beyond that, it hands on as a [`Request`].
 
+mod exposure;
 mod pointer;
 
 use std::num::NonZeroU32;
@@ -25,7 +31,7 @@ use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes};
 
 use self::pointer::{Action, Pointer};
 use super::area::Area;
-use super::frame::{Edge, Frame, PaneView};
+use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
 /// that arrives faster is drawn together.
@@ -49,9 +55,16 @@ pub enum Request {
 /// The setters do nothing when given what the view already has, so they can
 /// be called after every event with the current state of things.
 pub struct View {
-    /// Owns the window: it is reached through `surface.window()`.
+    /// Owns the window, which is reached through `surface.window()`, and
+    /// the pixels of the picture, which are lent to the frame to draw in.
     surface: Surface<OwnedDisplayHandle, Window>,
     frame: Frame,
+    /// The screen may not show the picture as the surface has it: nothing
+    /// was presented yet, or presenting failed. The next draw then puts
+    /// all of it on the screen.
+    unshown: bool,
+    /// What a draw painted, as the surface takes it: working memory.
+    painted: Vec<softbuffer::Rect>,
     /// The title and the input-method setting as last given to the window.
     title: String,
     ime_allowed: bool,
@@ -102,6 +115,8 @@ impl View {
         Ok(View {
             surface,
             frame,
+            unshown: true,
+            painted: Vec::new(),
             title: String::new(),
             ime_allowed: false,
             drawn: None,
@@ -308,16 +323,62 @@ impl View {
         panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
         separators: &[Area],
     ) {
-        self.frame.draw(panes, separators);
         self.drawn = Some(Instant::now());
-        // Nothing can be done about a failure but to try again next frame.
-        if let Err(error) = self.present() {
+        // Nothing can be done about a failure but to try again with the
+        // next draw, which then has all of the picture to put on the screen.
+        if let Err(error) = self.paint(panes, separators) {
             eprintln!("ferterm: cannot draw the window: {error}");
         }
     }
 
     fn window(&self) -> &Window {
         self.surface.window()
+    }
+
+    /// What [`View::draw`] does, when it can: has the frame paint in the
+    /// surface's pixels and presents what it painted.
+    fn paint<'a>(
+        &mut self,
+        panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
+        separators: &[Area],
+    ) -> Result<(), SoftBufferError> {
+        let size = (self.frame.width(), self.frame.height());
+        let (Some(width), Some(height)) = (NonZeroU32::new(size.0), NonZeroU32::new(size.1)) else {
+            // A picture of no size has no pixels to lend. The frame is
+            // still told of the draw, so that it does not go on asking
+            // for one.
+            let none = Pixels {
+                memory: &mut [],
+                current: false,
+            };
+            self.frame.draw(none, panes, separators);
+            return Ok(());
+        };
+        // Asked before anything is presented, which is when the system
+        // forgets what it wanted.
+        let everything = self.unshown || exposure::is_exposed(self.window());
+        // Until this draw is on the screen.
+        self.unshown = true;
+        self.surface.resize(width, height)?;
+        let mut buffer = self.surface.buffer_mut()?;
+        // The surface counts how many presents ago these pixels were the
+        // ones on the screen, and says 0 of pixels that never were. Only
+        // after exactly one do they hold the picture of the draw before.
+        let current = buffer.age() == 1;
+        let pixels = Pixels {
+            memory: &mut buffer,
+            current,
+        };
+        let painted = self.frame.draw(pixels, panes, separators);
+        if everything {
+            buffer.present()?;
+        } else if !painted.is_empty() {
+            self.painted.clear();
+            self.painted.extend(painted.iter().filter_map(to_surface));
+            buffer.present_with_damage(&self.painted)?;
+        }
+        self.unshown = false;
+        Ok(())
     }
 
     /// Works out what the pointer is over where it is now, and shows it: in
@@ -341,21 +402,18 @@ impl View {
             self.cursor = cursor;
         }
     }
+}
 
-    /// Copies the frame to the window.
-    fn present(&mut self) -> Result<(), SoftBufferError> {
-        let (width, height) = (self.frame.width(), self.frame.height());
-        let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
-            return Ok(());
-        };
-        self.surface.resize(width, height)?;
-        let mut buffer = self.surface.buffer_mut()?;
-        let pixels = self.frame.pixels();
-        if buffer.len() == pixels.len() {
-            buffer.copy_from_slice(pixels);
-        }
-        buffer.present()
-    }
+/// A rectangle of the picture as the surface takes one to present, or
+/// `None` for one that is empty or not within the picture, which the frame
+/// reports none of.
+fn to_surface(rect: &Rect) -> Option<softbuffer::Rect> {
+    Some(softbuffer::Rect {
+        x: u32::try_from(rect.left).ok()?,
+        y: u32::try_from(rect.top).ok()?,
+        width: NonZeroU32::new(rect.width)?,
+        height: NonZeroU32::new(rect.height)?,
+    })
 }
 
 /// Makes `attributes` those of a window without a title bar or border from
