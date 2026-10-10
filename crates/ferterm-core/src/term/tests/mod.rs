@@ -11,6 +11,7 @@ mod movement;
 mod printing;
 mod replies;
 mod resize;
+mod robustness;
 mod screens;
 mod scrolling;
 mod sgr;
