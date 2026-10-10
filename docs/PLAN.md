@@ -89,12 +89,12 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Render: draw cells into a pixel buffer with a glyph cache.
   - [x] Input: `Command`, `Mode`, and a keymap with multi-key sequences.
 - [x] **M2 One usable pane.** `app` wires the blocks into a window running a shell.
-- [ ] **M3 Normal mode.** Scrollback movement, selection and copy, paste, search.
+- [x] **M3 Normal mode.** Scrollback movement, selection and copy, paste, search.
   - [x] Core: line numbers that stay valid while output arrives, the text of a span, search.
   - [x] PTY: writes that never block, so a large paste cannot deadlock.
   - [x] Clipboard: read and write text.
   - [x] Frame: an overlay for the mode's cursor, highlights and a prompt line.
-  - [ ] App: normal and visual mode with their cursor and motions, yank, paste, search.
+  - [x] App: normal and visual mode with their cursor and motions, yank, paste, search.
 - [ ] **Title strip.** The window's own strip in place of the system title bar: title, window buttons, dragging and resizing, and padding around the text.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
 - [ ] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
