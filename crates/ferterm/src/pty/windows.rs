@@ -700,7 +700,10 @@ mod tests {
     use windows_sys::Win32::Foundation::{
         DUPLICATE_SAME_ACCESS, DuplicateHandle, STATUS_CONTROL_C_EXIT,
     };
-    use windows_sys::Win32::System::Console::FreeConsole;
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, FreeConsole, GetConsoleScreenBufferInfo, GetStdHandle,
+        STD_OUTPUT_HANDLE,
+    };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetExitCodeProcess, GetProcessId,
     };
@@ -873,6 +876,14 @@ mod tests {
         pty.write_all(b"exit\r\n").unwrap();
         read_to_end(reader);
         pty.resize(Size::new(80, 24)).unwrap();
+    }
+
+    #[test]
+    fn a_resize_reaches_the_child() {
+        let helper = "report_the_console_size_when_run_as_a_child";
+        let (pty, reader) = spawn(&this_binary_running(helper, &["97", "43"]));
+        pty.resize(Size::new(97, 43)).unwrap();
+        assert!(read_to_end(reader).contains("<resized>"));
     }
 
     #[test]
@@ -1179,6 +1190,33 @@ mod tests {
             unsafe { FreeConsole() };
             fs::write(&args[0], b"").unwrap();
             thread::sleep(TIMEOUT * 4);
+        }
+    }
+
+    /// Not a test of its own: run as a PTY child, it waits until its console has
+    /// the number of columns and rows given as its arguments, then says so. It
+    /// gives up without a word after a while.
+    #[test]
+    fn report_the_console_size_when_run_as_a_child() {
+        let Some(args) = child_arguments() else {
+            return;
+        };
+        let wanted: (i16, i16) = (args[0].parse().unwrap(), args[1].parse().unwrap());
+        let start = Instant::now();
+        while start.elapsed() < TIMEOUT / 2 {
+            let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+            // SAFETY: a failure leaves `info` as it is, which is valid for writes.
+            unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) };
+            let window = info.srWindow;
+            let size = (
+                window.Right - window.Left + 1,
+                window.Bottom - window.Top + 1,
+            );
+            if size == wanted {
+                println!("<resized>");
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
