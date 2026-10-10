@@ -128,7 +128,8 @@ impl Terminal {
     /// Removing rows drops the rows below the cursor first and then moves
     /// lines from the top into scrollback, so the cursor's row stays on
     /// screen. Adding rows brings lines back from scrollback, and adds blank
-    /// rows at the bottom once scrollback is empty.
+    /// rows at the bottom once scrollback is empty. The alternate screen has
+    /// no scrollback: lines that leave its top are gone.
     pub fn resize(&mut self, size: Size) {
         self.emulator.resize(size);
     }

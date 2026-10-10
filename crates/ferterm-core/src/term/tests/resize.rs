@@ -149,13 +149,26 @@ fn the_main_screen_is_resized_while_the_alternate_one_is_in_use() {
 }
 
 #[test]
-fn the_alternate_screen_loses_and_gains_rows_at_the_bottom() {
+fn the_alternate_screen_keeps_the_cursor_row_too_but_nothing_else() {
+    // The cursor is on the last row, so the top row has to go.
     let mut term = fed(10, 3, "\x1b[?1049h\x1b[Ha\r\nb\r\nc");
     term.resize(Size::new(10, 2));
-    assert_eq!(lines(&term), ["a", "b"]);
+    assert_eq!(lines(&term), ["b", "c"]);
     assert_eq!(at(&term), (1, 1));
+
+    // It went nowhere: there is nothing to bring back or to scroll back to.
     term.resize(Size::new(10, 4));
-    assert_eq!(lines(&term), ["a", "b", "", ""]);
+    assert_eq!(lines(&term), ["b", "c", "", ""]);
+    assert_eq!(at(&term), (1, 1));
+    term.scroll_viewport(1000);
+    assert_eq!(lines(&term), ["b", "c", "", ""]);
+}
+
+#[test]
+fn the_alternate_screen_loses_rows_below_the_cursor_first() {
+    let term = resized(fed(10, 3, "\x1b[?1049h\x1b[Ha\r\nb\r\nc\x1b[H"), 10, 2);
+    assert_eq!(lines(&term), ["a", "b"]);
+    assert_eq!(at(&term), (0, 0));
 }
 
 #[test]

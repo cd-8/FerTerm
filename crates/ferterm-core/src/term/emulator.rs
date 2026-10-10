@@ -215,7 +215,7 @@ impl Emulator {
             return;
         }
         // How far the lines of the main page and of the alternate page moved.
-        let shifts = [self.screen.resize(cols, rows, self.cursor.row), 0];
+        let shifts = self.screen.resize(cols, rows, self.cursor.row);
         self.cursor = self.cursor.after_resize(shifts[self.page()], rows, cols);
         for (saved, shift) in self.saved.iter_mut().zip(shifts) {
             if let Some(saved) = saved {

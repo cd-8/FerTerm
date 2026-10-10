@@ -159,40 +159,30 @@ impl Screen {
     /// Changes the size of both pages and the width of history. Zero
     /// dimensions are raised to one.
     ///
-    /// The alternate page loses or gains rows at the bottom. The main page
-    /// does too, except that it gives its top lines to history when it would
-    /// otherwise lose the cursor's row, and takes lines back from history
-    /// when it grows. `cursor_row` is the cursor's row on the page in use.
+    /// A page loses rows at the bottom, until that would take the cursor's
+    /// row; from then on it loses lines at the top, which the main page
+    /// gives to history. A page that grows gains blank rows at the bottom,
+    /// but the main page first takes lines back from history at the top.
+    /// `cursor_row` is the cursor's row on the page in use.
     ///
-    /// Returns how many rows the main page's lines moved down; negative when
-    /// they moved up.
-    pub fn resize(&mut self, cols: usize, rows: usize, cursor_row: usize) -> isize {
+    /// Returns how many rows the lines of the main page and of the alternate
+    /// page moved down, in that order; negative when they moved up.
+    pub fn resize(&mut self, cols: usize, rows: usize, cursor_row: usize) -> [isize; 2] {
         let (cols, rows) = (cols.max(1), rows.max(1));
-        let (main, alt, anchor) = if self.on_alt {
-            (&mut self.parked, &mut self.page, self.parked_cursor_row)
+        let (main, alt, main_cursor_row, alt_cursor_row) = if self.on_alt {
+            (
+                &mut self.parked,
+                &mut self.page,
+                self.parked_cursor_row,
+                cursor_row,
+            )
         } else {
-            (&mut self.page, &mut self.parked, cursor_row)
+            (&mut self.page, &mut self.parked, cursor_row, 0)
         };
 
-        let old_rows = main.len();
-        let shift = if rows < old_rows {
-            let surplus = (anchor + 1).saturating_sub(rows).min(old_rows - rows);
-            for row in main.drain(..surplus) {
-                self.history.push(row);
-            }
-            main.truncate(rows);
-            -(surplus as isize)
-        } else {
-            let pulled = (rows - old_rows).min(self.history.len());
-            for _ in 0..pulled {
-                if let Some(row) = self.history.pop() {
-                    main.insert(0, row);
-                }
-            }
-            main.resize_with(rows, || Row::new(cols));
-            pulled as isize
-        };
-        alt.resize_with(rows, || Row::new(cols));
+        let main_shift = set_rows(main, rows, cols, main_cursor_row, &mut self.history);
+        // A history that keeps nothing, for the page that has none.
+        let alt_shift = set_rows(alt, rows, cols, alt_cursor_row, &mut Scrollback::new(0));
 
         if cols != self.cols {
             for row in main.iter_mut().chain(alt.iter_mut()) {
@@ -203,15 +193,17 @@ impl Screen {
             self.cols = cols;
         }
 
-        self.parked_cursor_row = anchor.saturating_add_signed(shift).min(rows - 1);
+        self.parked_cursor_row = main_cursor_row
+            .saturating_add_signed(main_shift)
+            .min(rows - 1);
         if self.offset > 0 {
             self.offset = self
                 .offset
-                .saturating_add_signed(-shift)
+                .saturating_add_signed(-main_shift)
                 .min(self.history.len());
         }
         self.dirty = vec![true; rows];
-        shift
+        [main_shift, alt_shift]
     }
 
     // Viewing. Rows are counted from the top of the viewport.
@@ -310,6 +302,37 @@ impl Screen {
 
     fn mark_all(&mut self) {
         self.dirty.fill(true);
+    }
+}
+
+/// Gives `page` the height `rows`, exchanging lines with `history` as
+/// `Screen::resize` describes, `cursor_row` being the row that must stay.
+/// Returns how many rows the page's lines moved down; negative when they
+/// moved up.
+fn set_rows(
+    page: &mut Vec<Row>,
+    rows: usize,
+    cols: usize,
+    cursor_row: usize,
+    history: &mut Scrollback,
+) -> isize {
+    let old_rows = page.len();
+    if rows < old_rows {
+        let surplus = (cursor_row + 1).saturating_sub(rows).min(old_rows - rows);
+        for row in page.drain(..surplus) {
+            history.push(row);
+        }
+        page.truncate(rows);
+        -(surplus as isize)
+    } else {
+        let pulled = (rows - old_rows).min(history.len());
+        for _ in 0..pulled {
+            if let Some(row) = history.pop() {
+                page.insert(0, row);
+            }
+        }
+        page.resize_with(rows, || Row::new(cols));
+        pulled as isize
     }
 }
 
@@ -452,12 +475,12 @@ mod tests {
     fn shrinking_gives_top_lines_to_history_only_to_keep_the_cursor() {
         let mut screen = filled("abcd", 10);
         // Cursor on `b`: the two rows below it are dropped instead.
-        assert_eq!(screen.resize(1, 2, 1), 0);
+        assert_eq!(screen.resize(1, 2, 1), [0, 0]);
         assert_eq!(view(&screen), "ab");
 
         // Cursor on `d`: the top two rows go to history to keep it on the page.
         let mut screen = filled("abcd", 10);
-        assert_eq!(screen.resize(1, 2, 3), -2);
+        assert_eq!(screen.resize(1, 2, 3), [-2, 0]);
         assert_eq!(view(&screen), "cd");
         screen.scroll_viewport(2);
         assert_eq!(view(&screen), "ab");
@@ -468,7 +491,7 @@ mod tests {
         let mut screen = filled("abc", 10);
         screen.scroll_up(0, 2, 1, BLANK);
         assert_eq!(view(&screen), "bc ");
-        assert_eq!(screen.resize(1, 6, 1), 1);
+        assert_eq!(screen.resize(1, 6, 1), [1, 0]);
         assert_eq!(view(&screen), "abc   ");
         assert_eq!(screen.take_dirty(), [0, 1, 2, 3, 4, 5]);
     }
@@ -477,11 +500,28 @@ mod tests {
     fn the_parked_main_page_is_resized_around_its_own_cursor() {
         let mut screen = filled("abcd", 10);
         screen.enter_alt(3);
-        assert_eq!(screen.resize(1, 2, 0), -2);
+        assert_eq!(screen.resize(1, 2, 0), [-2, 0]);
         screen.leave_alt();
         assert_eq!(view(&screen), "cd");
         screen.scroll_viewport(2);
         assert_eq!(view(&screen), "ab");
+    }
+
+    #[test]
+    fn the_alternate_page_keeps_its_cursor_row_but_gives_nothing_to_history() {
+        let mut screen = filled("abcd", 10);
+        screen.enter_alt(0);
+        for (row, ch) in "wxyz".chars().enumerate() {
+            write(&mut screen, row, ch);
+        }
+        assert_eq!(screen.resize(1, 2, 3), [0, -2]);
+        assert_eq!(view(&screen), "yz");
+        assert_eq!(screen.resize(1, 4, 1), [0, 0]);
+        assert_eq!(view(&screen), "yz  ");
+        screen.leave_alt();
+        assert_eq!(view(&screen), "ab  ");
+        screen.scroll_viewport(5);
+        assert_eq!(view(&screen), "ab  ");
     }
 
     #[test]
