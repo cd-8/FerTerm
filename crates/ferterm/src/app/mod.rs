@@ -1,5 +1,7 @@
 //! The event loop. Owns every pane and moves data between the other modules.
 
+mod pane;
+
 pub fn run() {
     eprintln!("ferterm: the window is not wired up yet");
 }
