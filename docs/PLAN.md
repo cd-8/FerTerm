@@ -95,7 +95,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Clipboard: read and write text.
   - [x] Frame: an overlay for the mode's cursor, highlights and a prompt line.
   - [x] App: normal and visual mode with their cursor and motions, yank, paste, search.
-- [ ] **Title strip.** The window's own strip in place of the system title bar: title, window buttons, dragging and resizing, and padding around the text.
+- [x] **Title strip.** The window's own strip in place of the system title bar: title, window buttons, dragging and resizing, and padding around the text.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
   - [x] Font memory: a face costs its file, not a parsed copy of every glyph; the glyph cache is bounded.
   - [ ] Start-up time, against the 50 ms budget.
