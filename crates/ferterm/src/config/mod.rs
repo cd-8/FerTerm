@@ -77,6 +77,9 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// names a command. Whether its keys are valid notation and fit among the
 /// other bindings is found out by the keymap they are applied to;
 /// [`Warning::binding`] makes the warning for that.
+///
+/// A file that is there is read on a thread started for it, which this
+/// waits for: TOML can be nested deeper than the caller's stack may hold.
 pub fn load(path: &Path) -> (Settings, Vec<Warning>) {
     match text_of(path) {
         Ok(Some(text)) => read::read(&text),
