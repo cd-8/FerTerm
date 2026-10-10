@@ -13,10 +13,10 @@
 //! - The clipboard is opened without an owner window, since none is needed to
 //!   exchange text that is ready. Two things follow from that:
 //!   - `EmptyClipboard` leaves the clipboard without an owner, and Microsoft's
-//!     documentation says that `SetClipboardData` then fails. It fails only at
-//!     what an owner is for, which is to promise content and make it when
-//!     somebody asks. Content that is handed over at once, as it is here, is
-//!     accepted.
+//!     documentation says that `SetClipboardData` then fails. That is so for
+//!     content that is only promised, to be made when somebody asks for it:
+//!     making it is the owner's part, so the promise is never kept. Content
+//!     that is handed over at once, as it is here, is accepted.
 //!   - Windows keeps a window out while the clipboard is open elsewhere, and
 //!     keeps us out while a window has it open. But callers that name no
 //!     window are let in together, even from different programs. The later
@@ -60,8 +60,9 @@ const OPEN_PAUSE: Duration = Duration::from_millis(5);
 /// Puts `text` on the system clipboard, replacing what was there.
 ///
 /// Line breaks are stored the way Windows programs expect them: a `\n` that
-/// does not follow a `\r` becomes `\r\n`. NUL characters are left out, because
-/// the text of the clipboard ends at the first one.
+/// does not follow a `\r` becomes `\r\n`, while `\r\n` and a `\r` on its own
+/// stay as they are. NUL characters are left out, because the text of the
+/// clipboard ends at the first one.
 ///
 /// # Errors
 ///
@@ -74,7 +75,12 @@ pub fn set_text(text: &str) -> io::Result<()> {
     let block = Block::holding(&encode(text))?;
     let clipboard = Clipboard::open()?;
     clipboard.empty()?;
-    clipboard.set(TEXT, block)
+    clipboard.set(TEXT, block)?;
+    // What a test puts on the real clipboard is kept out of the history that
+    // Windows keeps of it for the user.
+    #[cfg(test)]
+    tests::keep_out_of_history(&clipboard)?;
+    Ok(())
 }
 
 /// The text on the system clipboard; empty when it holds no text.
@@ -273,6 +279,176 @@ fn decode(block: &[u16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use windows_sys::Win32::System::DataExchange::{
+        EnumClipboardFormats, RegisterClipboardFormatW,
+    };
+    use windows_sys::Win32::System::Ole::{CF_LOCALE, CF_OEMTEXT, CF_TEXT};
+
+    /// The formats in which plain text is on the clipboard: the one it was put
+    /// there in, and those Windows derives from that one.
+    const PLAIN_TEXT: [u32; 4] = [TEXT, CF_TEXT as u32, CF_OEMTEXT as u32, CF_LOCALE as u32];
+
+    /// The formats by which a program tells Windows not to keep what it puts
+    /// on the clipboard in the clipboard history, and not to send it to the
+    /// user's other devices. The first takes any content, the others a 32-bit
+    /// zero.
+    const NOT_FOR_THE_HISTORY: [&str; 3] = [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "CanIncludeInClipboardHistory",
+        "CanUploadToCloudClipboard",
+    ];
+
+    /// The numbers under which Windows knows `NOT_FOR_THE_HISTORY`.
+    fn history_marks() -> [u32; 3] {
+        NOT_FOR_THE_HISTORY.map(|name| {
+            let name: Vec<u16> = name.encode_utf16().chain([NUL]).collect();
+            // SAFETY: `name` ends with a NUL and lives until the call returns.
+            unsafe { RegisterClipboardFormatW(name.as_ptr()) }
+        })
+    }
+
+    /// Marks what the clipboard holds as not for the history. `set_text` calls
+    /// this in test builds; only the test against the real clipboard gets that
+    /// far.
+    pub(super) fn keep_out_of_history(clipboard: &Clipboard) -> io::Result<()> {
+        for mark in history_marks() {
+            clipboard.set(mark, Block::holding(&[0, 0])?)?;
+        }
+        Ok(())
+    }
+
+    impl Clipboard {
+        /// The formats of what the clipboard holds, derived ones included.
+        fn formats(&self) -> Vec<u32> {
+            let mut formats = Vec::new();
+            loop {
+                let previous = formats.last().copied().unwrap_or(0);
+                // SAFETY: the call takes a number, and the clipboard is open.
+                match unsafe { EnumClipboardFormats(previous) } {
+                    0 => return formats,
+                    next => formats.push(next),
+                }
+            }
+        }
+    }
+
+    /// The part of a block that is its text.
+    fn text_of(block: &[u16]) -> &[u16] {
+        block.split(|&unit| unit == NUL).next().unwrap_or_default()
+    }
+
+    /// What the real clipboard held when a test began. Dropping it puts that
+    /// back, also when the test is failing.
+    struct PutBack {
+        /// The block of the text, or `None` if the clipboard was empty.
+        text: Option<Vec<u16>>,
+    }
+
+    impl PutBack {
+        /// Remembers what the clipboard holds. Returns `None` if that is more
+        /// than plain text, because only plain text can be put back from here.
+        fn remembering() -> Option<Self> {
+            let clipboard = Clipboard::open().expect("the clipboard cannot be opened");
+            // An earlier run of the test leaves the marks next to the text.
+            let marks = history_marks();
+            let is_plain = |format: &u32| PLAIN_TEXT.contains(format) || marks.contains(format);
+            if !clipboard.formats().iter().all(is_plain) {
+                return None;
+            }
+            let text = clipboard.text().expect("the clipboard cannot be read");
+            Some(Self {
+                text: (!text.is_empty()).then_some(text),
+            })
+        }
+
+        /// Puts the block back as it was, which `set_text` would not: it
+        /// rewrites line breaks.
+        fn put_back(&self) -> io::Result<()> {
+            let block = self.text.as_deref().map(Block::holding).transpose()?;
+            let clipboard = Clipboard::open()?;
+            clipboard.empty()?;
+            if let Some(block) = block {
+                clipboard.set(TEXT, block)?;
+                // The history has this text already, from when it was copied.
+                // Failing to say so is no reason to report the text as lost.
+                let _ = keep_out_of_history(&clipboard);
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            // Tried for far longer than the code under test tries: this is the
+            // one step that must not be given up.
+            let mut put_back = self.put_back();
+            for _ in 0..100 {
+                if put_back.is_ok() {
+                    break;
+                }
+                put_back = self.put_back();
+            }
+            let before = text_of(self.text.as_deref().unwrap_or_default());
+            let is_back = put_back
+                .and_then(|()| Clipboard::open()?.text())
+                .map(|now| text_of(&now) == before);
+            // Neither message shows the content, which is the user's.
+            match is_back {
+                Ok(true) => println!("the clipboard holds again what it held before the test"),
+                failed => {
+                    eprintln!("WHAT THE CLIPBOARD HELD BEFORE THE TEST IS NOT BACK: {failed:?}");
+                    if !thread::panicking() {
+                        panic!("the clipboard could not be put back");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sets `text` and checks that `expected` is what can then be got. A
+    /// failure shows no content, since what was got might be the user's.
+    fn set_and_get(text: &str, expected: &str) {
+        set_text(text).expect("the text cannot be set");
+        let got = get_text().expect("the text cannot be got");
+        assert!(
+            got == expected,
+            "{} bytes were set and {} expected back, but {} others came",
+            text.len(),
+            expected.len(),
+            got.len()
+        );
+    }
+
+    /// The one test that uses the real clipboard, which belongs to whoever is
+    /// working at this machine. It does nothing unless the clipboard is empty
+    /// or holds plain text, and it puts that back when it ends.
+    #[test]
+    #[ignore = "replaces the text on the real clipboard for a moment; run it on purpose, by name"]
+    fn text_set_on_the_real_clipboard_is_the_text_got_from_it() {
+        let Some(_put_back) = PutBack::remembering() else {
+            println!(
+                "nothing was done: the clipboard holds more than plain text, which could not be put back"
+            );
+            return;
+        };
+
+        let long = "a line of the long text, with a character from outside the BMP: 😀\r\n";
+        let long = long.repeat(1_000_000 / long.len() + 1);
+        for text in [
+            "",
+            "one line",
+            "three lines,\r\nthe second of them empty:\r\n\r\nand a last one",
+            "outside the BMP: 😀 𝄞 🦀, inside it: é ü 中 文",
+            &long,
+        ] {
+            set_and_get(text, text);
+        }
+
+        // What other programs find there is what they expect.
+        set_and_get("lines\nfrom a\nterminal\n", "lines\r\nfrom a\r\nterminal\r\n");
+        set_and_get("cut\0short", "cutshort");
+    }
 
     /// `text` in UTF-16 as the standard library encodes it, without a NUL.
     fn utf16(text: &str) -> Vec<u16> {
