@@ -789,6 +789,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::process;
+    use std::sync::Weak;
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
 
@@ -1135,6 +1136,36 @@ mod tests {
     /// Far more input than fits in the buffers between a `Pty` and its child.
     const LARGE_INPUT: usize = 4 * 1024 * 1024;
 
+    /// Writes `input` to the child, `piece` bytes at a time. None of it may
+    /// wait for the child to take it: in the tests that use this the child
+    /// would not, or not before its output is read.
+    fn write_without_waiting(mut pty: Pty, input: Vec<u8>, piece: usize) -> Pty {
+        let (pty, elapsed) = within_timeout("writing input", move || {
+            let start = Instant::now();
+            for piece in input.chunks(piece) {
+                pty.write_all(piece).unwrap();
+            }
+            pty.flush().unwrap();
+            (pty, start.elapsed())
+        });
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the write took {elapsed:?}"
+        );
+        pty
+    }
+
+    #[test]
+    fn a_large_write_returns_at_once_though_the_child_takes_no_input() {
+        // A child blocked on output that nobody reads takes no input, and
+        // neither does the console host on its behalf.
+        let (pty, reader) = spawn_flood(Close::Native);
+        let_output_pile_up();
+        let pty = write_without_waiting(pty, vec![b'x'; LARGE_INPUT], LARGE_INPUT);
+        drop(pty);
+        read_to_end(reader);
+    }
+
     #[test]
     fn writes_are_accepted_and_discarded_once_the_child_has_exited() {
         let (mut pty, reader) = spawn(&shell("cmd.exe", &["/c", "echo", "bye"]));
@@ -1150,6 +1181,57 @@ mod tests {
             // From here on there is no one left to keep what is written.
             pty.write_all(&vec![b'x'; LARGE_INPUT]).unwrap();
             pty.flush().unwrap();
+        });
+    }
+
+    /// Starts a child that takes no input, writes it a large one and waits
+    /// until the writer thread is stuck with it. Also returns what tells
+    /// whether that thread has ended: it holds a share of the flag while it
+    /// runs.
+    fn spawn_with_input_stuck(close: Close) -> (Pty, PtyReader, Weak<AtomicBool>) {
+        let (pty, reader) = spawn_flood(close);
+        let_output_pile_up();
+        let pty = write_without_waiting(pty, vec![b'x'; LARGE_INPUT], LARGE_INPUT);
+        thread::sleep(Duration::from_millis(100));
+        let writer = Arc::downgrade(&pty.input.abandoned);
+        (pty, reader, writer)
+    }
+
+    /// Waits for the writer thread of a `Pty` that has been dropped to end.
+    fn wait_for_the_writer_to_end(writer: Weak<AtomicBool>) {
+        within_timeout("waiting for the writer thread to end", move || {
+            while writer.strong_count() > 0 {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+
+    #[test]
+    fn dropping_the_pty_closes_a_child_that_has_input_queued() {
+        with_each_close(|close| {
+            let (pty, reader, writer) = spawn_with_input_stuck(close);
+            let dropped = Instant::now();
+            // A child that could not be told to close would be stopped by force
+            // and exit with a different code.
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+            read_to_end(reader);
+            // The queued input must not hold up the end of the session.
+            let elapsed = dropped.elapsed();
+            assert!(
+                elapsed < CLOSE_GRACE,
+                "the output ended {elapsed:?} after the drop"
+            );
+            wait_for_the_writer_to_end(writer);
+        });
+    }
+
+    #[test]
+    fn dropping_the_pty_closes_a_child_that_has_input_queued_and_no_reader() {
+        with_each_close(|close| {
+            let (pty, reader, writer) = spawn_with_input_stuck(close);
+            drop(reader);
+            assert_eq!(drop_and_wait_for_the_child(pty), CLOSED_WITH_CONSOLE);
+            wait_for_the_writer_to_end(writer);
         });
     }
 
