@@ -1,4 +1,5 @@
-//! The program as a whole: one window running one shell.
+//! The program as a whole: one window with tabs, each tab divided into
+//! panes, and a shell running in every pane.
 //!
 //! This is the only module that knows all the others. Its parts are divided
 //! by what each one knows:
@@ -6,29 +7,40 @@
 //! - `args`: the command line.
 //! - `pane`: how a shell's output gets from its PTY into a terminal, on which
 //!   thread, and how the shell is ended.
-//! - `session`: the modes, the key bindings and what every command does.
+//! - `panes`: the panes that are open: how their shells are started and
+//!   ended, and how the main thread shares its time among their output.
+//! - `tabs`: which panes there are, in which tab, the cells each takes in
+//!   the window and which one has the focus. It only names panes, and knows
+//!   nothing of shells.
+//! - `session`: the modes, the key bindings and what every command does to
+//!   the tabs, the panes and the keyboard.
 //! - `normal`: the cursor of normal mode, its selection and its search,
-//!   worked out from the terminal alone.
+//!   worked out from one terminal alone.
 //! - `keys`: how winit describes a key press, and the traps in that.
+//! - `area`: a rectangle of cells, which is what a pane takes of the window.
 //! - `line`: how many cells a line of text takes, and what it is cut down to
 //!   where there are fewer.
 //! - `strip`: the strip along the top of the window that stands in for a
 //!   title bar: what is in it, where, and how it looks.
-//! - `frame`: the pixels, where the strip and the cells are in them, and
-//!   which of them a change touches.
+//! - `frame`: the pixels, where the strip, the panes and their cells are in
+//!   them, and which of them a change touches.
 //! - `window`: the window and the surface that puts a frame on the screen,
 //!   and what the mouse does to the window.
 //!
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
-//! arrives: nothing polls and no timer runs while nothing is going on.
+//! arrives: nothing polls and no timer runs while nothing is going on,
+//! however many panes there are.
 //!
 //! ```text
 //! key press ─► keys::translate ─► Session::key_press ─► command, or bytes to the shell
+//!                                                        of the focused pane
 //!
-//! reader thread ─► Wake ─► Session::pump, a slice at a time ─► redraw, once per frame
+//! reader threads ─► Wake(pane) ─► Session::pump, a slice at a time, ─► redraw, once
+//!                                 the panes in turns                    per frame
 //!
-//! mouse ─► View ─► a button of the strip, or the window moved or resized; never the shell
+//! mouse ─► View ─► a button or a tab of the strip, or the window moved or resized;
+//!                  never a shell
 //! ```
 
 mod area;
@@ -38,6 +50,7 @@ mod keys;
 mod line;
 mod normal;
 mod pane;
+mod panes;
 mod session;
 mod strip;
 mod tabs;
@@ -54,10 +67,9 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
 
-use self::area::Area;
-use self::frame::{Overlay, PaneView};
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
+use self::panes::Spawn;
 use self::session::{DEFAULT_FONT_PX, Session};
 use self::window::{Request, View};
 use crate::command::Command;
@@ -75,9 +87,10 @@ const SLICE: Duration = Duration::from_millis(4);
 /// applying the line does.
 const GATHER: Duration = Duration::from_millis(2);
 
-/// How long to wait for the shell to be gone before exiting regardless. A
+/// How long to wait for the shells to be gone before exiting regardless. A
 /// shell that was still starting when its terminal closed is given five
-/// seconds by the PTY before it is stopped by force.
+/// seconds by the PTY before it is stopped by force, and all of them are
+/// told to go at the same time.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Sent to the event loop by a pane's reader thread: that pane has output to
@@ -85,10 +98,10 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(6);
 #[derive(Clone, Copy, Debug)]
 struct Wake(PaneId);
 
-/// Runs the program until its window is closed or its shell exits. `args` is
-/// the command line without the program's name.
+/// Runs the program until its window is closed or its last shell exits.
+/// `args` is the command line without the program's name.
 ///
-/// By the time this returns, the shell and whatever it started are gone,
+/// By the time this returns, every shell and whatever it started are gone,
 /// unless they took longer than `CLOSE_TIMEOUT` about it.
 ///
 /// # Errors
@@ -110,11 +123,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let ran = event_loop.run_app(&mut app);
 
     if let Some(Ui { session, view, .. }) = app.ui {
-        // The window is hidden by now. Only the shell is left to wait for,
-        // which would go on running if the process exited first.
+        // The window is hidden by now. Only the shells are left to wait
+        // for, which would go on running if the process exited first:
+        // those of the panes still open, and those of panes closed a
+        // moment ago.
         drop(view);
         if !session.close(CLOSE_TIMEOUT) {
-            eprintln!("ferterm: the shell did not exit in time and may still be running");
+            eprintln!("ferterm: a shell did not exit in time and may still be running");
         }
     }
     match app.failure {
@@ -151,7 +166,7 @@ impl ApplicationHandler<Wake> for App {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, Wake(pane): Wake) {
         if let Some(ui) = &mut self.ui {
-            ui.woken(pane);
+            ui.session.woken(pane);
         }
     }
 
@@ -168,17 +183,26 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
-/// The one pane there is, as the window should show it: it fills the grid
-/// and has the keyboard, and no separators come with it. This stands in for
-/// the session's own account of its panes, which it will give once it has
-/// more than one.
-fn only_pane(id: PaneId, grid: Size, overlay: &Overlay) -> PaneView<'_> {
-    PaneView {
-        id,
-        area: Area::of(grid),
-        overlay,
-        focused: true,
-    }
+/// What starts the shell of every pane: `shell`, with a reader thread that
+/// wakes the event loop through `waker`.
+///
+/// Every shell starts in the directory the program was started in. A split
+/// does not start where the shell beside it is: a terminal learns of that
+/// directory only from a shell that reports it, and nothing here reads such
+/// reports yet.
+fn spawner(shell: Shell, waker: EventLoopProxy<Wake>) -> Spawn {
+    Box::new(move |id, size| {
+        let waker = waker.clone();
+        let wake = move |pane| {
+            // Fails only once the event loop is gone, when nobody is left to
+            // wake.
+            let _ = waker.send_event(Wake(pane));
+        };
+        Pane::spawn(id, &shell, size, wake).map_err(|error| {
+            let program = shell.program.to_string_lossy();
+            format!("cannot start {program}: {error}")
+        })
+    })
 }
 
 /// Stops the event loop.
@@ -197,55 +221,42 @@ struct Ui {
     view: View,
     /// The modifier keys held, as winit last reported them.
     modifiers: ModifiersState,
-    /// The pane has output to apply: its reader thread said so, or the last
-    /// slice ended with some left.
-    output_waiting: bool,
-    /// When output may next be applied. A pump that empties the queue puts
-    /// this a moment ahead, so that what follows gathers into one batch; a
-    /// pump that runs out of time clears it, to go on without delay.
+    /// When output may next be applied. A pump that leaves none waiting
+    /// puts this a moment ahead, so that what follows gathers into one
+    /// batch; a pump that runs out of time clears it, to go on without
+    /// delay.
     gather_until: Option<Instant>,
+    /// The window is the one the user types in. While it is not, no pane is
+    /// shown as having the keyboard.
+    active: bool,
     /// The window does not show the latest state and no redraw has been
     /// asked for yet.
     redraw_wanted: bool,
 }
 
 impl Ui {
-    /// Opens the window and starts `shell` in it. The window comes first, so
-    /// that nothing is left running when there is no font or no display.
+    /// Opens the window and starts `shell` in its first pane, as it will be
+    /// started in every pane to come. The window comes first, so that
+    /// nothing is left running when there is no font or no display.
     fn start(
         event_loop: &ActiveEventLoop,
         shell: &Shell,
         waker: EventLoopProxy<Wake>,
     ) -> Result<Ui, String> {
         let mut view = View::open(event_loop, DEFAULT_FONT_PX, INITIAL_GRID)?;
-        let wake = move |pane| {
-            // Fails only once the event loop is gone, when nobody is left to
-            // wake.
-            let _ = waker.send_event(Wake(pane));
-        };
-        let pane = Pane::spawn(PaneId(0), shell, view.grid_size(), wake).map_err(|error| {
-            let program = shell.program.to_string_lossy();
-            format!("cannot start {program}: {error}")
-        })?;
-        let session = Session::new(pane);
-        view.set_title(&session.title());
+        let mut session = Session::new(view.grid_size(), spawner(shell.clone(), waker))?;
+        view.set_title(session.title());
         view.show();
         Ok(Ui {
             session,
             view,
             modifiers: ModifiersState::empty(),
-            output_waiting: false,
             gather_until: None,
+            // Until the system says that it is: a window can be opened
+            // behind another.
+            active: false,
             redraw_wanted: true,
         })
-    }
-
-    /// A reader thread reports that `pane` has something to pump.
-    fn woken(&mut self, pane: PaneId) {
-        // There is one pane. With several, this is where `pane` picks one.
-        if pane == self.session.pane().id() {
-            self.output_waiting = true;
-        }
     }
 
     fn window_event(&mut self, event: WindowEvent) {
@@ -264,29 +275,26 @@ impl Ui {
                     // The close button asks for what the system asks for.
                     Some(Request::Close) => self.window_event(WindowEvent::CloseRequested),
                     Some(Request::NewTab) => self.session.execute(Command::NewTab),
-                    // Nothing shows a tab by its place among the tabs yet:
-                    // this is where what does is to be called.
-                    Some(Request::SelectTab(_tab)) => {}
+                    Some(Request::SelectTab(tab)) => self.session.select_tab(tab),
                     None => {}
                 }
             }
             WindowEvent::Resized(_) => {
                 self.view.resized();
-                self.fit_terminal();
+                self.fit_panes();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.view.set_scale(scale_factor);
-                self.fit_terminal();
+                self.fit_panes();
             }
             WindowEvent::RedrawRequested => {
-                let (id, grid) = (self.session.pane().id(), self.view.grid_size());
-                let (terminal, overlay) = self.session.picture();
-                self.view
-                    .draw([(only_pane(id, grid, overlay), terminal)], &[]);
+                let (panes, separators) = self.session.scene(self.active);
+                self.view.draw(panes, separators);
                 // Whatever had changed is on the screen now.
                 self.session.take_changed();
                 self.redraw_wanted = false;
             }
+            WindowEvent::Focused(active) => self.active = active,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             // A synthetic press is winit's account of a key that was already
             // down when the window got the focus. Nobody typed it here.
@@ -300,12 +308,12 @@ impl Ui {
         }
     }
 
-    /// Gives the terminal the grid that fits the window.
+    /// Gives the panes the grid that fits the window.
     ///
     /// Called right where that grid can have changed, not left for `settle`:
     /// the window can be asked to draw before `settle` runs, and would then
-    /// show a terminal of the wrong size for a frame.
-    fn fit_terminal(&mut self) {
+    /// show terminals of the wrong size for a frame.
+    fn fit_panes(&mut self) {
         let grid = self.view.grid_size();
         self.session.resize(grid);
     }
@@ -331,9 +339,9 @@ impl Ui {
     /// line with the session, and says what to wake up for.
     ///
     /// Output is applied here, a slice at a time, and not when the wake for
-    /// it arrives. However much is queued, the key presses that came in
-    /// meanwhile are handled between two slices, so Ctrl+C is never stuck
-    /// behind the flood it is meant to stop.
+    /// it arrives. However much is queued, and in however many panes, the
+    /// key presses that came in meanwhile are handled between two slices,
+    /// so Ctrl+C is never stuck behind the flood it is meant to stop.
     fn settle(&mut self, event_loop: &ActiveEventLoop) {
         self.apply_output();
         if self.session.is_over() {
@@ -343,20 +351,24 @@ impl Ui {
         }
 
         // The window follows the session: its font size, which changes the
-        // grid, its title and its mode.
+        // grid, its title, its tabs and its mode.
         self.view.set_font_px(self.session.font_px());
-        self.fit_terminal();
-        self.view.set_title(&self.session.title());
+        self.fit_panes();
+        self.view.set_title(self.session.title());
+        let active = self.session.active_tab();
+        self.view.set_tabs(self.session.tab_titles(), active);
         // An input method composes text. Where key presses are not text but
         // belong to the bindings, it would only swallow them.
         self.view.set_ime_allowed(self.session.takes_text());
-        // An overlay that the window does not show yet is as good a reason to
-        // draw as a terminal that changed. The session hands out the one it
-        // has unless something changed, so asking costs nothing.
+        // A pane that the window does not show as it is now, with its
+        // place, its overlay and its focus, is as good a reason to draw as
+        // a terminal that changed. The session hands out what it has unless
+        // something changed, so asking costs next to nothing.
         let changed = self.session.take_changed();
-        let (id, grid) = (self.session.pane().id(), self.view.grid_size());
-        let pane = only_pane(id, grid, self.session.overlay());
-        self.redraw_wanted |= changed || self.view.is_stale([pane], &[]);
+        let (panes, separators) = self.session.scene(self.active);
+        let looks = panes.map(|(view, _)| view);
+        let stale = self.view.is_stale(looks, separators);
+        self.redraw_wanted |= changed || stale;
 
         // A redraw that has to wait for the next frame is a time to wake up
         // at; one that does not is asked for now.
@@ -365,7 +377,7 @@ impl Ui {
             self.view.request_redraw();
             self.redraw_wanted = false;
         }
-        let flow = match (self.output_waiting, self.gather_until) {
+        let flow = match (self.session.has_output(), self.gather_until) {
             // More output is queued than fitted in the slice: come straight
             // back, once the events that arrived meanwhile are handled.
             (true, None) => ControlFlow::Poll,
@@ -381,7 +393,7 @@ impl Ui {
     /// Applies a slice of the output that is waiting, unless it arrived so
     /// soon after the last that it is left to gather.
     fn apply_output(&mut self) {
-        if !self.output_waiting {
+        if !self.session.has_output() {
             return;
         }
         if self
@@ -390,11 +402,7 @@ impl Ui {
         {
             return;
         }
-        self.output_waiting = self.session.pump(SLICE);
-        self.gather_until = if self.output_waiting {
-            None
-        } else {
-            Some(Instant::now() + GATHER)
-        };
+        let more = self.session.pump(SLICE);
+        self.gather_until = (!more).then(|| Instant::now() + GATHER);
     }
 }

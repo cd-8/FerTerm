@@ -15,12 +15,19 @@
 //!
 //! A pane knows nothing of windows. Whoever spawns it says how its owner is
 //! woken, which is all the reader thread ever does besides queueing.
+//!
+//! # Ending
+//!
+//! [`Pane::end`] tells the shell to go and returns at once, with an
+//! [`Ending`] to wait for it by. The reader thread is what the wait is for:
+//! it reads on, dropping what it reads, until the output ends, which is when
+//! the processes behind the terminal are gone.
 
 use std::io::{self, Read, Write};
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -45,8 +52,8 @@ pub struct PaneId(pub u32);
 /// A shell, the terminal it draws on and the plumbing between them.
 ///
 /// The owner's part is to call [`Pane::pump`] when it is woken, to draw
-/// [`Pane::terminal_mut`] when [`Pane::take_changed`] says so, and to call
-/// [`Pane::close`] before the process exits.
+/// [`Pane::terminal_mut`] when [`Pane::take_changed`] says so, and to
+/// [`Pane::end`] it and wait for that before the process exits.
 pub struct Pane {
     id: PaneId,
     terminal: Terminal,
@@ -54,6 +61,9 @@ pub struct Pane {
     /// The output the reader thread has read, in order. It disconnects when
     /// the reader thread has seen the end of the output.
     output: Receiver<Vec<u8>>,
+    /// Carries nothing, and disconnects when the reader thread is over.
+    /// Unlike `output` it can outlive the pane, which is what it is for.
+    reader_over: Receiver<()>,
     /// Set by the reader thread when it asks for a wake and cleared by `pump`,
     /// so that any number of chunks queued in between cost one wake.
     notified: Arc<AtomicBool>,
@@ -72,7 +82,8 @@ impl Pane {
     /// must not block, and should only pass the id on to the owner's thread.
     /// Output arriving faster than the owner pumps does not multiply the
     /// calls: there is at most one between two pumps, plus a last one when the
-    /// shell exits.
+    /// shell exits. That last one can come after the pane has been ended,
+    /// and then asks for nothing.
     ///
     /// # Errors
     ///
@@ -85,7 +96,21 @@ impl Pane {
         wake: impl Fn(PaneId) + Send + 'static,
     ) -> io::Result<Pane> {
         let (pty, reader) = Pty::spawn(shell, size)?;
+        Pane::around(id, pty, reader, size, wake)
+    }
+
+    /// The pane of a shell that has been started in a terminal of `size`
+    /// cells: `pty` is its controlling half and `reader` what it prints.
+    /// [`Pane::spawn`] says the rest.
+    fn around(
+        id: PaneId,
+        pty: Pty,
+        reader: impl Read + Send + 'static,
+        size: Size,
+        wake: impl Fn(PaneId) + Send + 'static,
+    ) -> io::Result<Pane> {
         let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
+        let (reading, reader_over): (Sender<()>, _) = mpsc::channel();
         let notified = Arc::new(AtomicBool::new(false));
         let asked = Arc::clone(&notified);
         thread::Builder::new()
@@ -100,12 +125,16 @@ impl Pane {
                 // learns that the output is over. This wake is not held back:
                 // the pane may have looked just before that happened.
                 wake(id);
+                // Given up last of all: whoever waits for the shell to be
+                // gone is waiting for this.
+                drop(reading);
             })?;
         Ok(Pane {
             id,
             terminal: Terminal::new(size),
             pty,
             output,
+            reader_over,
             notified,
             scrolled_back: false,
             changed: true,
@@ -235,30 +264,22 @@ impl Pane {
         self.changed = true;
     }
 
-    /// Ends the shell and waits until its output has ended, which is when the
-    /// processes behind the terminal are gone. Returns false if that took
-    /// longer than `timeout`.
+    /// Tells the shell to end and returns at once, whatever the shell is
+    /// doing. The pane is gone with this call and the shell a moment after
+    /// it, or several seconds after if it was still starting: the
+    /// [`Ending`] says when.
     ///
-    /// Call this before the process exits. A shell told to close needs a
-    /// moment to do so, several seconds if it was still starting, and would be
-    /// left running if the process exited first.
-    pub fn close(self, timeout: Duration) -> bool {
-        let Pane { pty, output, .. } = self;
+    /// Wait for the ending before the process exits. A shell that is still
+    /// on its way out then would be left running.
+    pub fn end(self) -> Ending {
+        let Pane {
+            pty, reader_over, ..
+        } = self;
+        // Ends the session, without blocking. The rest of the pane goes when
+        // this returns, the queue of output with it, which tells the reader
+        // thread that nobody takes what it reads any more.
         drop(pty);
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return false;
-            }
-            match output.recv_timeout(left) {
-                // Output nobody will see. Taking it keeps the reader thread
-                // moving towards the end.
-                Ok(_) => {}
-                Err(RecvTimeoutError::Disconnected) => return true,
-                Err(RecvTimeoutError::Timeout) => return false,
-            }
-        }
+        Ending { reader_over }
     }
 
     fn send(&mut self, bytes: &[u8]) {
@@ -281,20 +302,46 @@ impl Pane {
     }
 }
 
+/// A shell that has been told to end and may not be gone yet.
+pub struct Ending {
+    reader_over: Receiver<()>,
+}
+
+impl Ending {
+    /// Waits until the shell's output has ended, which is when the
+    /// processes behind the terminal are gone. Returns false if that takes
+    /// longer than `timeout`.
+    ///
+    /// With no time to wait it only looks: true if they are gone already.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let over = self.reader_over.recv_timeout(timeout);
+        matches!(over, Err(RecvTimeoutError::Disconnected))
+    }
+}
+
 /// The reader thread's whole job: moves the shell's output from the PTY into
 /// the queue until the output ends, calling `notify` after each chunk.
 ///
-/// Returning drops `queue`, which tells the pane that the output is over.
+/// Once the pane has gone, and its end of the queue with it, the output is
+/// read on to its end and dropped. The thread is then over when the shell is
+/// gone and not before, which is what an [`Ending`] goes by.
+///
+/// Returning drops `queue`, which tells a pane that is still there that the
+/// output is over.
 fn forward(mut reader: impl Read, queue: SyncSender<Vec<u8>>, notify: impl Fn()) {
     let mut buffer = vec![0; CHUNK_BYTES];
+    let mut queue = Some(queue);
     while let Ok(read @ 1..) = reader.read(&mut buffer) {
+        let Some(open) = &queue else {
+            continue;
+        };
         // Blocks while the queue is full: this is where a flood of output is
         // made to wait for the main thread.
-        if queue.send(buffer[..read].to_vec()).is_err() {
-            // The pane is gone, and with it the PTY.
-            return;
+        if open.send(buffer[..read].to_vec()).is_ok() {
+            notify();
+        } else {
+            queue = None;
         }
-        notify();
     }
 }
 
@@ -303,6 +350,7 @@ pub(super) mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::sync::atomic::AtomicUsize;
+    use std::{env, fs, process};
 
     /// Longer than any step of a test should take, even on a busy machine.
     pub const TIMEOUT: Duration = Duration::from_secs(30);
@@ -315,13 +363,19 @@ pub(super) mod tests {
         }
     }
 
-    /// A pane with no window, and the wakes its reader thread sends.
-    pub fn spawn(shell: &Shell) -> (Pane, Receiver<PaneId>) {
+    /// What a pane without a window is woken by, and the wakes it sends.
+    fn waker() -> (impl Fn(PaneId) + Send + 'static, Receiver<PaneId>) {
         let (sender, wakes) = mpsc::channel();
         let wake = move |id| {
             // The test may be over by the time the shell exits.
             let _ = sender.send(id);
         };
+        (wake, wakes)
+    }
+
+    /// A pane with no window, and the wakes its reader thread sends.
+    pub fn spawn(shell: &Shell) -> (Pane, Receiver<PaneId>) {
+        let (wake, wakes) = waker();
         let pane = Pane::spawn(PaneId(7), shell, Size::new(80, 24), wake).unwrap();
         (pane, wakes)
     }
@@ -364,9 +418,15 @@ pub(super) mod tests {
         rows(pane).join("\n")
     }
 
-    /// Closes `pane` and checks that its shell went away in time.
+    /// Ends `pane` and checks that its shell went away in time.
     pub fn close(pane: Pane) {
-        assert!(pane.close(TIMEOUT), "the shell outlived its pane");
+        assert!(pane.end().wait(TIMEOUT), "the shell outlived its pane");
+    }
+
+    /// An ending that is not over until what comes with it is dropped.
+    pub fn ending() -> (Ending, Sender<()>) {
+        let (reading, reader_over) = mpsc::channel();
+        (Ending { reader_over }, reading)
     }
 
     #[test]
@@ -479,70 +539,159 @@ pub(super) mod tests {
         close(pane);
     }
 
+    /// What a shell prints, with a count of the reads that got some of it.
+    struct Counted<R> {
+        output: R,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = self.output.read(buffer)?;
+            if read > 0 {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(read)
+        }
+    }
+
+    /// Waits until `reads` has counted to `count` or further.
+    fn wait_for_reads(reads: &AtomicUsize, count: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while reads.load(Ordering::SeqCst) < count {
+            assert!(Instant::now() < deadline, "the reader stopped short");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn output_that_outruns_the_owner_asks_for_one_wake() {
-        let script = "for /l %i in (1,1,3000) do @echo flood-line-number-%i";
-        let (mut pane, wakes) = spawn(&shell("cmd.exe", &["/c", script]));
-        assert!(wakes.recv_timeout(TIMEOUT).is_ok(), "no output at all");
-        // Chunks pile up meanwhile. With no pump in between they are covered
-        // by the wake above; the shell exiting may add its own.
-        thread::sleep(Duration::from_millis(300));
-        assert!(wakes.try_iter().count() <= 1);
+        // Far more than the queue holds, and from a file, so that it is
+        // printed in one go: a line at a time is a round trip to the console
+        // host each, and on a busy machine thousands of those take longer
+        // than a test may.
+        const LINES: usize = 20_000;
+        let file = format!("ferterm-pane-{}-flood.txt", process::id());
+        let numbered = |line| format!("flood-line-number-{line}\r\n");
+        let text: String = (1..=LINES).map(numbered).collect();
+        fs::write(env::temp_dir().join(&file), text).unwrap();
+        let print = Shell {
+            cwd: Some(env::temp_dir()),
+            ..shell("cmd.exe", &["/c", "type", &file])
+        };
+
+        let size = Size::new(80, 24);
+        let (pty, output) = Pty::spawn(&print, size).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Counted {
+            output,
+            reads: Arc::clone(&reads),
+        };
+        let (wake, wakes) = waker();
+        let mut pane = Pane::around(PaneId(7), pty, counted, size, wake).unwrap();
+
+        // A chunk for every place in the queue has been read, and one more:
+        // the queue is full, and the reader waits with that one in hand.
+        wait_for_reads(&reads, QUEUED_CHUNKS + 1);
+        // With no pump in between, the one wake covers them all.
+        assert_eq!(wakes.try_iter().count(), 1);
 
         // A budget of nothing applies one chunk and reports the time as up.
         let mut slices = 0;
         while pane.pump(Duration::ZERO) {
             slices += 1;
         }
-        assert!(slices > 1, "the pile was a single chunk");
+        assert!(slices >= QUEUED_CHUNKS, "{slices} chunks of a full queue");
         pump_until(&mut pane, &wakes, "the shell to exit", Pane::has_exited);
-        assert!(
-            rows(&pane)
-                .iter()
-                .any(|row| row == "flood-line-number-3000")
-        );
+        let last = format!("flood-line-number-{LINES}");
+        assert!(rows(&pane).contains(&last));
         close(pane);
+        fs::remove_file(env::temp_dir().join(file)).unwrap();
     }
 
-    /// Output without end, counting how often it is read.
-    struct Endless(Arc<AtomicUsize>);
+    /// Output that goes on until it is told to end, counting how often it is
+    /// read.
+    #[derive(Clone, Default)]
+    struct Flood {
+        reads: Arc<AtomicUsize>,
+        over: Arc<AtomicBool>,
+    }
 
-    impl Read for Endless {
+    impl Read for Flood {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            if self.over.load(Ordering::SeqCst) {
+                return Ok(0);
+            }
+            self.reads.fetch_add(1, Ordering::SeqCst);
             buffer.fill(b'x');
             Ok(buffer.len())
         }
     }
 
-    /// Waits for the reader to have read `expected` times, then checks that it
-    /// stays there.
-    fn assert_reads_settle_at(reads: &AtomicUsize, expected: usize) {
-        let deadline = Instant::now() + TIMEOUT;
-        while reads.load(Ordering::SeqCst) < expected {
-            assert!(Instant::now() < deadline, "the reader stopped short");
-            thread::sleep(Duration::from_millis(1));
+    impl Flood {
+        /// Waits for the output to have been read `count` times or more.
+        fn wait_for_reads(&self, count: usize) {
+            wait_for_reads(&self.reads, count);
         }
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(reads.load(Ordering::SeqCst), expected);
+
+        /// Waits for the output to have been read `expected` times, then
+        /// checks that it stays there.
+        fn assert_reads_settle_at(&self, expected: usize) {
+            self.wait_for_reads(expected);
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(self.reads.load(Ordering::SeqCst), expected);
+        }
     }
 
     #[test]
     fn the_reader_waits_while_the_queue_is_full() {
-        let reads = Arc::new(AtomicUsize::new(0));
+        let flood = Flood::default();
         let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
-        let endless = Endless(Arc::clone(&reads));
-        let reader = thread::spawn(move || forward(endless, queue, || {}));
+        let read = flood.clone();
+        let reader = thread::spawn(move || forward(read, queue, || {}));
 
         // A full queue, and one more chunk in the reader's hands.
-        assert_reads_settle_at(&reads, QUEUED_CHUNKS + 1);
+        flood.assert_reads_settle_at(QUEUED_CHUNKS + 1);
         for _ in 0..5 {
             assert_eq!(output.recv_timeout(TIMEOUT).unwrap().len(), CHUNK_BYTES);
         }
-        assert_reads_settle_at(&reads, QUEUED_CHUNKS + 6);
+        flood.assert_reads_settle_at(QUEUED_CHUNKS + 6);
 
-        // Without a pane to read for, the thread ends.
+        // The output ends, and the queue with it once it has been emptied.
+        flood.over.store(true, Ordering::SeqCst);
+        assert_eq!(output.iter().count(), QUEUED_CHUNKS + 1);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn the_reader_reads_to_the_end_of_the_output_after_its_pane_has_gone() {
+        let flood = Flood::default();
+        let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
+        let read = flood.clone();
+        let reader = thread::spawn(move || forward(read, queue, || {}));
+        flood.wait_for_reads(QUEUED_CHUNKS + 1);
+
+        // The reader is waiting for room in the queue. Without a pane it has
+        // nothing to wait for: it goes on reading, and drops what it reads.
         drop(output);
+        flood.wait_for_reads(10 * QUEUED_CHUNKS);
+        assert!(!reader.is_finished());
+
+        // And it is over when the output is.
+        flood.over.store(true, Ordering::SeqCst);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn an_ending_is_over_when_the_reader_thread_is() {
+        let (ending, reading) = ending();
+        assert!(!ending.wait(Duration::ZERO));
+        assert!(!ending.wait(Duration::from_millis(20)));
+
+        let reader = thread::spawn(move || drop(reading));
+        assert!(ending.wait(TIMEOUT));
+        // It stays over, and looking is enough to see it.
+        assert!(ending.wait(Duration::ZERO));
         reader.join().unwrap();
     }
 
@@ -553,11 +702,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn closing_ends_a_shell_that_is_still_running() {
+    fn ending_a_pane_ends_a_shell_that_is_still_running() {
         let (pane, _wakes) = spawn(&shell("cmd.exe", &[]));
         let started = Instant::now();
-        close(pane);
+        let ending = pane.end();
+        assert!(ending.wait(TIMEOUT), "the shell outlived its pane");
         // The PTY gives a shell five seconds before it is stopped by force.
         assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(ending.wait(Duration::ZERO), "gone for good");
     }
 }

@@ -1,16 +1,41 @@
-//! What the keyboard acts on: the shell, the mode and the key bindings, and
-//! what each command does to them.
+//! What the keyboard acts on: the tabs and their panes, the mode and the key
+//! bindings, and what each command does to them.
 //!
 //! Nothing here needs a window. A [`Session`] takes key presses that are
 //! already in the core's terms and changes its own state; whoever shows it
-//! reads that state back (the title, the font size, the overlay, whether it
-//! is over) and draws the terminal.
+//! reads that state back (the titles, the font size, the panes to draw,
+//! whether it is over) and draws it.
 //!
-//! Where the cursor of normal mode goes, what is selected and what a search
-//! finds is worked out by `normal`, from the terminal alone. The session
-//! feeds it the commands and the key presses, scrolls the view as far as it
-//! asks, and does the two things that take more than a terminal: the
-//! clipboard and writing to the shell.
+//! The session is where three things meet that know nothing of each other:
+//!
+//! - `tabs` is the model: which panes there are, in which tab, which cells
+//!   each takes and which one has the keyboard. It only names panes.
+//! - `panes` runs a shell for every pane that is named there.
+//! - `normal` works out where the cursor of normal mode goes, what is
+//!   selected and what a search finds, from one terminal alone.
+//!
+//! Whatever changes the model goes through one function here, which then
+//! does all that follows from the change: `Session::change`.
+//!
+//! # The keyboard and the panes
+//!
+//! The mode belongs to the keyboard and not to a pane: there is one mode,
+//! wherever the focus is. What normal mode has in a pane, its cursor, a
+//! selection and a search, belongs to the pane with the focus, and does not
+//! stay behind in a pane that the focus leaves.
+//!
+//! - When the focus moves to another pane, in the same tab or in another,
+//!   the mode stays. In normal mode the cursor starts over on the shell's
+//!   cursor in the pane the focus comes to, without a selection or a
+//!   search, so the keys that move the focus can be pressed again at once.
+//!   The pane it leaves returns to its live screen.
+//! - A pane that is opened, by a split or as a new tab, gets the focus and
+//!   puts the keyboard in insert mode: one opens a shell to type in it.
+//! - When the focused pane closes, the model says where the focus goes, and
+//!   the mode follows it as in any other move.
+//!
+//! Typing, pasting, copying, searching and scrolling all act on the pane
+//! with the focus. The font size is the window's, one for all panes.
 
 use std::mem;
 use std::ops::RangeInclusive;
@@ -18,15 +43,25 @@ use std::time::Duration;
 
 use ferterm_core::{Key, Mods, Size, Terminal};
 
-use super::frame::Overlay;
+use super::area::Area;
+use super::frame::{Overlay, PaneView};
 use super::normal::{Direction, Normal, Scroll, Selection};
-use super::pane::Pane;
+use super::pane::{Pane, PaneId};
+use super::panes::{Panes, Spawn};
+use super::tabs::{Change, Tabs};
 use crate::clipboard;
 use crate::command::{Command, Mode, ScrollAmount};
 use crate::input::{KeyPress, Keymap, Outcome};
 
-/// The window title until the shell sets one.
+/// What a tab is called until the shell of its focused pane sets a title.
 const DEFAULT_TITLE: &str = "FerTerm";
+
+/// What is shown over a pane that the keyboard is not in: nothing.
+static NO_OVERLAY: Overlay = Overlay {
+    cursor: None,
+    highlights: Vec::new(),
+    prompt: None,
+};
 
 /// The font size a session starts with and `ResetFontSize` returns to, in
 /// pixels per em on a display at 100% scale.
@@ -36,44 +71,73 @@ pub const DEFAULT_FONT_PX: f32 = 16.0;
 const FONT_PX_RANGE: RangeInclusive<f32> = 6.0..=72.0;
 const FONT_PX_STEP: f32 = 1.0;
 
-/// One shell and the state of the keyboard in front of it.
+/// The tabs of a window with a shell in every pane, and the state of the
+/// keyboard in front of them.
 ///
-/// Whatever changes the terminal goes through the session, so that it can
-/// keep normal mode and the overlay in line with it: [`Session::pump`] for
-/// the shell's output and [`Session::resize`] for a new grid.
+/// Whatever changes a terminal goes through the session, so that it can
+/// keep normal mode and what it shows in line with it: [`Session::pump`]
+/// for the output of the shells and [`Session::resize`] for a new grid.
 pub struct Session {
-    pane: Pane,
+    /// Which panes there are, in which tab, and which one has the keyboard.
+    tabs: Tabs,
+    /// A shell for every pane that `tabs` holds.
+    panes: Panes,
+    /// The cells that the panes on show share, and the lines `tabs` lays
+    /// out between them in a grid of that size.
+    grid: Size,
+    separators: Vec<Area>,
     keymap: Keymap,
-    /// Normal mode with its cursor, its selection and its search. `None` in
-    /// insert mode: the mode is told by what is here, so the two cannot
-    /// disagree.
+    /// Normal mode in the focused pane, with its cursor, its selection and
+    /// its search. `None` in insert mode: the mode is told by what is here,
+    /// so the two cannot disagree.
     normal: Option<Normal>,
-    /// What the window shows over the terminal, as last worked out.
+    /// What the window shows over the focused pane, as last worked out.
     overlay: Overlay,
     /// Something `overlay` depends on may have changed since then.
     overlay_stale: bool,
+    /// What each tab is called, as last worked out.
+    titles: Vec<String>,
+    /// Something `titles` depends on may have changed since then.
+    titles_stale: bool,
     font_px: f32,
     /// The user asked to quit.
     quit: bool,
 }
 
 impl Session {
-    /// A session around `pane`, in insert mode with the built-in bindings.
-    pub fn new(pane: Pane) -> Session {
-        Session {
-            pane,
+    /// A session of one tab with one pane, in a window that has `grid`
+    /// cells for its panes. `spawn` starts the shell of that pane, as it
+    /// will that of every pane to come. The session is in insert mode and
+    /// has the built-in bindings.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message of `spawn` if the first shell cannot be started.
+    pub fn new(grid: Size, spawn: Spawn) -> Result<Session, String> {
+        let mut panes = Panes::new(spawn);
+        let first = panes.start(grid)?;
+        let mut session = Session {
+            tabs: Tabs::new(first),
+            panes,
+            grid,
+            separators: Vec::new(),
             keymap: Keymap::default(),
             normal: None,
             overlay: Overlay::default(),
             overlay_stale: false,
+            titles: Vec::new(),
+            titles_stale: true,
             font_px: DEFAULT_FONT_PX,
             quit: false,
-        }
+        };
+        session.lay_out();
+        Ok(session)
     }
 
     /// Takes a key press. A press that completes a binding runs its command
     /// and one that starts a longer binding is held back; any other belongs
-    /// to the shell in insert mode and does nothing in the other modes.
+    /// to the shell of the focused pane in insert mode and does nothing in
+    /// the other modes.
     ///
     /// While a search is being typed, every press belongs to its prompt and
     /// the bindings are not looked at.
@@ -88,21 +152,24 @@ impl Session {
         match self.keymap.feed(self.mode(), KeyPress::new(key, mods)) {
             Outcome::Command(command) => self.execute(command),
             Outcome::Pending => {}
-            // Encoded with the modifiers of the press itself. Those of the
-            // `KeyPress` have lost Shift, which the shell is owed.
-            Outcome::Unbound if self.normal.is_none() => self.pane.send_key(key, mods),
-            Outcome::Unbound => {}
+            Outcome::Unbound => {
+                // Encoded with the modifiers of the press itself. Those of
+                // the `KeyPress` have lost Shift, which the shell is owed.
+                if let Some((pane, None)) = self.focus() {
+                    pane.send_key(key, mods);
+                }
+            }
         }
     }
 
     /// Takes text that was not typed as one key press, such as what an input
-    /// method commits. It reaches the shell in insert mode and the prompt
-    /// while a search is being typed, and nothing otherwise; bindings are
-    /// never matched against it.
+    /// method commits. It reaches the shell of the focused pane in insert
+    /// mode and the prompt while a search is being typed, and nothing
+    /// otherwise; bindings are never matched against it.
     pub fn type_text(&mut self, text: &str) {
-        match self.normal {
-            None => self.pane.send_text(text),
-            Some(_) => self.browse(|normal, _| normal.prompt_text(text)),
+        match self.focus() {
+            Some((pane, None)) => pane.send_text(text),
+            _ => self.browse(|normal, _| normal.prompt_text(text)),
         }
     }
 
@@ -114,9 +181,9 @@ impl Session {
     pub fn execute(&mut self, command: Command) {
         match command {
             Command::EnterMode(Mode::Insert) => self.enter_insert(),
-            Command::EnterMode(Mode::Normal) => self.enter_normal().deselect(),
-            Command::EnterMode(Mode::Visual) => self.enter_normal().select(Selection::Chars),
-            Command::EnterVisualLine => self.enter_normal().select(Selection::Lines),
+            Command::EnterMode(Mode::Normal) => self.enter_normal(None),
+            Command::EnterMode(Mode::Visual) => self.enter_normal(Some(Selection::Chars)),
+            Command::EnterVisualLine => self.enter_normal(Some(Selection::Lines)),
             Command::Cancel => self.browse(|normal, _| normal.cancel()),
 
             Command::Move(motion) => {
@@ -144,81 +211,157 @@ impl Session {
             Command::SearchNext => self.browse(Normal::next_match),
             Command::SearchPrevious => self.browse(Normal::previous_match),
 
+            Command::Split(axis) => self.change(|tabs, new| tabs.split(axis, new)),
+            Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
+            Command::ClosePane => self.change(|tabs, _| {
+                let focused = tabs.focused();
+                focused.map_or(Change::NONE, |pane| tabs.close(pane))
+            }),
+
+            Command::NewTab => self.change(Tabs::new_tab),
+            Command::NextTab => self.change(|tabs, _| tabs.next_tab()),
+            Command::PreviousTab => self.change(|tabs, _| tabs.previous_tab()),
+            Command::CloseTab => self.change(|tabs, _| tabs.close_tab()),
+
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
             Command::ResetFontSize => self.set_font_px(DEFAULT_FONT_PX),
 
             Command::Quit => self.quit = true,
-
-            // Not built yet, and listed one by one so that a new command
-            // cannot be forgotten here. M5 brings splits and tabs.
-            Command::Split(_)
-            | Command::FocusPane(_)
-            | Command::ClosePane
-            | Command::NewTab
-            | Command::NextTab
-            | Command::PreviousTab
-            | Command::CloseTab => {}
         }
         // A command may have changed the mode, and with it all of the
-        // overlay.
+        // overlay and what the tab is called.
         self.overlay_stale = true;
+        self.titles_stale = true;
     }
 
-    /// Applies the shell's waiting output for about `budget`, as
-    /// [`Pane::pump`] does and with the same answer: true if there is more
-    /// to apply. In normal mode the view is then kept on the cursor.
+    /// Shows the tab at `index`, counted from 0 in the order of
+    /// [`Session::tab_titles`], which is what a click on a tab asks for.
+    /// Does nothing if that tab is the one on show, or there is no such
+    /// tab.
+    pub fn select_tab(&mut self, index: usize) {
+        self.change(|tabs, _| tabs.select_tab(index));
+    }
+
+    /// Notes that `pane` has output to apply or that its shell has exited,
+    /// which is what the wake from its reader thread says. Either is seen
+    /// to by [`Session::pump`].
+    pub fn woken(&mut self, pane: PaneId) {
+        self.panes.woken(pane);
+    }
+
+    /// True while there is something for [`Session::pump`] to do.
+    pub fn has_output(&self) -> bool {
+        self.panes.has_output()
+    }
+
+    /// Applies waiting output of the shells for about `budget`, and returns
+    /// true if there is more to apply: pump again soon then, after seeing
+    /// to whatever else has come up.
+    ///
+    /// The panes take turns at it, whether they are on show or not, so one
+    /// that prints without end does not hold up another
+    /// ([`Panes::pump`]). A pane whose shell has exited is closed, as the
+    /// command that closes a pane would close it. In normal mode the view
+    /// is kept on the cursor.
     pub fn pump(&mut self, budget: Duration) -> bool {
-        let more = self.pane.pump(budget);
-        self.terminal_changed();
+        let focused = self.tabs.focused();
+        let (mut in_focus, mut exited) = (false, Vec::new());
+        let more = self.panes.pump(budget, |pane| {
+            in_focus |= Some(pane.id()) == focused;
+            if pane.has_exited() {
+                exited.push(pane.id());
+            }
+        });
+        // Any of the shells may have set another title.
+        self.titles_stale = true;
+        if in_focus {
+            self.terminal_changed();
+        }
+        for pane in exited {
+            self.change(|tabs, _| tabs.close(pane));
+        }
         more
     }
 
-    /// Gives the terminal and the shell a new grid size. Does nothing if
-    /// that is the size they have.
+    /// Says how many cells the window has for its panes. Those on show are
+    /// laid out in them again, and their terminals and shells are given the
+    /// sizes that come of it. A pane that a small grid has no room for is
+    /// not shown, and keeps the size it has.
+    ///
+    /// The panes of the other tabs are left as they are until their tab is
+    /// shown. Does nothing if `grid` is the grid there is.
     pub fn resize(&mut self, grid: Size) {
-        if grid != self.pane.terminal().size() {
-            self.pane.resize(grid);
+        if grid != self.grid {
+            self.grid = grid;
+            self.lay_out();
             self.terminal_changed();
         }
     }
 
-    /// The shell this session is about, for reading.
-    pub fn pane(&self) -> &Pane {
-        &self.pane
-    }
-
-    /// Whether the terminal's picture may have changed since this was last
-    /// asked, as [`Pane::take_changed`] tells it. The overlay is not part of
-    /// that: compare [`Session::overlay`] with the one that was drawn.
+    /// Whether the picture of a terminal on show may have changed since
+    /// this was last asked, as [`Pane::take_changed`] tells it. What is
+    /// shown around the terminals and over them is not part of that: ask
+    /// what was drawn about [`Session::scene`].
     pub fn take_changed(&mut self) -> bool {
-        self.pane.take_changed()
+        let mut changed = false;
+        for (pane, _) in self.panes.shown_mut() {
+            changed |= pane.take_changed();
+        }
+        changed
     }
 
-    /// What the window should show over the terminal: the cursor of normal
-    /// mode, the selection, the matches of a search and its prompt. Nothing
-    /// in insert mode.
+    /// What the window is to show below its strip: the panes of the active
+    /// tab, each as a draw takes it with its terminal, and the areas of the
+    /// lines between them. A pane that the grid has no room for is left
+    /// out. A terminal is mutable because drawing it takes its damage, and
+    /// for nothing else.
+    ///
+    /// `active` says whether the window has the keyboard. If it has not,
+    /// no pane has it either.
+    ///
+    /// This is cheap enough to ask for after every event, to compare with
+    /// what was drawn. It hands out what was worked out when the model or
+    /// the grid last changed, and the panes come in the same order each
+    /// time; nothing is looked up or built for it.
+    pub fn scene(
+        &mut self,
+        active: bool,
+    ) -> (impl Iterator<Item = (PaneView<'_>, &mut Terminal)>, &[Area]) {
+        self.overlay();
+        let (focused, overlay) = (self.tabs.focused(), &self.overlay);
+        let panes = self.panes.shown_mut().map(move |(pane, area)| {
+            let id = pane.id();
+            let has_focus = Some(id) == focused;
+            let view = PaneView {
+                id,
+                area,
+                overlay: if has_focus { overlay } else { &NO_OVERLAY },
+                focused: has_focus && active,
+            };
+            (view, pane.terminal_mut())
+        });
+        (panes, &self.separators)
+    }
+
+    /// What the window should show over the focused pane: the cursor of
+    /// normal mode, the selection, the matches of a search and its prompt.
+    /// Nothing in insert mode.
     ///
     /// This is cheap to ask for after every event. The overlay is worked
     /// out again only once something it depends on has changed, which is a
-    /// command, a key press in the prompt, output from the shell or a
-    /// resize; otherwise the one from before is handed out as it is.
+    /// command, a key press in the prompt, output from the pane's shell, a
+    /// resize or the focus moving; otherwise the one from before is handed
+    /// out as it is.
     pub fn overlay(&mut self) -> &Overlay {
         if mem::take(&mut self.overlay_stale) {
-            match &mut self.normal {
-                Some(normal) => normal.overlay(self.pane.terminal(), &mut self.overlay),
-                None => self.overlay = Overlay::default(),
+            let pane = self.tabs.focused().and_then(|pane| self.panes.get(pane));
+            match (&mut self.normal, pane) {
+                (Some(normal), Some(pane)) => normal.overlay(pane.terminal(), &mut self.overlay),
+                _ => self.overlay = Overlay::default(),
             }
         }
         &self.overlay
-    }
-
-    /// What a draw takes: the terminal, which is mutable because drawing it
-    /// takes its damage and for nothing else, and the overlay to show over
-    /// it.
-    pub fn picture(&mut self) -> (&mut Terminal, &Overlay) {
-        self.overlay();
-        (self.pane.terminal_mut(), &self.overlay)
     }
 
     /// The mode the keyboard is in. Visual mode is normal mode with a
@@ -244,66 +387,204 @@ impl Session {
         self.font_px
     }
 
-    /// What the window should be called: the title the shell has set, or the
-    /// program's name, followed by the mode when that is not insert.
-    pub fn title(&self) -> String {
-        let title = match self.pane.terminal().title() {
-            "" => DEFAULT_TITLE,
-            title => title,
-        };
-        let Some(normal) = &self.normal else {
-            return title.to_owned();
-        };
-        let mode = match normal.selection() {
-            None => "NORMAL",
-            Some(Selection::Chars) => "VISUAL",
-            Some(Selection::Lines) => "VISUAL LINE",
-        };
-        format!("{title} [{mode}]")
+    /// What each tab is called, from the first: the title that the shell of
+    /// its focused pane has set, or the program's name, and for the active
+    /// tab the mode after that when it is not insert.
+    ///
+    /// This is cheap to ask for after every event: the names are worked out
+    /// again only once something they depend on may have changed.
+    pub fn tab_titles(&mut self) -> &[String] {
+        if mem::take(&mut self.titles_stale) {
+            let active = self.tabs.active();
+            let mode = self.normal.as_ref().map(|normal| match normal.selection() {
+                None => "NORMAL",
+                Some(Selection::Chars) => "VISUAL",
+                Some(Selection::Lines) => "VISUAL LINE",
+            });
+            let focuses = self.tabs.tab_focuses();
+            // The names of before give their memory to those of now.
+            self.titles.resize_with(focuses.len(), String::new);
+            for (title, (tab, pane)) in self.titles.iter_mut().zip(focuses.enumerate()) {
+                let pane = self.panes.get(pane);
+                let set = pane.map_or("", |pane| pane.terminal().title());
+                title.clear();
+                title.push_str(if set.is_empty() { DEFAULT_TITLE } else { set });
+                if let Some(mode) = mode.filter(|_| Some(tab) == active) {
+                    title.extend([" [", mode, "]"]);
+                }
+            }
+        }
+        &self.titles
+    }
+
+    /// Which of [`Session::tab_titles`] is the active tab's, counted from
+    /// 0.
+    pub fn active_tab(&self) -> usize {
+        self.tabs.active().unwrap_or(0)
+    }
+
+    /// What the window should be called: what its active tab is.
+    pub fn title(&mut self) -> &str {
+        let active = self.active_tab();
+        let title = self.tab_titles().get(active);
+        title.map_or(DEFAULT_TITLE, String::as_str)
     }
 
     /// True once there is nothing left to show: the user asked to quit, or
-    /// the shell has exited.
+    /// the last pane has closed.
     pub fn is_over(&self) -> bool {
-        self.quit || self.pane.has_exited()
+        self.quit || self.tabs.is_empty()
     }
 
-    /// Ends the shell and waits for it to be gone, as [`Pane::close`] does.
-    /// Returns false if that took longer than `timeout`.
+    /// Ends every shell and waits for them to be gone, those of the panes
+    /// that closed earlier among them. Returns false if that took longer
+    /// than `timeout`.
+    ///
+    /// Call this before the process exits: a shell that is still on its way
+    /// out then is left running.
     pub fn close(self, timeout: Duration) -> bool {
-        self.pane.close(timeout)
+        self.panes.close(timeout)
     }
 
-    /// Normal mode, entered first if the session is in insert mode: its
-    /// cursor then starts on the shell's cursor.
-    fn enter_normal(&mut self) -> &mut Normal {
-        let terminal = self.pane.terminal();
-        self.normal.get_or_insert_with(|| Normal::enter(terminal))
+    /// Does `operation` to the model of tabs and panes, and then all that
+    /// follows from what it changed. Whatever opens or closes a pane or
+    /// shows another one goes through here: a command, a click, a shell
+    /// that has exited.
+    ///
+    /// `operation` is given the id that a pane it adds has to have. What
+    /// follows from the [`Change`] it returns:
+    ///
+    /// - A pane that was added gets a shell, in a terminal the size of the
+    ///   cells it takes. If the window has no room for it, or the shell
+    ///   cannot be started, which is noted on stderr, the operation is
+    ///   taken back: the model is as it was, and nothing else happens.
+    /// - The shells of the panes that left are ended, without waiting for
+    ///   them to be gone.
+    /// - The panes on show are given their cells, and their terminals the
+    ///   sizes of those.
+    /// - The keyboard follows the focus, by the rules in the module
+    ///   documentation.
+    fn change(&mut self, operation: impl FnOnce(&mut Tabs, PaneId) -> Change) {
+        let (tab, focused) = (self.tabs.active(), self.tabs.focused());
+        let change = operation(&mut self.tabs, self.panes.next_id());
+        if let Some(new) = change.opened
+            && !self.start(new)
+        {
+            // Closing the pane puts back all that a split changed. After a
+            // new tab it leaves the tab next to it on show, which need not
+            // be the one that was.
+            let _ = self.tabs.close(new);
+            if let Some(tab) = tab {
+                let _ = self.tabs.select_tab(tab);
+            }
+            return;
+        }
+        for &pane in &change.closed {
+            self.panes.end(pane);
+        }
+        if change.layout {
+            self.lay_out();
+        }
+        if change.focus {
+            // What leaving normal mode does to a pane is done to the one
+            // the focus leaves, if it is still there.
+            if let Some(left) = focused.and_then(|pane| self.panes.get_mut(pane)) {
+                left.scroll_to_bottom();
+            }
+            let was_normal = self.normal.take().is_some();
+            if was_normal && change.opened.is_none() {
+                self.enter_normal(None);
+            }
+        }
+        // The focused pane may have another size, or be another pane.
+        self.terminal_changed();
+        self.overlay_stale = true;
+        self.titles_stale = true;
+    }
+
+    /// Starts the shell of `new`, a pane that the model has just been
+    /// given, in a terminal the size of the cells the pane takes. Returns
+    /// false if there is to be no such pane: the window has no room for
+    /// it, or its shell cannot be started, which is noted on stderr.
+    fn start(&mut self, new: PaneId) -> bool {
+        let Some(area) = self.tabs.layout(self.grid).area(new) else {
+            return false;
+        };
+        match self.panes.start(area.size()) {
+            Ok(started) => {
+                debug_assert_eq!(started, new);
+                true
+            }
+            Err(why) => {
+                eprintln!("ferterm: {why}");
+                false
+            }
+        }
+    }
+
+    /// Works out again where the panes of the active tab go in the grid,
+    /// and gives each the size of its cells. Due when the model says its
+    /// layout changed, and when the grid has.
+    fn lay_out(&mut self) {
+        let layout = self.tabs.layout(self.grid);
+        self.panes.show(&layout.panes);
+        self.separators.clear();
+        let lines = layout.separators.iter().map(|separator| separator.area);
+        self.separators.extend(lines);
+    }
+
+    /// The pane the keyboard is for, and with it what normal mode has
+    /// there, which is `None` in insert mode: each is changed in view of
+    /// the other. No pane at all only once the last one has closed.
+    fn focus(&mut self) -> Option<(&mut Pane, &mut Option<Normal>)> {
+        let pane = self.panes.get_mut(self.tabs.focused()?)?;
+        Some((pane, &mut self.normal))
+    }
+
+    /// Enters normal mode in the focused pane, unless the keyboard is in
+    /// it already, with its cursor on the shell's cursor. Either way the
+    /// mode is then given `selection`: one of that kind is started at the
+    /// cursor, or the one there is dropped.
+    fn enter_normal(&mut self, selection: Option<Selection>) {
+        let Some((pane, normal)) = self.focus() else {
+            return;
+        };
+        let normal = normal.get_or_insert_with(|| Normal::enter(pane.terminal()));
+        match selection {
+            Some(kind) => normal.select(kind),
+            None => normal.deselect(),
+        }
     }
 
     /// Leaves normal mode with all that belongs to it, the cursor, the
-    /// selection and the search, and returns the view to the live screen.
+    /// selection and the search, and returns the view of the focused pane
+    /// to the live screen.
     fn enter_insert(&mut self) {
         self.normal = None;
-        self.pane.scroll_to_bottom();
+        if let Some((pane, _)) = self.focus() {
+            pane.scroll_to_bottom();
+        }
     }
 
-    /// Lets normal mode do something with the terminal as it is, and then
-    /// scrolls the view by the least that shows its cursor. Does nothing in
-    /// insert mode.
+    /// Lets normal mode do something with the terminal of the focused pane
+    /// as it is, and then scrolls the view by the least that shows its
+    /// cursor. Does nothing in insert mode.
     ///
     /// Everything that can move that cursor goes through here, which is
     /// what keeps it in view.
     fn browse(&mut self, act: impl FnOnce(&mut Normal, &Terminal)) {
-        let Some(normal) = &mut self.normal else {
+        let Some((pane, Some(normal))) = self.focus() else {
             return;
         };
-        act(normal, self.pane.terminal());
-        let lines = normal.reveal(self.pane.terminal());
+        act(normal, pane.terminal());
+        let lines = normal.reveal(pane.terminal());
         if lines != 0 {
-            self.pane.scroll(lines);
+            pane.scroll(lines);
         }
+        // A selection of which nothing is left is dropped, and the mode is
+        // then another.
         self.overlay_stale = true;
+        self.titles_stale = true;
     }
 
     /// Brings normal mode in line with a terminal that has changed under
@@ -313,16 +594,19 @@ impl Session {
         self.browse(|_, _| {});
     }
 
-    /// Scrolls the view by `amount`. In normal mode the cursor goes along,
-    /// as [`Normal::scroll`] describes.
+    /// Scrolls the view of the focused pane by `amount`. In normal mode the
+    /// cursor goes along, as [`Normal::scroll`] describes.
     fn scroll(&mut self, scroll: Scroll, amount: ScrollAmount) {
-        let terminal = self.pane.terminal();
-        let lines = match &mut self.normal {
+        let Some((pane, normal)) = self.focus() else {
+            return;
+        };
+        let terminal = pane.terminal();
+        let lines = match normal {
             Some(normal) => normal.scroll(scroll, amount, terminal),
             None => scroll.lines(amount, terminal.size().rows),
         };
         if lines != 0 {
-            self.pane.scroll(lines);
+            pane.scroll(lines);
         }
     }
 
@@ -331,9 +615,10 @@ impl Session {
     /// mode, and when the clipboard cannot be written, which is noted on
     /// stderr and changes nothing.
     fn copy_selection(&mut self) -> bool {
-        let terminal = self.pane.terminal();
-        let normal = self.normal.as_mut();
-        let Some(text) = normal.and_then(|normal| normal.selected_text(terminal)) else {
+        let Some((pane, Some(normal))) = self.focus() else {
+            return false;
+        };
+        let Some(text) = normal.selected_text(pane.terminal()) else {
             return false;
         };
         match clipboard::set_text(&text) {
@@ -345,15 +630,17 @@ impl Session {
         }
     }
 
-    /// Sends the text on the clipboard to the shell as a paste and enters
-    /// insert mode, where the user sees it arrive and can go on typing.
-    /// With no text on the clipboard nothing happens, nor when the
-    /// clipboard cannot be read, which is noted on stderr.
+    /// Sends the text on the clipboard to the shell of the focused pane as
+    /// a paste and enters insert mode, where the user sees it arrive and
+    /// can go on typing. With no text on the clipboard nothing happens, nor
+    /// when the clipboard cannot be read, which is noted on stderr.
     fn paste(&mut self) {
         match clipboard::get_text() {
             Ok(text) if text.is_empty() => {}
             Ok(text) => {
-                self.pane.paste(&text);
+                if let Some((pane, _)) = self.focus() {
+                    pane.paste(&text);
+                }
                 self.enter_insert();
             }
             Err(error) => eprintln!("ferterm: cannot paste from the clipboard: {error}"),
@@ -368,19 +655,118 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::frame::{Highlight, HighlightKind};
-    use super::super::pane::PaneId;
-    use super::super::pane::tests::{TIMEOUT, pump_until, rows, screen, shell, spawn};
+    use super::super::pane::tests::{TIMEOUT, rows, screen};
+    use super::super::panes::tests::{Shells, spawner};
     use super::*;
+    use crate::command::Axis::{Horizontal, Vertical};
+    use crate::command::Direction::{Left, Right, Up};
     use crate::command::Motion;
-    use std::sync::mpsc::Receiver;
     use std::time::Instant;
 
     const NO_MODS: Mods = Mods::empty();
 
-    /// A session with `cmd.exe` in it, and the wakes of its pane.
-    fn session() -> (Session, Receiver<PaneId>) {
-        let (pane, wakes) = spawn(&shell("cmd.exe", &[]));
-        (Session::new(pane), wakes)
+    /// The cells that the sessions of these tests have for their panes.
+    const GRID: Size = Size::new(80, 24);
+
+    /// A grid small enough to draw in a test: the panes of two splits are
+    /// ten cells across and three down.
+    const SMALL: Size = Size::new(21, 7);
+
+    /// A session with `cmd.exe` in its one pane, and what its panes are
+    /// started with.
+    fn session() -> (Session, Shells) {
+        session_in(GRID)
+    }
+
+    /// As `session`, in a window with `grid` cells for its panes.
+    fn session_in(grid: Size) -> (Session, Shells) {
+        let (spawn, shells) = spawner();
+        (Session::new(grid, spawn).unwrap(), shells)
+    }
+
+    /// The pane the keyboard is for.
+    fn pane(session: &Session) -> &Pane {
+        let focused = session.tabs.focused().expect("no pane is left");
+        session.panes.get(focused).unwrap()
+    }
+
+    fn pane_mut(session: &mut Session) -> &mut Pane {
+        session.focus().expect("no pane is left").0
+    }
+
+    /// The pane with this number, wherever it is.
+    fn pane_of(session: &mut Session, number: u32) -> &mut Pane {
+        let pane = session.panes.get_mut(PaneId(number));
+        pane.unwrap_or_else(|| panic!("pane {number} is not open"))
+    }
+
+    fn is_open(session: &Session, number: u32) -> bool {
+        session.panes.get(PaneId(number)).is_some()
+    }
+
+    /// What the session has on show, as text: a string for each row of its
+    /// grid, in which a cell of a pane shows the pane's number and a cell
+    /// of a line between panes shows `|` or `-`. A cell that nothing is
+    /// shown in is a `?`.
+    ///
+    /// Fails the test if two things are shown in one cell, or the terminal
+    /// of a pane is not the size of the pane's cells.
+    fn drawn(session: &mut Session) -> Vec<String> {
+        let grid = session.grid;
+        let mut cells = vec![vec!['?'; usize::from(grid.cols)]; usize::from(grid.rows)];
+        let mut paint = |area: Area, mark: char| {
+            for row in area.row..area.row + area.rows {
+                for col in area.col..area.col + area.cols {
+                    let cell = &mut cells[usize::from(row)][usize::from(col)];
+                    assert_eq!(*cell, '?', "column {col} of row {row} is taken twice");
+                    *cell = mark;
+                }
+            }
+        };
+        let (panes, separators) = session.scene(true);
+        for (view, terminal) in panes {
+            assert_eq!(terminal.size(), view.area.size(), "{:?}", view.id);
+            paint(view.area, char::from_digit(view.id.0, 36).unwrap());
+        }
+        for &line in separators {
+            paint(line, if line.cols == 1 { '|' } else { '-' });
+        }
+        cells.into_iter().map(String::from_iter).collect()
+    }
+
+    /// The number of the pane that is shown as having the keyboard.
+    fn focused(session: &mut Session) -> Option<u32> {
+        let (panes, _) = session.scene(true);
+        let mut focused = panes.filter(|(view, _)| view.focused);
+        let first = focused.next().map(|(view, _)| view.id.0);
+        assert!(focused.next().is_none(), "two panes have the keyboard");
+        first
+    }
+
+    /// A session of three panes in `SMALL`, in insert mode in the last:
+    ///
+    /// ```text
+    /// 0000000000|1111111111
+    /// 0000000000|1111111111
+    /// 0000000000|1111111111
+    /// 0000000000|----------
+    /// 0000000000|2222222222
+    /// 0000000000|2222222222
+    /// 0000000000|2222222222
+    /// ```
+    ///
+    /// Each terminal shows something else, as if its shell had printed it,
+    /// with the shell's cursor after it: in pane 0 at (3, 0), in pane 1 at
+    /// (2, 1) and in pane 2 at (1, 0).
+    fn three_panes() -> (Session, Shells) {
+        let (mut session, shells) = session_in(SMALL);
+        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Horizontal));
+        for (number, text) in [(0, "abc"), (1, "hello\r\nxy"), (2, "q")] {
+            let terminal = pane_of(&mut session, number).terminal_mut();
+            terminal.advance(text.as_bytes());
+        }
+        (session, shells)
     }
 
     /// Presses the keys that type `text`, which must need no Shift, and then
@@ -401,17 +787,19 @@ mod tests {
         }
     }
 
-    /// Makes the terminal show `text` as if the shell had printed it.
+    /// Makes the terminal of the focused pane show `text` as if its shell
+    /// had printed it.
     fn print(session: &mut Session, text: &str) {
-        session.pane.terminal_mut().advance(text.as_bytes());
+        pane_mut(session).terminal_mut().advance(text.as_bytes());
         session.terminal_changed();
+        session.titles_stale = true;
     }
 
     /// A session whose terminal has scrolled: `line-0` to `line-99`, one to a
     /// row, of which the 24 rows show `line-77` onwards and a blank last row
     /// with the shell's cursor on it.
     fn scrolled_session() -> Session {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         for line in 0..100 {
             print(&mut session, &format!("line-{line}\r\n"));
         }
@@ -428,7 +816,7 @@ mod tests {
     /// four
     /// ```
     fn session_on_three_lines() -> Session {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         print(&mut session, "one two\r\nthree\r\nfour");
         press(&mut session, "ctrl+shift+space");
         assert_eq!(session.overlay().cursor, Some((4, 2)));
@@ -436,7 +824,7 @@ mod tests {
     }
 
     fn top_row(session: &Session) -> String {
-        rows(&session.pane)[0].clone()
+        rows(pane(session))[0].clone()
     }
 
     /// Where the window is to draw the cursor of normal mode, as (column,
@@ -445,24 +833,32 @@ mod tests {
         session.overlay().cursor
     }
 
-    /// Applies the shell's output through the session on every wake, until
-    /// `done` says so.
-    fn pump_session_until(
+    /// Applies the output of the shells through the session on every wake,
+    /// the way an event loop does, until `done` says so. Fails the test if
+    /// that takes longer than `TIMEOUT`.
+    fn pump_until(
         session: &mut Session,
-        wakes: &Receiver<PaneId>,
+        shells: &Shells,
         what: &str,
         done: impl Fn(&mut Session) -> bool,
     ) {
         let deadline = Instant::now() + TIMEOUT;
         while !done(session) {
             let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                wakes.recv_timeout(left).is_ok(),
-                "timed out waiting for {what}; the screen:\n{}",
-                screen(&session.pane)
-            );
+            match shells.wakes.recv_timeout(left) {
+                Ok(woken) => session.woken(woken),
+                Err(_) => panic!("timed out waiting for {what}"),
+            }
             while session.pump(Duration::from_millis(4)) {}
         }
+    }
+
+    /// Applies output until a row of the focused pane says `line` and
+    /// nothing else, which the line that was typed to print it does not.
+    fn wait_for_line(session: &mut Session, shells: &Shells, line: &str) {
+        pump_until(session, shells, line, |session| {
+            rows(pane(session)).iter().any(|row| row == line)
+        });
     }
 
     fn clipboard() -> String {
@@ -470,29 +866,27 @@ mod tests {
     }
 
     fn close(session: Session) {
-        assert!(session.close(TIMEOUT), "the shell outlived its session");
+        assert!(session.close(TIMEOUT), "a shell outlived its session");
     }
 
     #[test]
     fn typed_keys_run_a_command_and_exit_ends_the_session() {
-        let (mut session, wakes) = session();
+        let (mut session, shells) = session();
         type_line(&mut session, "echo marker123");
-        // The line the shell prints, not the one showing what was typed.
-        pump_until(&mut session.pane, &wakes, "the echo", |pane| {
-            rows(pane).iter().any(|row| row == "marker123")
-        });
+        wait_for_line(&mut session, &shells, "marker123");
         assert!(!session.is_over());
 
+        // Its one pane closes with the shell, and nothing is left to show.
         type_line(&mut session, "exit");
-        let exited = Pane::has_exited;
-        pump_until(&mut session.pane, &wakes, "the shell to exit", exited);
-        assert!(session.is_over());
+        let over = |session: &mut Session| session.is_over();
+        pump_until(&mut session, &shells, "the shell to exit", over);
+        assert_eq!(session.scene(true).0.count(), 0);
         close(session);
     }
 
     #[test]
     fn keys_reach_the_shell_only_in_insert_mode() {
-        let (mut session, wakes) = session();
+        let (mut session, shells) = session();
         // The chord that enters normal mode: Ctrl+Shift+Space.
         session.key_press(Key::Char(' '), Mods::CTRL | Mods::SHIFT);
         assert_eq!(session.mode(), Mode::Normal);
@@ -504,17 +898,15 @@ mod tests {
         assert_eq!(session.mode(), Mode::Insert);
         session.type_text("echo ");
         type_line(&mut session, "seen-7");
-        pump_until(&mut session.pane, &wakes, "the echo", |pane| {
-            rows(pane).iter().any(|row| row == "seen-7")
-        });
-        let screen = screen(&session.pane);
+        wait_for_line(&mut session, &shells, "seen-7");
+        let screen = screen(pane(&session));
         assert!(!screen.contains("unseen"), "{screen}");
         close(session);
     }
 
     #[test]
     fn shift_reaches_the_shell_with_the_key() {
-        let (mut session, wakes) = session();
+        let (mut session, shells) = session();
         // In the keymap `G` is the same press with or without Shift; the
         // shell still gets the capital that was typed.
         for (c, mods) in [
@@ -529,15 +921,13 @@ mod tests {
         session.key_press(Key::Char('G'), Mods::SHIFT);
         session.key_press(Key::Char('o'), NO_MODS);
         session.key_press(Key::Enter, NO_MODS);
-        pump_until(&mut session.pane, &wakes, "the echo", |pane| {
-            rows(pane).iter().any(|row| row == "Go")
-        });
+        wait_for_line(&mut session, &shells, "Go");
         close(session);
     }
 
     #[test]
     fn the_title_follows_the_shell_and_shows_the_mode() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         assert_eq!(session.title(), "FerTerm");
         session.execute(Command::EnterMode(Mode::Normal));
         assert_eq!(session.title(), "FerTerm [NORMAL]");
@@ -555,7 +945,7 @@ mod tests {
 
     #[test]
     fn the_mode_is_normal_with_a_cursor_and_visual_with_a_selection() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         print(&mut session, "abc");
         assert_eq!(session.mode(), Mode::Insert);
         assert_eq!(*session.overlay(), Overlay::default());
@@ -587,7 +977,7 @@ mod tests {
 
     #[test]
     fn visual_mode_can_be_entered_from_insert_mode() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         print(&mut session, "abc");
         session.execute(Command::EnterMode(Mode::Visual));
         assert_eq!(session.mode(), Mode::Visual);
@@ -780,7 +1170,7 @@ mod tests {
 
     #[test]
     fn a_long_command_is_copied_whole_from_its_start_to_its_end() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         // 100 characters on rows of 80: one line of text on two rows.
         let command: String = ('a'..='j').cycle().take(100).collect();
         print(&mut session, &format!("first\r\n{command}\r\nlast"));
@@ -801,7 +1191,7 @@ mod tests {
 
     #[test]
     fn copy_is_yank_that_keeps_the_selection_and_nothing_in_insert_mode() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         print(&mut session, "one two\r\nthree\r\nfour");
         clipboard::set_text("kept").unwrap();
         // The chord insert mode binds to it.
@@ -819,7 +1209,7 @@ mod tests {
 
     #[test]
     fn paste_in_normal_mode_sends_the_clipboard_and_enters_insert_mode() {
-        let (mut session, wakes) = session();
+        let (mut session, shells) = session();
         for line in 0..60 {
             print(&mut session, &format!("line-{line}\r\n"));
         }
@@ -831,27 +1221,21 @@ mod tests {
         assert_eq!(session.mode(), Mode::Insert);
         assert_eq!(*session.overlay(), Overlay::default());
         assert_eq!(top_row(&session), "line-37", "back on the live screen");
-        pump_session_until(&mut session, &wakes, "the echo", |session| {
-            rows(&session.pane).iter().any(|row| row == "pasted-41")
-        });
+        wait_for_line(&mut session, &shells, "pasted-41");
         // What is typed next goes to the shell.
         type_line(&mut session, "echo after-42");
-        pump_session_until(&mut session, &wakes, "the second echo", |session| {
-            rows(&session.pane).iter().any(|row| row == "after-42")
-        });
+        wait_for_line(&mut session, &shells, "after-42");
         close(session);
     }
 
     #[test]
     fn paste_in_insert_mode_sends_the_clipboard() {
-        let (mut session, wakes) = session();
+        let (mut session, shells) = session();
         clipboard::set_text("echo pasted-43\n").unwrap();
         // The chord insert mode binds to it.
         session.key_press(Key::Char('V'), Mods::CTRL | Mods::SHIFT);
         assert_eq!(session.mode(), Mode::Insert);
-        pump_session_until(&mut session, &wakes, "the echo", |session| {
-            rows(&session.pane).iter().any(|row| row == "pasted-43")
-        });
+        wait_for_line(&mut session, &shells, "pasted-43");
         close(session);
     }
 
@@ -859,12 +1243,12 @@ mod tests {
     fn an_empty_clipboard_pastes_nothing() {
         let mut session = scrolled_session();
         press(&mut session, "ctrl+shift+space g g");
-        session.pane.take_changed();
+        session.take_changed();
         press(&mut session, "p");
         // Still in normal mode, and the view where it was.
         assert_eq!(session.mode(), Mode::Normal);
         assert_eq!(top_row(&session), "line-0");
-        assert!(!session.pane.take_changed());
+        assert!(!session.take_changed());
         close(session);
     }
 
@@ -961,9 +1345,10 @@ mod tests {
 
         // The terminal changes behind the session's back. Nothing has told
         // the session, so it looks at nothing and hands out what it has.
-        session.pane.terminal_mut().advance(b"\x1b[2J");
+        pane_mut(&mut session).terminal_mut().advance(b"\x1b[2J");
         assert_eq!(*session.overlay(), before);
-        assert_eq!(*session.picture().1, before);
+        let drawn = session.scene(true).0.next().map(|(view, _)| view.overlay);
+        assert_eq!(drawn, Some(&before));
 
         // Told of it, as it is after output, it looks again.
         session.terminal_changed();
@@ -974,7 +1359,7 @@ mod tests {
 
     #[test]
     fn output_from_the_shell_refreshes_the_matches() {
-        let (mut session, wakes) = session();
+        let (mut session, shells) = session();
         type_line(&mut session, "echo marker-88");
         // None of the shell's output has been applied yet.
         press(&mut session, "ctrl+shift+space / m a r k e r - 8 8 enter");
@@ -983,7 +1368,7 @@ mod tests {
 
         // The echo arrives, and with it something to highlight. The cursor
         // has not moved: no key was pressed.
-        pump_session_until(&mut session, &wakes, "a match", |session| {
+        pump_until(&mut session, &shells, "a match", |session| {
             !session.overlay().highlights.is_empty()
         });
         let mut kinds = session.overlay().highlights.iter().map(|run| run.kind);
@@ -1024,12 +1409,12 @@ mod tests {
         }
         assert_eq!(cursor(&mut session), Some((0, 20)));
         session.resize(Size::new(80, 10));
-        assert_eq!(session.pane.terminal().size(), Size::new(80, 10));
+        assert_eq!(pane(&session).terminal().size(), Size::new(80, 10));
         assert_eq!(top_row(&session), "line-11");
         assert_eq!(cursor(&mut session), Some((0, 9)));
 
         // The size it has is no change at all.
-        session.pane.take_changed();
+        session.take_changed();
         session.resize(Size::new(80, 10));
         assert!(!session.take_changed());
         close(session);
@@ -1037,7 +1422,7 @@ mod tests {
 
     #[test]
     fn what_the_shell_prints_never_reaches_the_clipboard() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         clipboard::set_text("kept").unwrap();
         // The sequences that ask a terminal to set the clipboard and to
         // send it back, here and inside normal mode with a selection.
@@ -1047,13 +1432,14 @@ mod tests {
         print(&mut session, requests);
         assert_eq!(clipboard(), "kept");
         assert_eq!(session.mode(), Mode::Visual);
-        assert!(session.pane.terminal_mut().take_replies().is_empty());
+        let replies = pane_mut(&mut session).terminal_mut().take_replies();
+        assert!(replies.is_empty());
         close(session);
     }
 
     #[test]
     fn font_size_commands_step_within_a_range_and_reset() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         assert_eq!(session.font_px(), DEFAULT_FONT_PX);
         session.execute(Command::IncreaseFontSize);
         session.execute(Command::IncreaseFontSize);
@@ -1082,7 +1468,7 @@ mod tests {
 
     #[test]
     fn quitting_ends_the_session() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         assert!(!session.is_over());
         session.execute(Command::EnterMode(Mode::Normal));
         session.key_press(Key::Char('Z'), Mods::SHIFT);
@@ -1094,10 +1480,545 @@ mod tests {
 
     #[test]
     fn every_command_can_be_executed() {
-        let (mut session, _wakes) = session();
+        let (mut session, _shells) = session();
         for &command in Command::ALL {
             session.execute(command);
         }
+        close(session);
+    }
+
+    // Panes.
+
+    #[test]
+    fn a_split_starts_a_shell_beside_or_below_and_puts_the_keyboard_in_it() {
+        let (mut session, _shells) = session_in(SMALL);
+        assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
+        assert_eq!(focused(&mut session), Some(0));
+
+        // The keys for it are those of normal mode. A shell is opened to
+        // type in it, so the keyboard is in insert mode there.
+        press(&mut session, "ctrl+shift+space ctrl+w v");
+        assert_eq!(drawn(&mut session), ["0000000000|1111111111"; 7]);
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Insert);
+
+        // The pane with the keyboard is the one divided next.
+        press(&mut session, "ctrl+shift+space ctrl+w s");
+        assert_eq!(
+            drawn(&mut session),
+            [
+                "0000000000|1111111111",
+                "0000000000|1111111111",
+                "0000000000|1111111111",
+                "0000000000|----------",
+                "0000000000|2222222222",
+                "0000000000|2222222222",
+                "0000000000|2222222222",
+            ]
+        );
+        assert_eq!(focused(&mut session), Some(2));
+        assert_eq!(session.mode(), Mode::Insert);
+        assert!(session.takes_text());
+        close(session);
+    }
+
+    #[test]
+    fn what_is_typed_reaches_the_focused_pane_and_no_other() {
+        let (mut session, shells) = session();
+        session.execute(Command::Split(Vertical));
+        type_line(&mut session, "echo right-1");
+        wait_for_line(&mut session, &shells, "right-1");
+
+        // Insert mode stays with the keyboard when the focus moves.
+        session.execute(Command::FocusPane(Left));
+        assert_eq!(
+            (focused(&mut session), session.mode()),
+            (Some(0), Mode::Insert)
+        );
+        session.type_text("echo ");
+        type_line(&mut session, "left-2");
+        wait_for_line(&mut session, &shells, "left-2");
+
+        let left = screen(pane_of(&mut session, 0));
+        assert!(!left.contains("right-1"), "{left}");
+        let right = screen(pane_of(&mut session, 1));
+        assert!(
+            right.contains("right-1") && !right.contains("left-2"),
+            "{right}"
+        );
+        close(session);
+    }
+
+    #[test]
+    fn the_focus_moves_by_direction_and_normal_mode_starts_over_where_it_comes_to() {
+        let (mut session, _shells) = three_panes();
+        let before = drawn(&mut session);
+        press(&mut session, "ctrl+shift+space");
+        assert_eq!(cursor(&mut session), Some((1, 0)));
+
+        // The keys can be pressed one after the other: the mode stays, and
+        // the cursor is on the shell's cursor of each pane in turn.
+        let walk = [
+            ("ctrl+w k", 1, (2, 1)),
+            ("ctrl+w h", 0, (3, 0)),
+            // Of the two panes beside it, the one level with its top.
+            ("ctrl+w l", 1, (2, 1)),
+            ("ctrl+w j", 2, (1, 0)),
+            ("ctrl+w h", 0, (3, 0)),
+        ];
+        for (keys, pane, shell_cursor) in walk {
+            press(&mut session, keys);
+            assert_eq!(focused(&mut session), Some(pane), "{keys}");
+            assert_eq!(session.mode(), Mode::Normal, "{keys}");
+            assert_eq!(cursor(&mut session), Some(shell_cursor), "{keys}");
+        }
+        assert_eq!(session.title(), "FerTerm [NORMAL]");
+        // Only the focus has moved.
+        assert_eq!(drawn(&mut session), before);
+
+        // At an edge of the tab there is nowhere to go, and nothing
+        // changes, the place of the cursor included.
+        press(&mut session, "h");
+        for keys in ["ctrl+w h", "ctrl+w k", "ctrl+w j"] {
+            press(&mut session, keys);
+            assert_eq!(focused(&mut session), Some(0), "{keys}");
+            assert_eq!(cursor(&mut session), Some((2, 0)), "{keys}");
+        }
+
+        // In a window that is not the one typed in, no pane is shown as
+        // having the keyboard. What normal mode shows is still shown.
+        let panes = session.scene(false).0;
+        let looks = panes.map(|(view, _)| (view.focused, view.overlay.cursor));
+        let unfocused = [(false, Some((2, 0))), (false, None), (false, None)];
+        assert_eq!(looks.collect::<Vec<_>>(), unfocused);
+        close(session);
+    }
+
+    #[test]
+    fn normal_mode_leaves_nothing_behind_in_the_pane_the_focus_leaves() {
+        let (mut session, _shells) = session_in(SMALL);
+        for line in 0..30 {
+            print(&mut session, &format!("l-{line}\r\n"));
+        }
+        session.execute(Command::Split(Vertical));
+        print(&mut session, "one\r\ntwo");
+        session.execute(Command::FocusPane(Left));
+        assert_eq!(top_row(&session), "l-24");
+
+        // A search, a selection, and a view that is scrolled back.
+        press(&mut session, "ctrl+shift+space ? l - 2 enter g g V");
+        assert_eq!(session.mode(), Mode::Visual);
+        assert_eq!(top_row(&session), "l-0");
+        assert!(session.overlay().highlights.len() > 1);
+
+        // Nothing binds a move of the focus in visual mode, but a shell
+        // that exits moves it in any mode.
+        session.execute(Command::FocusPane(Right));
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Normal);
+        let on_shell_cursor = Overlay {
+            cursor: Some((3, 1)),
+            ..Overlay::default()
+        };
+        assert_eq!(*session.overlay(), on_shell_cursor);
+        // The pane that was left is back on its live screen.
+        assert_eq!(rows(pane_of(&mut session, 0))[0], "l-24");
+
+        // And back in it there is no selection, and nothing to search for.
+        press(&mut session, "ctrl+w h");
+        assert_eq!(session.mode(), Mode::Normal);
+        assert_eq!(cursor(&mut session), Some((0, 6)));
+        press(&mut session, "n");
+        assert_eq!(cursor(&mut session), Some((0, 6)));
+        assert!(session.overlay().highlights.is_empty());
+
+        // A move that goes nowhere takes nothing away.
+        press(&mut session, "v k");
+        session.execute(Command::FocusPane(Left));
+        assert_eq!(session.mode(), Mode::Visual);
+        assert_eq!(cursor(&mut session), Some((0, 5)));
+        close(session);
+    }
+
+    #[test]
+    fn closing_a_pane_gives_its_cells_and_the_focus_to_its_neighbour() {
+        let (mut session, _shells) = three_panes();
+        press(&mut session, "ctrl+shift+space ctrl+w c");
+        assert!(!is_open(&session, 2));
+        assert_eq!(drawn(&mut session), ["0000000000|1111111111"; 7]);
+        // The focus is on the pane that was above, and the mode came along.
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Normal);
+        assert_eq!(cursor(&mut session), Some((2, 1)));
+
+        // The other key for it. A wake of the shell that is ending comes to
+        // nothing.
+        press(&mut session, "ctrl+w q");
+        assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
+        assert_eq!(focused(&mut session), Some(0));
+        assert_eq!(cursor(&mut session), Some((3, 0)));
+        session.woken(PaneId(1));
+        assert!(!session.has_output());
+        assert!(!session.is_over());
+
+        // The last pane takes its tab with it, and the session is over.
+        press(&mut session, "ctrl+w c");
+        assert!(session.is_over());
+        assert_eq!(drawn(&mut session), ["?????????????????????"; 7]);
+        assert_eq!(session.mode(), Mode::Insert);
+        assert_eq!(session.title(), "FerTerm");
+        // What is typed now goes nowhere.
+        type_line(&mut session, "echo unseen");
+        session.type_text("unseen");
+        press(&mut session, "ctrl+shift+space");
+        assert_eq!(session.mode(), Mode::Insert);
+        close(session);
+    }
+
+    #[test]
+    fn a_shell_that_exits_closes_its_pane_wherever_the_focus_is() {
+        let (mut session, shells) = session();
+        session.execute(Command::Split(Vertical));
+        type_line(&mut session, "exit");
+        let closed = |pane: u32| move |session: &mut Session| !is_open(session, pane);
+        pump_until(&mut session, &shells, "the pane to close", closed(1));
+        // The pane beside it has the window to itself, and the keyboard.
+        let whole = [(PaneId(0), Area::of(GRID), true)];
+        let shown = |session: &mut Session| -> Vec<_> {
+            let panes = session.scene(true).0;
+            panes
+                .map(|(view, _)| (view.id, view.area, view.focused))
+                .collect()
+        };
+        assert_eq!(shown(&mut session), whole);
+        assert_eq!(session.mode(), Mode::Insert);
+        assert!(!session.is_over());
+
+        // A shell that exits while the keyboard is elsewhere: the focus
+        // stays, and normal mode keeps what it has.
+        session.execute(Command::Split(Horizontal));
+        type_line(&mut session, "exit");
+        session.execute(Command::FocusPane(Up));
+        session.execute(Command::EnterMode(Mode::Visual));
+        pump_until(&mut session, &shells, "the pane to close", closed(2));
+        assert_eq!(shown(&mut session), whole);
+        assert_eq!(session.mode(), Mode::Visual);
+        close(session);
+    }
+
+    #[test]
+    fn a_split_that_the_window_has_no_room_for_does_not_happen() {
+        // Three rows: a pane, a line, a pane.
+        let (mut session, _shells) = session_in(Size::new(20, 3));
+        session.execute(Command::Split(Horizontal));
+        let two = [
+            "00000000000000000000",
+            "--------------------",
+            "11111111111111111111",
+        ];
+        assert_eq!(drawn(&mut session), two);
+
+        // Not even the mode changes, and no shell is started.
+        press(&mut session, "ctrl+shift+space ctrl+w s");
+        assert_eq!(drawn(&mut session), two);
+        assert_eq!(session.mode(), Mode::Normal);
+        press(&mut session, "v");
+        session.execute(Command::Split(Horizontal));
+        assert_eq!(drawn(&mut session), two);
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Visual);
+        assert_eq!(session.panes.next_id(), PaneId(2));
+
+        // Side by side there is room.
+        session.execute(Command::Split(Vertical));
+        assert_eq!(drawn(&mut session)[2], "1111111111|222222222");
+        assert_eq!(session.mode(), Mode::Insert);
+        close(session);
+    }
+
+    #[test]
+    fn a_shell_that_cannot_be_started_leaves_everything_as_it_was() {
+        let (mut session, shells) = session_in(SMALL);
+        session.execute(Command::Split(Vertical));
+        print(&mut session, "one two");
+        session.execute(Command::FocusPane(Left));
+        press(&mut session, "ctrl+shift+space v");
+        let before = (drawn(&mut session), session.overlay().clone());
+
+        shells.fail();
+        for command in [Command::Split(Vertical), Command::Split(Horizontal)] {
+            session.execute(command);
+            let after = (drawn(&mut session), session.overlay().clone());
+            assert_eq!(after, before, "{command:?}");
+            assert_eq!(focused(&mut session), Some(0), "{command:?}");
+            assert_eq!(session.mode(), Mode::Visual, "{command:?}");
+            assert_eq!(session.tab_titles(), ["FerTerm [VISUAL]"], "{command:?}");
+        }
+        assert_eq!(session.panes.next_id(), PaneId(2));
+        close(session);
+
+        // Without a first shell there is no session.
+        let (spawn, shells) = spawner();
+        shells.fail();
+        let error = Session::new(GRID, spawn)
+            .err()
+            .expect("a session without a shell");
+        assert!(error.starts_with("cannot start a shell"), "{error}");
+    }
+
+    #[test]
+    fn a_pane_without_room_in_the_window_is_left_out_and_keeps_its_size() {
+        let (mut session, _shells) = session_in(SMALL);
+        session.execute(Command::Split(Horizontal));
+        let both = [
+            "000000000000000000000",
+            "000000000000000000000",
+            "000000000000000000000",
+            "---------------------",
+            "111111111111111111111",
+            "111111111111111111111",
+            "111111111111111111111",
+        ];
+        assert_eq!(drawn(&mut session), both);
+
+        // Two rows are a pane and a line, with no row left for a second
+        // pane: the first has them both.
+        session.resize(Size::new(21, 2));
+        assert_eq!(drawn(&mut session), ["000000000000000000000"; 2]);
+        assert_eq!(pane_of(&mut session, 1).terminal().size(), Size::new(21, 3));
+        // The pane that is not shown still has the keyboard.
+        assert_eq!(focused(&mut session), None);
+        assert_eq!(session.tabs.focused(), Some(PaneId(1)));
+        press(&mut session, "ctrl+shift+space");
+        assert_eq!(session.mode(), Mode::Normal);
+
+        session.resize(SMALL);
+        assert_eq!(drawn(&mut session), both);
+        assert_eq!(focused(&mut session), Some(1));
+        close(session);
+    }
+
+    // Tabs.
+
+    /// What the tabs are called, and which of them is the active one.
+    fn tabs(session: &mut Session) -> (Vec<String>, usize) {
+        (session.tab_titles().to_vec(), session.active_tab())
+    }
+
+    /// What `tabs` gives for tabs of these names.
+    fn named<const N: usize>(titles: [&str; N], active: usize) -> (Vec<String>, usize) {
+        (titles.map(str::to_owned).to_vec(), active)
+    }
+
+    #[test]
+    fn a_new_tab_starts_a_shell_and_the_keys_go_round_the_tabs() {
+        let (mut session, _shells) = session_in(SMALL);
+        assert_eq!(tabs(&mut session), named(["FerTerm"], 0));
+
+        // Opened to type in, like a split.
+        press(&mut session, "ctrl+shift+space ctrl+w T");
+        assert_eq!(tabs(&mut session), named(["FerTerm", "FerTerm"], 1));
+        assert_eq!(drawn(&mut session), ["111111111111111111111"; 7]);
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Insert);
+
+        // The keys go on to the next tab and back to the one before, round
+        // the row of them, and the mode goes along.
+        press(&mut session, "ctrl+shift+space g T");
+        let first = named(["FerTerm [NORMAL]", "FerTerm"], 0);
+        assert_eq!(tabs(&mut session), first);
+        assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
+        assert_eq!(focused(&mut session), Some(0));
+        press(&mut session, "g T");
+        let second = named(["FerTerm", "FerTerm [NORMAL]"], 1);
+        assert_eq!(tabs(&mut session), second);
+        press(&mut session, "g t");
+        assert_eq!(session.active_tab(), 0);
+        press(&mut session, "g t");
+        assert_eq!(session.active_tab(), 1);
+        assert_eq!(session.title(), "FerTerm [NORMAL]");
+
+        // A new tab opens after the one on show.
+        press(&mut session, "g t ctrl+w T");
+        assert_eq!(tabs(&mut session).1, 1);
+        assert_eq!(focused(&mut session), Some(2));
+        press(&mut session, "ctrl+shift+space g t");
+        assert_eq!(focused(&mut session), Some(1));
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_is_shown_by_its_place_and_keeps_its_own_focus() {
+        let (mut session, _shells) = three_panes();
+        session.execute(Command::FocusPane(Up));
+        session.execute(Command::NewTab);
+        assert_eq!(drawn(&mut session), ["333333333333333333333"; 7]);
+
+        // What a click on the first tab asks for.
+        press(&mut session, "ctrl+shift+space");
+        session.select_tab(0);
+        assert_eq!(session.active_tab(), 0);
+        assert_eq!(drawn(&mut session)[3], "0000000000|----------");
+        // The focus is where it was left in that tab, and normal mode
+        // starts over on that pane's shell cursor.
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Normal);
+        assert_eq!(cursor(&mut session), Some((2, 1)));
+
+        // The tab on show, and tabs there are none of.
+        press(&mut session, "k");
+        for index in [0, 2, usize::MAX] {
+            session.select_tab(index);
+            assert_eq!(session.active_tab(), 0, "{index}");
+            assert_eq!(cursor(&mut session), Some((2, 0)), "{index}");
+        }
+        session.select_tab(1);
+        assert_eq!(focused(&mut session), Some(3));
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_is_called_after_the_shell_of_its_focused_pane() {
+        let (mut session, _shells) = session_in(SMALL);
+        print(&mut session, "\x1b]0;build\x07");
+        session.execute(Command::NewTab);
+        print(&mut session, "\x1b]2;logs\x07");
+        assert_eq!(tabs(&mut session), named(["build", "logs"], 1));
+
+        // A shell that has set no title leaves the program's name.
+        session.execute(Command::Split(Vertical));
+        assert_eq!(tabs(&mut session), named(["build", "FerTerm"], 1));
+        press(&mut session, "ctrl+shift+space ctrl+w h");
+        assert_eq!(tabs(&mut session), named(["build", "logs [NORMAL]"], 1));
+        assert_eq!(session.title(), "logs [NORMAL]");
+
+        // The mode is shown with the active tab, which is where it is.
+        press(&mut session, "V g t");
+        assert_eq!(session.mode(), Mode::Visual, "nothing binds it there");
+        let selecting = named(["build", "logs [VISUAL LINE]"], 1);
+        assert_eq!(tabs(&mut session), selecting);
+        session.execute(Command::NextTab);
+        assert_eq!(tabs(&mut session), named(["build [NORMAL]", "logs"], 0));
+        assert_eq!(session.title(), "build [NORMAL]");
+
+        // The names are worked out again only once the session has been
+        // told of something that may have changed them.
+        let terminal = pane_mut(&mut session).terminal_mut();
+        terminal.advance(b"\x1b]0;tests\x07");
+        assert_eq!(session.title(), "build [NORMAL]");
+        session.execute(Command::Cancel);
+        assert_eq!(session.title(), "tests [NORMAL]");
+        close(session);
+    }
+
+    #[test]
+    fn closing_a_tab_ends_every_shell_in_it() {
+        let (mut session, _shells) = three_panes();
+        session.execute(Command::NewTab);
+        session.execute(Command::PreviousTab);
+        press(&mut session, "ctrl+shift+space ctrl+w C");
+        assert!((0..3).all(|pane| !is_open(&session, pane)));
+        assert_eq!(tabs(&mut session), named(["FerTerm [NORMAL]"], 0));
+        assert_eq!(drawn(&mut session), ["333333333333333333333"; 7]);
+        assert_eq!(focused(&mut session), Some(3));
+
+        // The last tab leaves nothing to show.
+        press(&mut session, "ctrl+w C");
+        assert!(session.is_over());
+        assert_eq!(tabs(&mut session), named([], 0));
+        // Three shells were told to go with their tab and one after them,
+        // and all of them are gone at the end.
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_whose_shell_cannot_be_started_is_not_opened() {
+        let (mut session, shells) = session_in(SMALL);
+        session.execute(Command::NewTab);
+        session.execute(Command::NewTab);
+        session.select_tab(0);
+        press(&mut session, "ctrl+shift+space v");
+        let before = (tabs(&mut session), drawn(&mut session));
+        let on_first = named(["FerTerm [VISUAL]", "FerTerm", "FerTerm"], 0);
+        assert_eq!(before.0, on_first);
+
+        // The tab on show stays on show, with tabs after it or without.
+        shells.fail();
+        session.execute(Command::NewTab);
+        assert_eq!((tabs(&mut session), drawn(&mut session)), before);
+        assert_eq!(session.mode(), Mode::Visual);
+        session.select_tab(2);
+        session.execute(Command::NewTab);
+        let on_last = named(["FerTerm", "FerTerm", "FerTerm [NORMAL]"], 2);
+        assert_eq!(tabs(&mut session), on_last);
+        assert_eq!(focused(&mut session), Some(2));
+        assert_eq!(session.panes.next_id(), PaneId(3));
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_that_is_not_on_show_takes_output_and_keeps_its_size() {
+        let (mut session, shells) = session();
+        type_line(&mut session, "echo hidden-7");
+        session.execute(Command::NewTab);
+        let printed = |session: &mut Session| {
+            let rows = rows(pane_of(session, 0));
+            rows.iter().any(|row| row == "hidden-7")
+        };
+        pump_until(&mut session, &shells, "the echo", printed);
+        assert_eq!(session.active_tab(), 1);
+
+        // A terminal that nobody sees is no reason to draw.
+        session.take_changed();
+        pane_of(&mut session, 0).scroll(1);
+        assert!(!session.take_changed());
+        pane_of(&mut session, 1).scroll(1);
+        assert!(session.take_changed());
+
+        // The window changes size: only what is on show follows, and the
+        // rest when it is shown.
+        let larger = Size::new(100, 30);
+        session.resize(larger);
+        assert_eq!(pane_of(&mut session, 1).terminal().size(), larger);
+        assert_eq!(pane_of(&mut session, 0).terminal().size(), GRID);
+        session.execute(Command::PreviousTab);
+        assert_eq!(pane_of(&mut session, 0).terminal().size(), larger);
+        assert!(session.take_changed());
+
+        // A shell that exits out of sight takes its pane and its tab along.
+        type_line(&mut session, "exit");
+        session.execute(Command::NextTab);
+        let closed = |session: &mut Session| !is_open(session, 0);
+        pump_until(&mut session, &shells, "the tab to close", closed);
+        assert_eq!(tabs(&mut session).1, 0);
+        assert_eq!(session.tab_titles().len(), 1);
+        assert_eq!(focused(&mut session), Some(1));
+        assert!(!session.is_over());
+        close(session);
+    }
+
+    #[test]
+    fn what_a_shell_prints_changes_no_pane_and_no_tab() {
+        let (mut session, _shells) = session_in(SMALL);
+        session.execute(Command::Split(Vertical));
+        session.execute(Command::NewTab);
+        session.execute(Command::PreviousTab);
+        let before = (tabs(&mut session), drawn(&mut session));
+
+        // Requests a terminal may get to move, size, raise or close its
+        // window, to report on it, and to leave the screen it is on.
+        let requests = [
+            "\x1b[3;0;0t\x1b[8;5;5t\x1b[5t\x1b[6t\x1b[1t\x1b[2t\x1b[18t\x1b[21t",
+            "\x1b[?1049h\x1b[2J\x1bc",
+            "\x04\x03\x1a\x1b[201~exit\r\n",
+        ];
+        for request in requests {
+            print(&mut session, request);
+            assert_eq!((tabs(&mut session), drawn(&mut session)), before);
+            assert_eq!(session.mode(), Mode::Insert);
+            assert!(!session.is_over());
+        }
+        assert_eq!(session.panes.next_id(), PaneId(3));
         close(session);
     }
 }
