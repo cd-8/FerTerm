@@ -137,6 +137,12 @@ impl Setup {
         self.settings.font.size
     }
 
+    /// The keys that the labels of hint mode are made of, the ones to use
+    /// first coming first.
+    pub fn hint_alphabet(&self) -> &str {
+        &self.settings.hint_alphabet
+    }
+
     /// The colours everything is drawn in.
     pub fn theme(&self) -> Theme {
         theme(&self.settings.colors)
@@ -258,6 +264,7 @@ fn theme(colors: &Colors) -> Theme {
         selection: rgb(colors.selection),
         search_match: rgb(colors.search_match),
         current_match: rgb(colors.current_match),
+        hint: rgb(colors.hint),
         strip: rgb(colors.strip),
         strip_text: rgb(colors.strip_text),
         close_hover: rgb(colors.close_hover),
@@ -275,6 +282,7 @@ mod tests {
 
     use ferterm_core::{Cell, Terminal};
 
+    use super::super::hints;
     use super::super::strip::tests::{font_file, usual_fonts};
     use super::*;
     use crate::command::{Axis, Command, Mode, Motion, ScrollAmount};
@@ -419,6 +427,30 @@ mod tests {
         assert_eq!(set_up.lines().count(), 10_000 + 5);
     }
 
+    /// This default too is in two modules that cannot see each other: the
+    /// settings, and the hints that fall back on theirs.
+    #[test]
+    fn the_default_hint_alphabet_is_the_one_hints_have_by_themselves() {
+        assert_eq!(without_a_file().hint_alphabet(), hints::ALPHABET);
+    }
+
+    #[test]
+    fn the_hint_alphabet_is_the_files_unless_it_is_not_one() {
+        let setup = from_text("alphabet", "[hints]\nalphabet = \"jfkdls\"\n");
+        assert_eq!(setup.hint_alphabet(), "jfkdls");
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+
+        let setup = from_text("no-alphabet", "[hints]\nalphabet = \"jj\"\n");
+        assert_eq!(setup.hint_alphabet(), hints::ALPHABET);
+        assert_eq!(
+            told(&setup),
+            [
+                "line 2: hints.alphabet: expected a string of 2 to 64 different characters, none \
+              of them a blank, found \"jj\"; the default is used"
+            ]
+        );
+    }
+
     #[test]
     fn the_settings_are_read_from_the_file_the_command_line_names() {
         let named = TempFile::holding("named", "[window]\ncolumns = 80\nrows = 24\n");
@@ -477,6 +509,7 @@ mod tests {
         assert_eq!(setup.grid(), plain.grid());
         assert_eq!(setup.font_px(), plain.font_px());
         assert_eq!(setup.scrollback(), plain.scrollback());
+        assert_eq!(setup.hint_alphabet(), plain.hint_alphabet());
         assert_eq!(setup.shell(), plain.shell());
         assert_eq!(setup.theme(), Theme::default());
         if let (Ok(fonts), Ok(plain)) = (setup.fonts(), plain.fonts()) {
@@ -615,6 +648,7 @@ mod tests {
             selection: [4, 0, 0xF0],
             search_match: [5, 0, 0xF0],
             current_match: [6, 0, 0xF0],
+            hint: [12, 0, 0xF0],
             strip: [7, 0, 0xF0],
             strip_text: [8, 0, 0xF0],
             close_hover: [9, 0, 0xF0],
@@ -629,6 +663,7 @@ mod tests {
             selection: Rgb(4, 0, 0xF0),
             search_match: Rgb(5, 0, 0xF0),
             current_match: Rgb(6, 0, 0xF0),
+            hint: Rgb(12, 0, 0xF0),
             strip: Rgb(7, 0, 0xF0),
             strip_text: Rgb(8, 0, 0xF0),
             close_hover: Rgb(9, 0, 0xF0),

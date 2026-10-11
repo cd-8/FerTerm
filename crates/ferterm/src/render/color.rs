@@ -60,6 +60,12 @@ pub struct Theme {
     /// The same for the one match the search is at, which has to stand out
     /// among the others.
     pub current_match: Rgb,
+    /// What lies behind a label that is put on something for the user to
+    /// pick it by, with the label's characters in whichever of the plain
+    /// colours is easier to read there. What is labelled is tinted with it,
+    /// faintly, so this wants to be a colour of its own among the
+    /// highlights.
+    pub hint: Rgb,
     /// The strip along the top of the window: what lies behind its title and
     /// its buttons. A shade away from `background` makes it part of the
     /// terminal and still its own place.
@@ -109,6 +115,7 @@ impl Default for Theme {
             selection: Rgb(0x2C, 0x54, 0xA4),
             search_match: Rgb(0xC1, 0x9C, 0x00),
             current_match: Rgb(0xFF, 0x9E, 0x3B),
+            hint: Rgb(0xE8, 0x79, 0xC5),
             strip: Rgb(0x1A, 0x1A, 0x1A),
             strip_text: Rgb(0xA6, 0xA6, 0xA6),
             // The red Windows gives its own close button.
@@ -170,6 +177,7 @@ mod tests {
             theme.selection,
             theme.search_match,
             theme.current_match,
+            theme.hint,
         ];
         for (index, color) in colors.iter().enumerate() {
             assert!(!colors[index + 1..].contains(color), "{color:?} twice");

@@ -25,6 +25,9 @@ pub(super) enum Takes {
     Text(fn(&mut Settings, String)),
     /// An array of strings.
     Texts(fn(&mut Settings, Vec<String>)),
+    /// A string of keys to type, each of them a character: so many
+    /// characters, between two limits, that are all different and all show.
+    Alphabet(RangeInclusive<usize>, fn(&mut Settings, String)),
     /// A number between two limits, whole or not.
     Number(RangeInclusive<f32>, fn(&mut Settings, f32)),
     /// A whole number between two limits.
@@ -40,6 +43,11 @@ impl Takes {
             Takes::Table(_) | Takes::Bindings(_) => "a table".to_owned(),
             Takes::Text(_) => "a string".to_owned(),
             Takes::Texts(_) => "an array of strings".to_owned(),
+            Takes::Alphabet(limits, _) => format!(
+                "a string of {} to {} different characters, none of them a blank",
+                limits.start(),
+                limits.end()
+            ),
             Takes::Number(limits, _) => {
                 // As `f64`: the program has the code that writes those in
                 // it already, and would take on as much again for `f32`.
@@ -67,6 +75,7 @@ pub(super) const ROOT: Keys = &[
     ("window", Takes::Table(WINDOW)),
     ("scrollback", Takes::Table(SCROLLBACK)),
     ("shell", Takes::Table(SHELL)),
+    ("hints", Takes::Table(HINTS)),
     ("colors", Takes::Table(COLORS)),
     (KEY_BINDINGS, Takes::Table(MODES)),
 ];
@@ -121,6 +130,13 @@ const SHELL: Keys = &[
     ),
 ];
 
+// One key could tell no two labels apart, and more keys than a keyboard
+// has are not an alphabet that anybody typed.
+const HINTS: Keys = &[(
+    "alphabet",
+    Takes::Alphabet(2..=64, |settings, keys| settings.hint_alphabet = keys),
+)];
+
 const COLORS: Keys = &[
     ("foreground", Takes::Color(|colors| &mut colors.foreground)),
     ("background", Takes::Color(|colors| &mut colors.background)),
@@ -134,6 +150,7 @@ const COLORS: Keys = &[
         "current_match",
         Takes::Color(|colors| &mut colors.current_match),
     ),
+    ("hint", Takes::Color(|colors| &mut colors.hint)),
     ("strip", Takes::Color(|colors| &mut colors.strip)),
     ("strip_text", Takes::Color(|colors| &mut colors.strip_text)),
     (
@@ -254,6 +271,8 @@ pub(super) mod tests {
                 "shell",
                 "shell.program",
                 "shell.args",
+                "hints",
+                "hints.alphabet",
                 "colors",
                 "colors.foreground",
                 "colors.background",
@@ -261,6 +280,7 @@ pub(super) mod tests {
                 "colors.selection",
                 "colors.search_match",
                 "colors.current_match",
+                "colors.hint",
                 "colors.strip",
                 "colors.strip_text",
                 "colors.close_hover",
@@ -324,6 +344,7 @@ pub(super) mod tests {
             colors.selection,
             colors.search_match,
             colors.current_match,
+            colors.hint,
             colors.strip,
             colors.strip_text,
             colors.close_hover,
@@ -334,7 +355,7 @@ pub(super) mod tests {
         seen.sort();
         let expected: Vec<Rgb> = (1..=count).map(|number| [number, 0, 0]).collect();
         assert_eq!(seen, expected);
-        assert_eq!(count, 27);
+        assert_eq!(count, 28);
     }
 
     #[test]
@@ -401,6 +422,10 @@ pub(super) mod tests {
         assert_eq!(expected("keys.normal"), "a table");
         assert_eq!(expected("font.family"), "a string");
         assert_eq!(expected("shell.args"), "an array of strings");
+        assert_eq!(
+            expected("hints.alphabet"),
+            "a string of 2 to 64 different characters, none of them a blank"
+        );
         assert_eq!(expected("font.size"), "a number from 6 to 72");
         assert_eq!(expected("window.columns"), "a whole number from 20 to 1000");
         assert_eq!(expected("window.rows"), "a whole number from 5 to 500");
