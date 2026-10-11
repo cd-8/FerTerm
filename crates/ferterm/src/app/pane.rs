@@ -75,7 +75,9 @@ pub struct Pane {
 
 /// What feeds the terminal of a pane, and takes its keys.
 enum Kind {
-    Live(Live),
+    /// Boxed, as it holds its terminal and the other holds a pointer to
+    /// its own.
+    Live(Box<Live>),
     Replay(Replay),
 }
 
@@ -108,7 +110,7 @@ impl Pane {
     ) -> io::Result<Pane> {
         let wake = waking(id, wake);
         let live = Live::spawn(shell, size, scrollback, thread_name(id), &wake)?;
-        Ok(Pane::of(id, Kind::Live(live), wake))
+        Ok(Pane::of(id, Kind::Live(Box::new(live)), wake))
     }
 
     /// A pane that plays the recording in `file`, from its start, in a
@@ -422,7 +424,7 @@ impl Pane {
     ) -> io::Result<Pane> {
         let wake = waking(id, wake);
         let live = Live::around(pty, reader, terminal, thread_name(id), &wake)?;
-        Ok(Pane::of(id, Kind::Live(live), wake))
+        Ok(Pane::of(id, Kind::Live(Box::new(live)), wake))
     }
 }
 
