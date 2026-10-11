@@ -183,6 +183,14 @@ bright_white = "#F2F2F2"    # 15
 # that says split_horizontal or split_vertical, as split_down and
 # split_right were called before, is read as it was meant.
 #
+# focus_pane_left, focus_pane_down, focus_pane_up and focus_pane_right take
+# the keyboard to the pane on that side. They are on alt+h, j, k and l in
+# every mode, so in insert mode these four keys do not reach the shell. A
+# program that has a use for one of them gets it back when the key is
+# unbound in [keys.insert], as "alt+h" is in the example there. The panes
+# are reached from normal mode all the same, where ctrl+w h, j, k and l
+# do what the four do.
+#
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the
 # folder of [recordings], named after the moment in UTC, until the command
@@ -204,6 +212,7 @@ bright_white = "#F2F2F2"    # 15
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]
 # "ctrl+shift+t" = "new_tab"
+# "alt+h" = "unbind"
 
 # Normal mode: keys run commands and move a cursor over the screen and the
 # scrollback.

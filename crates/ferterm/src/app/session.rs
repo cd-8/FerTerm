@@ -2110,9 +2110,9 @@ mod tests {
         assert_eq!(top_row(&session), "l-0");
         assert!(session.overlay().highlights.len() > 1);
 
-        // Nothing binds a move of the focus in visual mode, but a shell
-        // that exits moves it in any mode.
-        session.execute(Command::FocusPane(Right));
+        // The chords that move the focus are those of every mode, this
+        // one too, and the selection does not go along.
+        press(&mut session, "alt+l");
         assert_eq!(focused(&mut session), Some(1));
         assert_eq!(session.mode(), Mode::Normal);
         let on_shell_cursor = Overlay {
@@ -2132,10 +2132,53 @@ mod tests {
         assert!(session.overlay().highlights.is_empty());
 
         // A move that goes nowhere takes nothing away.
-        press(&mut session, "v k");
-        session.execute(Command::FocusPane(Left));
+        press(&mut session, "v k alt+h");
         assert_eq!(session.mode(), Mode::Visual);
         assert_eq!(cursor(&mut session), Some((0, 5)));
+        close(session);
+    }
+
+    #[test]
+    fn the_alt_chords_move_the_focus_in_insert_mode_and_are_not_typed() {
+        let (mut session, shells) = session();
+        session.execute(Command::Split(Right));
+        session.execute(Command::Split(Down));
+        // From the lower right pane round the three, with the keyboard
+        // left in insert mode at every step.
+        for (keys, pane) in [("alt+k", 1), ("alt+h", 0), ("alt+l", 1), ("alt+j", 2)] {
+            press(&mut session, keys);
+            assert_eq!(focused(&mut session), Some(pane), "{keys}");
+            assert_eq!(session.mode(), Mode::Insert, "{keys}");
+        }
+        // Where no pane lies that way, the chord does nothing: it does
+        // not fall to the shell for that.
+        press(&mut session, "alt+l alt+j");
+        assert_eq!(focused(&mut session), Some(2));
+
+        // Each shell was left alone by the chords that passed through its
+        // pane. One that reached it would be an escape and a letter, and
+        // the letter the start of the line typed there next, which then
+        // would not be a command that echoes anything.
+        let lines = [
+            ("alt+k", 1, "upper-1"),
+            ("alt+h", 0, "left-0"),
+            ("alt+l", 1, "upper-3"),
+        ];
+        for (keys, pane, line) in lines {
+            press(&mut session, keys);
+            assert_eq!(focused(&mut session), Some(pane), "{keys}");
+            session.type_text("echo ");
+            type_line(&mut session, line);
+            wait_for_line(&mut session, &shells, line);
+        }
+        // And what was typed in one pane is in no other.
+        let left = screen(pane_of(&mut session, 0));
+        assert!(!left.contains("upper"), "{left}");
+        let lower = screen(pane_of(&mut session, 2));
+        assert!(
+            !lower.contains("upper") && !lower.contains("left"),
+            "{lower}"
+        );
         close(session);
     }
 

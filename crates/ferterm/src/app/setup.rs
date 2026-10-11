@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn the_bindings_the_example_shows_change_the_built_in_ones_without_a_warning() {
         let mut setup = from_text("example-bindings", &example_with_its_bindings());
-        assert_eq!(setup.settings.keys.len(), 4);
+        assert_eq!(setup.settings.keys.len(), 5);
         let mut keymap = setup.keymap();
         assert_eq!(setup.problems(), [] as [&str; 0]);
 
@@ -602,6 +602,7 @@ mod tests {
         // Each is new, or takes the place of what the keys did before.
         let changes = [
             (Mode::Insert, "ctrl+shift+t", Some(Command::NewTab)),
+            (Mode::Insert, "alt+h", None),
             (Mode::Normal, "ctrl+w z", Some(Command::ClosePane)),
             (Mode::Normal, "Z Z", None),
             (
@@ -624,6 +625,11 @@ mod tests {
             typed(&mut keymap, Mode::Normal, "g g"),
             typed(&mut usual, Mode::Normal, "g g")
         );
+        // And a key that one mode has given back is still bound in the
+        // others.
+        let to_the_left = runs(Command::FocusPane(Direction::Left));
+        assert_eq!(typed(&mut keymap, Mode::Normal, "alt+h"), to_the_left);
+        assert_eq!(typed(&mut keymap, Mode::Normal, "ctrl+w h"), to_the_left);
     }
 
     /// What the example says about key bindings, tried on the keymap.
