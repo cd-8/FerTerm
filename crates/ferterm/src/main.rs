@@ -7,8 +7,9 @@
 // console would open next to it whenever it is not started from one.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // A few things the modules offer have no caller outside their tests yet. The
-// keymap's account of a key sequence in progress and of the parts of a press
-// is waiting for something that shows bindings to the user (M7).
+// recording module is waiting for the commands that start and play a
+// recording (M8), and the keymap's account of a key sequence in progress for
+// something that shows it to the user.
 #![allow(dead_code)]
 
 mod app;
