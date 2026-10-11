@@ -10,6 +10,7 @@ use std::fmt;
 use ab_glyph_rasterizer::{Point, Rasterizer};
 use ttf_parser::{FaceParsingError, GlyphId, OutlineBuilder};
 
+use super::box_drawing::Shape;
 use super::fonts::{Font, Fonts};
 
 /// Font sizes outside this range, in pixels per em, are moved to its nearest
@@ -118,6 +119,9 @@ pub(super) struct Glyph<'a> {
 /// and then everything is, to be rasterised again as it is next asked for. A
 /// character the font lacks yields the font's missing-glyph box, or nothing
 /// if it has none.
+///
+/// The lines and blocks that `box_drawing` knows are drawn by it, to the
+/// size of their cells, whatever the font has for them.
 pub(super) struct GlyphCache {
     faces: Faces,
     px: f32,
@@ -126,15 +130,20 @@ pub(super) struct GlyphCache {
     baseline: i32,
     /// Glyphs of printable ASCII, found by `ascii_slot`. `None` until drawn.
     ascii: Vec<Option<CachedGlyph>>,
-    /// Glyphs of every other character drawn so far.
-    others: HashMap<(char, Style), CachedGlyph>,
+    /// Glyphs of every other character drawn so far, each as it is in one
+    /// cell or in two, since what is drawn to the size of its cells is not
+    /// the same in both.
+    others: HashMap<(char, Style, Wide), CachedGlyph>,
     /// The bitmaps of all cached glyphs, one after another.
     coverage: Vec<u8>,
 }
 
+/// Whether a glyph is for a character that occupies two cells.
+type Wide = bool;
+
 /// A rasterised glyph: where its bitmap is in `GlyphCache::coverage`, and
-/// where it goes.
-#[derive(Clone, Copy)]
+/// where it goes. The default is a glyph with no ink.
+#[derive(Clone, Copy, Default)]
 struct CachedGlyph {
     /// Index of the bitmap's first byte, and its dimensions in pixels.
     start: usize,
@@ -150,7 +159,7 @@ struct CachedGlyph {
 }
 
 /// What the record of one glyph outside printable ASCII takes.
-const ENTRY_BYTES: usize = size_of::<((char, Style), CachedGlyph)>();
+const ENTRY_BYTES: usize = size_of::<((char, Style, Wide), CachedGlyph)>();
 
 /// Printable ASCII: the characters whose glyphs are found by index rather
 /// than by hashing, because they are most of what a terminal shows.
@@ -219,16 +228,16 @@ impl GlyphCache {
             Some(slot) => match self.ascii[slot] {
                 Some(cached) => cached,
                 None => {
-                    let cached = self.rasterize(ch, style);
+                    let cached = self.rasterize(ch, style, cells);
                     self.ascii[slot] = Some(cached);
                     cached
                 }
             },
-            None => match self.others.get(&(ch, style)) {
+            None => match self.others.get(&(ch, style, cells > 1)) {
                 Some(&cached) => cached,
                 None => {
-                    let cached = self.rasterize(ch, style);
-                    self.others.insert((ch, style), cached);
+                    let cached = self.rasterize(ch, style, cells);
+                    self.others.insert((ch, style, cells > 1), cached);
                     cached
                 }
             },
@@ -242,9 +251,13 @@ impl GlyphCache {
         }
     }
 
-    /// Rasterises `ch` and appends its bitmap to `coverage`, after emptying
-    /// the cache if it has no room left for another glyph.
-    fn rasterize(&mut self, ch: char, style: Style) -> CachedGlyph {
+    /// Rasterises `ch` for a character that occupies `cells` cells and
+    /// appends its bitmap to `coverage`, after emptying the cache if it has
+    /// no room left for another glyph.
+    fn rasterize(&mut self, ch: char, style: Style, cells: u32) -> CachedGlyph {
+        if let Some(shape) = Shape::of(ch) {
+            return self.draw(shape, cells);
+        }
         let face = self.faces.get(style).parsed();
         let scale = self.px / f32::from(face.units_per_em());
         let glyph = glyph_of(&face, ch);
@@ -252,11 +265,7 @@ impl GlyphCache {
         let outline = Outline::of(&face, glyph, scale);
         let extent = outline.extent();
 
-        // One glyph is far smaller than the whole cache may be, so an empty
-        // cache always has room.
-        if self.held() + ENTRY_BYTES + extent.width * extent.height > MAX_CACHED_BYTES {
-            self.clear();
-        }
+        self.make_room(extent.width * extent.height);
         let start = self.coverage.len();
         outline.fill(extent, &mut self.coverage);
         CachedGlyph {
@@ -266,6 +275,41 @@ impl GlyphCache {
             bearing: extent.left,
             top: self.baseline + extent.top,
             advance: advance.round() as i32,
+        }
+    }
+
+    /// Draws `shape` to the size of `cells` cells and appends its bitmap to
+    /// `coverage`, as `rasterize` does a glyph's. The bitmap is all of
+    /// those cells.
+    fn draw(&mut self, shape: Shape, cells: u32) -> CachedGlyph {
+        let metrics = self.metrics;
+        let width = (cells * metrics.cell_width) as usize;
+        let height = metrics.cell_height as usize;
+        // Only a damaged font has cells so large, and its glyphs are drawn
+        // as nothing too.
+        if width.saturating_mul(height) > MAX_GLYPH_PIXELS {
+            return CachedGlyph::default();
+        }
+        self.make_room(width * height);
+        let start = self.coverage.len();
+        shape.draw(width, height, metrics.stroke as usize, &mut self.coverage);
+        CachedGlyph {
+            start,
+            width,
+            height,
+            bearing: 0,
+            top: 0,
+            advance: width as i32,
+        }
+    }
+
+    /// Empties the cache if it has no room left for a glyph of `pixels`
+    /// pixels.
+    fn make_room(&mut self, pixels: usize) {
+        // One glyph is far smaller than the whole cache may be, so an empty
+        // cache always has room.
+        if self.held() + ENTRY_BYTES + pixels > MAX_CACHED_BYTES {
+            self.clear();
         }
     }
 
@@ -757,7 +801,7 @@ mod tests {
                 ..fonts.clone()
             };
             let mut cache = GlyphCache::new(fonts, 16.0).expect("MS Gothic is usable");
-            cache.rasterize('i', Style::Regular).advance
+            cache.rasterize('i', Style::Regular, 1).advance
         };
         assert_eq!(advance_of_i(0), 8);
         assert!(advance_of_i(2) < 8, "{}", advance_of_i(2));

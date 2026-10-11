@@ -37,6 +37,7 @@
 //! Fonts are read once for all the renderers that draw with them. A clone
 //! shares the files with its original, so making one costs next to nothing.
 
+mod box_drawing;
 mod canvas;
 mod color;
 mod fonts;
