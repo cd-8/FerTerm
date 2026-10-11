@@ -48,15 +48,9 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-pub use settings::Settings;
-pub use warning::Warning;
-
-// The rest of what a caller sees. Nothing outside this module names any of
-// it until the app reads a config file.
-#[allow(unused_imports)]
 pub use path::default_path;
-#[allow(unused_imports)]
-pub use settings::{Binding, Colors, Font, Rgb, Shell};
+pub use settings::{Binding, Colors, Font, Rgb, Settings, Shell};
+pub use warning::Warning;
 
 /// The largest file that is read. A config file with every key set and a
 /// comment on each is a few kilobytes.

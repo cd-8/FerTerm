@@ -5,6 +5,10 @@
 //! by what each one knows:
 //!
 //! - `args`: the command line.
+//! - `setup`: what the command line and the config file make of the
+//!   program: the settings as the shell, the fonts, the theme and the key
+//!   bindings that the other parts are made of, and what was wrong with the
+//!   file.
 //! - `pane`: how a shell's output gets from its PTY into a terminal, on which
 //!   thread, and how the shell is ended.
 //! - `panes`: the panes that are open: how their shells are started and
@@ -39,6 +43,11 @@
 //! the shell is started first of all, on a thread of its own, and the
 //! window is opened meanwhile. The window is shown once the shell is known
 //! to have started, and with its first picture in it.
+//!
+//! Only the config file is read before that, since it says which shell to
+//! start and how. Whatever else the settings take, the fonts above all, is
+//! done while the shell starts. What was wrong with the file is told in
+//! that first picture, as a notice, and on stderr.
 //!
 //! ```text
 //! key press ─► keys::translate ─► Session::key_press ─► command, or bytes to the shell
@@ -82,21 +91,10 @@ use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Spawn};
 use self::session::Session;
+use self::setup::Setup;
 use self::window::{Request, View};
 use crate::command::Command;
-use crate::input::Keymap;
 use crate::pty::Shell;
-use crate::render::{Fonts, Theme};
-
-/// The grid a new window is sized for.
-const INITIAL_GRID: Size = Size::new(100, 30);
-
-/// How many lines of what scrolls off its top a pane's terminal keeps.
-const SCROLLBACK: usize = 10_000;
-
-/// The size of the terminals' text that a window starts with, in pixels per
-/// em on a display at 100% scale.
-const FONT_PX: f32 = 16.0;
 
 /// How long shell output is applied before other events get their turn.
 const SLICE: Duration = Duration::from_millis(4);
@@ -128,18 +126,20 @@ struct Wake(PaneId);
 ///
 /// Returns a message for the user if the command line is not understood or
 /// the program cannot start: no font, no window, or a shell that cannot be
-/// run.
+/// run. Nothing in the config file is such an error.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let args = args::parse(args).map_err(|error| error.to_string())?;
+    let setup = Setup::load(args);
     let starter = Starter {
-        shell: args.shell.unwrap_or_else(Shell::platform_default),
-        scrollback: SCROLLBACK,
+        shell: setup.shell(),
+        scrollback: setup.scrollback(),
         waker: Waker::default(),
     };
-    // Before anything else, so that it has the whole time the window takes
-    // to open to start in.
-    let first = FirstShell::start(starter.clone(), INITIAL_GRID);
+    // Before anything but the reading of the settings it is started with,
+    // so that it has the whole time the window takes to open to start in.
+    let first = FirstShell::start(starter.clone(), setup.grid());
     let mut app = App {
+        setup,
         starter,
         first,
         ui: None,
@@ -253,32 +253,30 @@ impl Starter {
 /// A shell takes about as long to start as a window takes to open, and
 /// neither needs the other for it, so the two are done side by side. The
 /// shell is started for the grid a new window is sized for, and is given
-/// the grid of the window there turns out to be when it is taken on.
+/// the grid of the window there turns out to be when its pane is put to
+/// use.
 struct FirstShell(JoinHandle<Result<Pane, String>>);
 
 impl FirstShell {
     /// Has `starter` start the shell of the pane that [`FIRST_PANE`] names,
     /// in a terminal of `grid` cells. `None` if there is no thread to be
-    /// had for it: the shell is then started when its pane is asked for,
-    /// like any other.
+    /// had for it: the shell is then to be started when the window is
+    /// there, like any other.
     fn start(starter: Starter, grid: Size) -> Option<FirstShell> {
         let start = move || starter.pane(FIRST_PANE, grid);
         let thread = thread::Builder::new().name("first-shell".into());
         thread.spawn(start).ok().map(FirstShell)
     }
 
-    /// Waits for the shell to have started and returns its pane, with a
-    /// terminal of `size` cells.
+    /// Waits for the shell to have started and returns its pane.
     ///
     /// # Errors
     ///
     /// Returns a message for the user if the shell could not be started.
     /// Nothing is left running then.
-    fn take(self, size: Size) -> Result<Pane, String> {
+    fn take(self) -> Result<Pane, String> {
         let started = self.0.join();
-        let mut pane = started.map_err(|_| "cannot start the shell".to_owned())??;
-        pane.resize(size);
-        Ok(pane)
+        started.map_err(|_| "cannot start the shell".to_owned())?
     }
 
     /// Ends the shell, for when there is to be no pane for it after all,
@@ -296,6 +294,8 @@ impl FirstShell {
 /// What winit drives: nothing but a shell to start until the event loop is
 /// up, then the running program.
 struct App {
+    /// What the command line and the config file ask the program to be.
+    setup: Setup,
     starter: Starter,
     /// The first shell, until a session takes it on.
     first: Option<FirstShell>,
@@ -311,7 +311,12 @@ impl ApplicationHandler<Wake> for App {
         if self.ui.is_some() || self.failure.is_some() {
             return;
         }
-        match Ui::start(event_loop, &self.starter, &mut self.first) {
+        match Ui::start(
+            event_loop,
+            &mut self.setup,
+            &mut self.starter,
+            &mut self.first,
+        ) {
             Ok(ui) => self.ui = Some(ui),
             Err(message) => {
                 self.failure = Some(message);
@@ -340,13 +345,15 @@ impl ApplicationHandler<Wake> for App {
 }
 
 /// What starts the shell of every pane: `starter`. The first pane to be
-/// asked for is given the shell that `first` has been starting, if there is
-/// one.
-fn spawner(starter: Starter, mut first: Option<FirstShell>) -> Spawn {
+/// asked for is `first`, whose shell has started already, with its terminal
+/// brought to the size that is asked for.
+fn spawner(starter: Starter, first: Pane) -> Spawn {
+    let mut first = Some(first);
     Box::new(move |id, size| match first.take() {
-        Some(first) => {
-            debug_assert_eq!(id, FIRST_PANE);
-            first.take(size)
+        Some(mut pane) => {
+            debug_assert_eq!(id, pane.id());
+            pane.resize(size);
+            Ok(pane)
         }
         None => starter.pane(id, size),
     })
@@ -382,33 +389,57 @@ struct Ui {
 }
 
 impl Ui {
-    /// Opens the window, with the shell that `first` has been starting in
-    /// its first pane, or one that `starter` starts now if there is none,
-    /// and shows it. `starter` is what every pane to come is started with.
+    /// Opens the window as `setup` asks for it, with the shell that `first`
+    /// has been starting in its first pane, or one that `starter` starts
+    /// now if there is none, and shows it. `starter` is what every pane to
+    /// come is started with.
     ///
     /// The window is shown only once its shell is known to have started,
-    /// and with its first picture.
+    /// and with its first picture. Whatever `setup` has to say about the
+    /// config file is in that picture as a notice, and on stderr.
+    ///
+    /// If the shell is one that only the config file asked for and it
+    /// cannot be started, the platform's shell is started in its place and
+    /// put in `starter`, for the panes to come.
     ///
     /// # Errors
     ///
     /// Returns a message for the user if there is no font or no window to
     /// be had, or the shell could not be started. No window has been shown
     /// then. A first shell that has started is left in `first` if it was
-    /// the window that failed, for the caller to end.
+    /// the font or the window that failed, for the caller to end.
     fn start(
         event_loop: &ActiveEventLoop,
-        starter: &Starter,
+        setup: &mut Setup,
+        starter: &mut Starter,
         first: &mut Option<FirstShell>,
     ) -> Result<Ui, String> {
-        // Read once, for every renderer the window comes to have.
-        let fonts = Fonts::system_monospace();
-        let fonts = fonts.map_err(|error| format!("cannot find a font: {error}"))?;
-        let mut view = View::open(event_loop, fonts, FONT_PX, Theme::default(), INITIAL_GRID)?;
-        let spawn = spawner(starter.clone(), first.take());
-        let mut session = Session::new(view.grid_size(), spawn, Keymap::default(), FONT_PX)?;
+        let (fonts, font_px) = (setup.fonts()?, setup.font_px());
+        let mut view = View::open(event_loop, fonts, font_px, setup.theme(), setup.grid())?;
+        let grid = view.grid_size();
+
+        let started = match first.take() {
+            Some(first) => first.take(),
+            None => starter.pane(FIRST_PANE, grid),
+        };
+        let pane = match started {
+            Ok(pane) => pane,
+            Err(why) => {
+                starter.shell = setup.fall_back(why)?;
+                starter.pane(FIRST_PANE, grid)?
+            }
+        };
+        let spawn = spawner(starter.clone(), pane);
+        let mut session = Session::new(grid, spawn, setup.keymap(), font_px)?;
         // Whatever the first shell printed before there was an event loop
         // to wake has asked for nothing, so it is looked for unasked.
         session.woken(FIRST_PANE);
+        // Asked last, when everything that can add to them has been done.
+        let problems = setup.problems();
+        for line in &problems {
+            eprintln!("ferterm: {line}");
+        }
+        session.notify(problems);
         view.set_title(session.title());
         let mut ui = Ui {
             session,
@@ -637,11 +668,9 @@ mod tests {
     fn the_first_shell_is_under_way_before_anything_can_be_woken_for_it() {
         let (starter, waker) = starter(shell("cmd.exe", &["/d", "/k", "echo early"]));
         let first = FirstShell::start(starter, GRID).unwrap();
-        let size = Size::new(60, 10);
-        assert_ne!(size, GRID);
-        let mut pane = first.take(size).unwrap();
+        let mut pane = first.take().unwrap();
         assert_eq!(pane.id(), FIRST_PANE);
-        assert_eq!(pane.terminal().size(), size);
+        assert_eq!(pane.terminal().size(), GRID);
 
         // What it prints while nothing can be woken for it is found by
         // looking unasked.
@@ -667,7 +696,7 @@ mod tests {
     fn a_first_shell_that_cannot_be_started_says_why_and_leaves_nothing() {
         let (missing, _) = starter(shell("no-such-program-for-ferterm.exe", &[]));
         let first = FirstShell::start(missing.clone(), GRID).unwrap();
-        let why = first.take(Size::new(60, 10)).err().unwrap();
+        let why = first.take().err().unwrap();
         assert!(why.contains("no-such-program-for-ferterm.exe"), "{why}");
 
         let first = FirstShell::start(missing, GRID).unwrap();
@@ -687,7 +716,7 @@ mod tests {
         starter.scrollback = 3;
         let size = Size::new(40, 4);
         let first = FirstShell::start(starter.clone(), size).unwrap();
-        let mut spawn = spawner(starter, Some(first));
+        let mut spawn = spawner(starter, first.take().unwrap());
         for id in [FIRST_PANE, PaneId(1)] {
             let mut pane = spawn(id, size).unwrap();
             pane.terminal_mut().advance(&b"line\r\n".repeat(50));
@@ -699,11 +728,12 @@ mod tests {
     #[test]
     fn the_first_pane_gets_the_shell_started_ahead_and_the_next_one_its_own() {
         let (starter, _) = starter(shell("cmd.exe", &[]));
-        let first = FirstShell::start(starter.clone(), GRID);
-        assert!(first.is_some());
-        let mut spawn = spawner(starter, first);
+        let first = FirstShell::start(starter.clone(), GRID).unwrap();
+        let mut spawn = spawner(starter, first.take().unwrap());
 
+        // Started for one grid, it is given the size that is asked for.
         let (size, other_size) = (Size::new(50, 5), Size::new(40, 4));
+        assert_ne!(size, GRID);
         let pane = spawn(FIRST_PANE, size).unwrap();
         let other = spawn(PaneId(1), other_size).unwrap();
         assert_eq!((pane.id(), pane.terminal().size()), (FIRST_PANE, size));

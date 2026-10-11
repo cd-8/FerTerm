@@ -8,8 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // A few things the modules offer have no caller outside their tests yet. The
 // keymap's account of a key sequence in progress and of the parts of a press
-// is waiting for something that shows bindings to the user (M7), and loading
-// a font from a named file is waiting for the config file (M6).
+// is waiting for something that shows bindings to the user (M7).
 #![allow(dead_code)]
 
 mod app;
