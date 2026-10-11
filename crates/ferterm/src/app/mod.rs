@@ -510,7 +510,12 @@ impl Ui {
         let (panes, separators) = self.session.scene(self.active);
         let looks = panes.map(|(view, _)| view);
         let stale = self.view.is_stale(looks, separators);
-        self.redraw_wanted |= changed || stale;
+        // The window can have a draw of its own due, with nothing changed:
+        // by now, or at a time to wake up at.
+        let due = self.view.redraw_due();
+        let overdue = due.is_some_and(|due| due <= Instant::now());
+        let later = due.filter(|_| !overdue);
+        self.redraw_wanted |= changed || stale || overdue;
 
         // A redraw that has to wait for the next frame is a time to wake up
         // at; one that does not is asked for now.
@@ -519,15 +524,20 @@ impl Ui {
             self.view.request_redraw();
             self.redraw_wanted = false;
         }
+        // What to wake up and draw for: that frame, or the window's draw.
+        let draw = match (frame, later) {
+            (Some(frame), Some(later)) => Some(frame.min(later)),
+            (frame, later) => frame.or(later),
+        };
         let flow = match (self.session.has_output(), self.gather_until) {
             // More output is queued than fitted in the slice: come straight
             // back, once the events that arrived meanwhile are handled.
             (true, None) => ControlFlow::Poll,
             (true, Some(gathered)) => {
-                ControlFlow::WaitUntil(frame.map_or(gathered, |frame| frame.min(gathered)))
+                ControlFlow::WaitUntil(draw.map_or(gathered, |draw| draw.min(gathered)))
             }
             // With nothing due, sleep until an event arrives.
-            (false, _) => frame.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            (false, _) => draw.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
         };
         event_loop.set_control_flow(flow);
     }

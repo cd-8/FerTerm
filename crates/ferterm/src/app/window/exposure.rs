@@ -9,8 +9,21 @@
 
 use winit::window::Window;
 
-/// True when all of `window` has to be put on the screen again, whatever
-/// has changed in it: the system may not have what the window last showed.
+/// What the system has of the picture that a window was last given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exposure {
+    /// Not all of it: the system wants pixels of the window that it does
+    /// not have.
+    Lost,
+    /// All of it.
+    Kept,
+    /// There is no telling, here.
+    Unknown,
+}
+
+/// Says whether all of `window` has to be put on the screen again whatever
+/// has changed in it, because the system does not have what the window last
+/// showed.
 ///
 /// Ask while handling a request to redraw and before presenting anything,
 /// since presenting is what tells the system that it has what it wanted.
@@ -19,7 +32,7 @@ use winit::window::Window;
 /// painted, which a redraw that the program asked for by itself leaves
 /// empty, so the answer is whether there is one.
 #[cfg(windows)]
-pub fn is_exposed(window: &Window) -> bool {
+pub fn exposure(window: &Window) -> Exposure {
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -35,21 +48,26 @@ pub fn is_exposed(window: &Window) -> bool {
 
     let handle = window.window_handle().map(|handle| handle.as_raw());
     let Ok(RawWindowHandle::Win32(handle)) = handle else {
-        // Nothing to ask about, so nothing is taken for granted.
-        return true;
+        return Exposure::Unknown;
     };
     // SAFETY: the handle is that of a window that is alive for as long as
     // `window` is borrowed. Without a rectangle to fill in, the call only
     // says whether there is a region to paint, and changes nothing.
-    unsafe { GetUpdateRect(handle.hwnd.get() as HWND, ptr::null_mut(), 0) != 0 }
+    let wanted = unsafe { GetUpdateRect(handle.hwnd.get() as HWND, ptr::null_mut(), 0) };
+    if wanted != 0 {
+        Exposure::Lost
+    } else {
+        Exposure::Kept
+    }
 }
 
-/// True when all of `window` has to be put on the screen again, whatever
-/// has changed in it: the system may not have what the window last showed.
+/// Says whether all of `window` has to be put on the screen again whatever
+/// has changed in it, because the system does not have what the window last
+/// showed.
 ///
 /// Here there is no telling a redraw that the system needs from one that
-/// the program asked for, so every one is taken for the system's.
+/// the program asked for.
 #[cfg(not(windows))]
-pub fn is_exposed(_window: &Window) -> bool {
-    true
+pub fn exposure(_window: &Window) -> Exposure {
+    Exposure::Unknown
 }

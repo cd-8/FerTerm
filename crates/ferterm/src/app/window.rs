@@ -9,8 +9,8 @@
 //! there. The view only says whether the pixels are still those of the draw
 //! before, and puts on the screen what the frame says it painted. It puts
 //! all of the picture there when the system has lost some of it, which
-//! `exposure` tells, and for a moment after, by which a present that the
-//! system lost without saying so is made up for.
+//! `exposure` tells, and once more a moment after, which makes up for a
+//! present that the system lost without saying so.
 //!
 //! The window has no title bar or border from the system: the strip the
 //! frame draws stands in for them. So the view also carries the mouse to
@@ -31,6 +31,7 @@ use winit::event::{ElementState, MouseButton};
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes};
 
+use self::exposure::Exposure;
 use self::pointer::{Action, Pointer};
 use super::area::Area;
 use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
@@ -39,16 +40,17 @@ use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
 /// that arrives faster is drawn together.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
-/// How long the window goes on being given all of the picture with every
-/// present, after it had to be given all of it: when it was shown,
-/// uncovered or given another size.
+/// How long after the system needed all of the picture it is given all of
+/// it once more: after the window was shown, uncovered or given another
+/// size.
 ///
 /// At those moments the system sets up the surface that the window is
 /// shown from. What is presented while that is under way can be lost, when
 /// something holds the system up, as another program copying the window's
 /// pixels does, and the system does not ask for it again. Presenting all of
-/// the picture once more puts that right, so all of it is presented until
-/// that has been done this long after, by when the surface is there.
+/// the picture once the surface is there puts that right. So a draw is due
+/// this long after ([`View::redraw_due`]), and until it has been made every
+/// present is of all of the picture.
 const SETTLE: Duration = Duration::from_millis(500);
 
 /// What a click in the window asks for that is not the window's own to do.
@@ -74,10 +76,10 @@ pub struct View {
     surface: Surface<OwnedDisplayHandle, Window>,
     frame: Frame,
     /// Since when the screen may not show the picture as the surface has
-    /// it: when all of the picture last had to be presented, because the
-    /// system wanted it, the pixels were new or presenting had failed.
-    /// Every present is of all of the picture until one is made `SETTLE`
-    /// after this, and that one makes it `None`.
+    /// it: when the system last wanted all of the picture, when presenting
+    /// failed, or when the window was created. Every present is of all of
+    /// the picture until one is made `SETTLE` after this, which a draw is
+    /// due for then, and that one makes it `None`.
     unsettled: Option<Instant>,
     /// What a draw painted, as the surface takes it: working memory.
     painted: Vec<softbuffer::Rect>,
@@ -319,6 +321,16 @@ impl View {
         (next > Instant::now()).then_some(next)
     }
 
+    /// When the window is to be drawn although nothing in it has changed,
+    /// or `None` if no such draw is due.
+    ///
+    /// One is due a moment after the system last needed all of the
+    /// picture. That draw gives it all of the picture once more, which
+    /// makes up for a present that the system lost without saying so.
+    pub fn redraw_due(&self) -> Option<Instant> {
+        self.unsettled.map(|since| since + SETTLE)
+    }
+
     /// Asks the windowing system for a `RedrawRequested` event, which is
     /// when to call [`View::draw`].
     pub fn request_redraw(&self) {
@@ -377,7 +389,7 @@ impl View {
         };
         // Asked before anything is presented, which is when the system
         // forgets what it wanted.
-        let exposed = exposure::is_exposed(self.window());
+        let exposure = exposure::exposure(self.window());
         self.surface.resize(width, height)?;
         let mut buffer = self.surface.buffer_mut()?;
         // The surface counts how many presents ago these pixels were the
@@ -390,26 +402,28 @@ impl View {
         };
         let painted = self.frame.draw(pixels, panes, separators);
 
-        // The system has to be given all of the picture: from now, the
-        // screen cannot be taken to show it.
-        if exposed || !current {
+        // What the system has lost it has to be given again, and from now
+        // the screen cannot be taken to show the picture.
+        if exposure == Exposure::Lost {
             self.unsettled = Some(now);
         }
-        match self.unsettled {
-            Some(since) => {
-                buffer.present()?;
-                // Given whole to a surface that has had time to settle,
-                // the picture is there.
-                if now.duration_since(since) >= SETTLE {
-                    self.unsettled = None;
-                }
+        // All of the picture is presented while the screen may not show
+        // it, when the pixels were not those of the draw before, which
+        // had all of them painted, and where there is no telling what the
+        // system still has.
+        let all = self.unsettled.is_some() || !current || exposure == Exposure::Unknown;
+        if all {
+            buffer.present()?;
+            // Given whole to a surface that has had time to settle, the
+            // picture is there.
+            let settled = |since| now.duration_since(since) >= SETTLE;
+            if self.unsettled.is_some_and(settled) {
+                self.unsettled = None;
             }
-            None if painted.is_empty() => {}
-            None => {
-                self.painted.clear();
-                self.painted.extend(painted.iter().filter_map(to_surface));
-                buffer.present_with_damage(&self.painted)?;
-            }
+        } else if !painted.is_empty() {
+            self.painted.clear();
+            self.painted.extend(painted.iter().filter_map(to_surface));
+            buffer.present_with_damage(&self.painted)?;
         }
         Ok(())
     }
