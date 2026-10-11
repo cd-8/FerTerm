@@ -16,6 +16,7 @@ mod clipboard;
 mod command;
 mod config;
 mod input;
+mod open;
 mod pty;
 mod render;
 
