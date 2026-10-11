@@ -20,13 +20,14 @@
 //!
 //! [`Fonts`] reads the fonts to draw with: the platform's usual monospace
 //! family, an installed family by its name, or a font file. Where the user
-//! may have asked for a file or a family, [`Fonts::find`] reads whichever
-//! of the three there is to use, and says why it passed over the others:
+//! may have asked for a file or a family, [`Fonts::find`] reads the first
+//! of the three that there is to use, and says why it passed over what was
+//! asked for:
 //!
 //! ```ignore
 //! let (fonts, unused) = Fonts::find(file.as_deref(), family.as_deref());
 //! if let Some(reason) = unused.family {
-//!     warn(format!("font family {}: {reason}", family.unwrap()));
+//!     warn(format!("font family {family:?}: {reason}"));
 //! }
 //! let fonts = fonts?;
 //! let grid = Renderer::new(fonts.clone(), 16.0, theme.clone())?;
@@ -34,7 +35,7 @@
 //! ```
 //!
 //! Fonts are read once for all the renderers that draw with them. A clone
-//! shares the files with its original, so it costs no time and no memory.
+//! shares the files with its original, so making one costs next to nothing.
 
 mod canvas;
 mod color;

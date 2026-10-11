@@ -87,8 +87,9 @@ impl Font {
 
 /// Why [`Fonts::find`] did not use the fonts it was asked for.
 ///
-/// A reason is worded to follow the name of what it is about, as in "font
-/// file C:\Fonts\Mono.ttf: unusable font: it is cut short or damaged".
+/// A reason does not name what it is about, and reads well after that: "font
+/// file C:\Fonts\Mono.ttf: unusable font: it is cut short or damaged", or
+/// "font family Fira Code: no font of that family is installed".
 #[derive(Debug, Default)]
 pub struct UnusedFonts {
     /// Why the file was not used: it could not be read, or what it holds
@@ -213,7 +214,7 @@ impl Fonts {
             picked.look_in(&file, name);
         }
         picked.read()?.ok_or_else(|| {
-            let reason = format!("no font family named {name:?} is installed");
+            let reason = "no font of that family is installed";
             io::Error::new(io::ErrorKind::NotFound, reason)
         })
     }
@@ -788,10 +789,7 @@ pub(super) mod tests {
                 panic!("found a family called {family:?}");
             };
             assert_eq!(error.kind(), io::ErrorKind::NotFound);
-            assert!(
-                error.to_string().contains(&format!("{family:?}")),
-                "{error}"
-            );
+            assert_eq!(error.to_string(), "no font of that family is installed");
         }
         // Nor in a folder that is not there.
         let Err(error) = Fonts::family_among(files_under(&[folder.0.join("no")]), "Fira Mono")
@@ -807,7 +805,7 @@ pub(super) mod tests {
         match Fonts::family(name) {
             Ok(fonts) => Some(fonts),
             Err(error) => {
-                eprintln!("skipped: {error}");
+                eprintln!("skipped: {name}: {error}");
                 None
             }
         }
@@ -932,7 +930,7 @@ pub(super) mod tests {
         assert_eq!(kind(&unused.file), None);
         assert_eq!(kind(&unused.family), Some(io::ErrorKind::NotFound));
         let reason = unused.family.unwrap().to_string();
-        assert!(reason.contains("\"No Such Family 6b1f\""), "{reason}");
+        assert_eq!(reason, "no font of that family is installed");
     }
 
     #[test]
