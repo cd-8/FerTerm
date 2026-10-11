@@ -441,6 +441,13 @@ fn a_file_that_cannot_be_played_leaves_a_pane_that_says_why_in_a_notice() {
     let (titles, active) = tabs(&mut session);
     assert_eq!((titles.len(), active), (2, 1));
     assert_eq!(titles[1], "cannot play notes.cast");
+    // The pane is blank from edge to edge: the notice is shown over the
+    // rows of its terminal, which has to have the pane's.
+    let (mut panes, _) = session.scene(true);
+    let (view, terminal) = panes.next().expect("the pane that plays");
+    assert_eq!((view.area.size(), terminal.size()), (GRID, GRID));
+    assert_eq!(view.overlay.notice.len(), 2);
+    drop(panes);
     // Nothing is due, and the pane is the user's to close.
     assert_eq!(session.due(), None);
     press(&mut session, "space");

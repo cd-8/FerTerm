@@ -42,6 +42,11 @@
 //! is the user's to close. Going back in a recording is replaying it from
 //! the start, which the player does a slice at a time, so that is done
 //! where everything else is.
+//!
+//! The blank that is shown meanwhile is a terminal of the pane's own size
+//! with nothing in it. What is shown over a pane, the notice that says why
+//! a file cannot be played above all, is laid out in the rows and columns
+//! of the pane's terminal, and needs them to be there.
 
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -81,8 +86,6 @@ pub struct Replay {
     file: PathBuf,
     /// The name of the file, which is what the pane is called by.
     name: String,
-    /// What the pane shows while there is no player.
-    blank: Terminal,
     /// The moment up to which the player has been told of the time that
     /// passed.
     told_at: Instant,
@@ -95,13 +98,19 @@ pub struct Replay {
 }
 
 enum State {
-    /// A thread is reading the file, and puts here what comes of it.
-    Opening(Arc<Mutex<Option<Opened>>>),
-    /// Boxed, as a player is large and the other states hold next to
-    /// nothing.
+    /// There is no recording to play: its file is being read, or turned
+    /// out not to be one that can be played.
+    Waiting {
+        /// Where the thread that reads the file puts what comes of it.
+        /// `None` once that was that it cannot be played: nothing more is
+        /// coming.
+        opening: Option<Arc<Mutex<Option<Opened>>>>,
+        /// What the pane shows meanwhile: a blank terminal of the pane's
+        /// size, without a cursor.
+        blank: Box<Terminal>,
+    },
+    /// Boxed, as a player is large.
     Playing(Box<Player>),
-    /// The file is not one that can be played.
-    Unplayable,
 }
 
 /// A recording that was opened, in a player, with what is wrong with its
@@ -140,12 +149,16 @@ impl Replay {
             wake();
         }
         let name = file.file_name().unwrap_or(file.as_os_str());
+        let mut blank = Terminal::with_scrollback(room, 0);
+        // No shell is there to have a cursor.
+        blank.advance(b"\x1b[?25l");
         Replay {
-            state: State::Opening(result),
+            state: State::Waiting {
+                opening: Some(result),
+                blank: Box::new(blank),
+            },
             file: file.to_owned(),
             name: name.to_string_lossy().into_owned(),
-            // As small as a terminal gets: nothing is ever shown in it.
-            blank: Terminal::with_scrollback(Size::new(1, 1), 0),
             told_at: now,
             room,
             closed: false,
@@ -155,11 +168,11 @@ impl Replay {
 
     /// The terminal that the recording is played in, at the size the
     /// recorded one had. Until the recording is open, and if it cannot be
-    /// played, a blank one.
+    /// played, a blank one of the size of the pane.
     pub fn terminal(&self) -> &Terminal {
         match &self.state {
             State::Playing(player) => player.terminal(),
-            _ => &self.blank,
+            State::Waiting { blank, .. } => blank,
         }
     }
 
@@ -167,7 +180,7 @@ impl Replay {
     pub fn terminal_mut(&mut self) -> &mut Terminal {
         match &mut self.state {
             State::Playing(player) => player.terminal_mut(),
-            _ => &mut self.blank,
+            State::Waiting { blank, .. } => blank,
         }
     }
 
@@ -182,8 +195,10 @@ impl Replay {
     /// Returns true if what the pane shows may be something else now.
     pub fn advance(&mut self, now: Instant) -> bool {
         match &mut self.state {
-            State::Opening(result) => {
-                let read = result.lock().ok().and_then(|mut opened| opened.take());
+            State::Waiting { opening, .. } => {
+                let read = opening
+                    .as_ref()
+                    .and_then(|opened| opened.lock().ok()?.take());
                 let Some(opened) = read else {
                     return false;
                 };
@@ -195,7 +210,6 @@ impl Replay {
                 self.told_at = now;
                 player.advance(elapsed)
             }
-            State::Unplayable => false,
         }
     }
 
@@ -278,31 +292,44 @@ impl Replay {
     }
 
     /// Says how many cells the pane has to show the terminal in. The
-    /// terminal keeps the size it has. Returns true if that is another
-    /// number of cells than before.
+    /// terminal of a recording keeps the size it has; the blank one that
+    /// is shown while there is none takes the pane's. Returns true if that
+    /// is another number of cells than before.
     pub fn fit(&mut self, room: Size) -> bool {
         let changed = room != self.room;
         self.room = room;
+        if let State::Waiting { blank, .. } = &mut self.state {
+            blank.resize(room);
+        }
         changed
     }
 
     /// Adds to `title` what a tab is to call the pane: a mark that says
     /// whether the recording plays, is paused or is at its end, how far it
-    /// has got of how long it is, the speed when that is not the speed it
-    /// was recorded at, the size of its terminal when the pane does not
-    /// show all of that, and the name of the file.
+    /// has got of how long it is, the size of its terminal when the pane
+    /// does not show all of that, the speed when that is not the speed it
+    /// was recorded at, and the name of the file.
     ///
     /// ```text
     /// ► 0:42/3:10 demo.cast
-    /// ▌▌ 0:42/3:10 2x cut 120x40 demo.cast
+    /// ▌▌ 0:42/3:10 cut 120x40 2x demo.cast
     /// ■ 3:10/3:10 demo.cast
     /// ```
+    ///
+    /// A tab among several shows the first twenty characters or so of
+    /// this. So what cannot be told otherwise comes first, and the speed,
+    /// which is the user's own doing, and the name after it.
     pub fn title(&self, title: &mut String) {
         let name = self.name.as_str();
         let player = match &self.state {
             State::Playing(player) => player,
-            State::Opening(_) => return title.extend(["opening ", name]),
-            State::Unplayable => return title.extend(["cannot play ", name]),
+            State::Waiting { opening, .. } => {
+                let what = match opening {
+                    Some(_) => "opening ",
+                    None => "cannot play ",
+                };
+                return title.extend([what, name]);
+            }
         };
         let (position, length) = (player.position(), player.length());
         let mark = if position >= length {
@@ -313,16 +340,16 @@ impl Replay {
             PLAYING
         };
         let _ = write!(title, "{mark} {}/{}", Clock(position), Clock(length));
+        let Size { cols, rows } = player.terminal().size();
+        if cols > self.room.cols || rows > self.room.rows {
+            let _ = write!(title, " cut {cols}x{rows}");
+        }
         // In whole numbers, which every speed is or is one over.
         let speed = player.speed();
         if speed > 1.0 {
             let _ = write!(title, " {}x", speed.round() as u32);
         } else if speed < 1.0 {
             let _ = write!(title, " 1/{}x", (1.0 / speed).round() as u32);
-        }
-        let Size { cols, rows } = player.terminal().size();
-        if cols > self.room.cols || rows > self.room.rows {
-            let _ = write!(title, " cut {cols}x{rows}");
         }
         title.extend([" ", name]);
     }
@@ -353,7 +380,10 @@ impl Replay {
                 let mut lines = recordings::told("cannot play", &self.file);
                 let _ = write!(lines[0], ": {why}");
                 self.news.append(&mut lines);
-                self.state = State::Unplayable;
+                // The blank pane stays, for the notice to be shown over.
+                if let State::Waiting { opening, .. } = &mut self.state {
+                    *opening = None;
+                }
             }
         }
     }
@@ -760,7 +790,7 @@ pub(super) mod tests {
         assert_eq!(replay.terminal().size(), Size::new(30, 9));
         assert_eq!(title(&replay), "\u{25A0} 0:02/0:02 cut 30x9 sizes.cast");
         press(&mut replay, "space + +", start + 2 * SECOND);
-        assert_eq!(title(&replay), "\u{25BA} 0:00/0:02 4x cut 20x4 sizes.cast");
+        assert_eq!(title(&replay), "\u{25BA} 0:00/0:02 cut 20x4 4x sizes.cast");
         replay.fit(Size::new(80, 24));
         assert_eq!(title(&replay), "\u{25BA} 0:00/0:02 4x sizes.cast");
     }
@@ -781,7 +811,13 @@ pub(super) mod tests {
         );
         assert!(news(&mut replay).is_empty());
         assert_eq!(title(&replay), "cannot play notes.cast");
-        assert_eq!(replay.terminal().size(), Size::new(1, 1));
+        // A blank terminal as large as the pane, and as large as the pane
+        // comes to be: what says why is shown over its rows.
+        assert_eq!(replay.terminal().size(), ROOM);
+        assert_eq!(rows(&replay), vec![""; 24]);
+        assert!(!replay.terminal().cursor().visible);
+        assert!(replay.fit(Size::new(30, 7)));
+        assert_eq!(replay.terminal().size(), Size::new(30, 7));
         // Nothing is ever due, and the keys do nothing but close it.
         assert_eq!(replay.due(), None);
         assert!(!replay.advance(start + SECOND));
@@ -827,6 +863,10 @@ pub(super) mod tests {
         let (wake, _woken) = wake();
         let now = Instant::now();
         let mut replay = Replay::open(&dir.0.join("demo.cast"), ROOM, 100, now, &wake);
+        // Blank meanwhile, at the size of the pane, which it follows.
+        assert_eq!(replay.terminal().size(), ROOM);
+        assert!(replay.fit(Size::new(50, 9)));
+        assert_eq!(replay.terminal().size(), Size::new(50, 9));
         press(&mut replay, "space end +", now);
         assert!(!replay.is_closed());
         press(&mut replay, "q", now);
