@@ -111,6 +111,8 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Render: a font by its family name or from a named file, and one loaded copy shared between renderers.
   - [x] App: apply the settings (colours, keys, font, shell, window size, scrollback), `--config`, and show the warnings in a notice over the bottom of the window until the next key press.
 - [ ] **M7 Hint mode and command palette.**
+  - [x] Models: find and label the addresses, paths and hashes a pane shows and narrow them by typed keys; list the commands for what is typed, with their keys. Pure, no window.
+  - [ ] App: the commands and keys that open them, drawing the labels and the list, copying a picked hint, opening a picked address in the browser.
 - [ ] **M8 Record and replay.** A session is a log of what the terminal was fed: output bytes and resizes, in the order they were applied, each with a time offset. The screen at any moment is rebuilt by replaying the log.
   - [ ] Record and play back: a command starts and stops recording to a file, shown in the title strip while it runs; a player pane replays a file with pause, speed and seeking.
   - [ ] Restore after restart, opt-in: scrollback comes back with a fresh shell under it. Processes are not restored.
