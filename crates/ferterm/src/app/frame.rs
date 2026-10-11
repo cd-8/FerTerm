@@ -543,8 +543,10 @@ fn renderer(fonts: &Fonts, font_px: f32, scale: f64, theme: Theme) -> io::Result
     Renderer::new(fonts.clone(), font_px, theme).map_err(io::Error::other)
 }
 
+/// The tests of the frame, and what the tests of whatever makes an overlay
+/// start from to see it drawn: the items that are `pub`.
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::strip::Part;
     use super::super::strip::tests::{font_file, usual_fonts};
     use super::layout::Edge;
@@ -559,7 +561,7 @@ mod tests {
     mod scenes;
 
     /// A colour that nothing draws, so a pixel holding it was not repainted.
-    const MARK: u32 = 0x00FE_01FD;
+    pub const MARK: u32 = 0x00FE_01FD;
 
     /// Another colour that nothing draws: what memory holds that has lost
     /// the picture.
@@ -573,15 +575,15 @@ mod tests {
     /// every pixel and then see which of them a draw painted. And every
     /// draw is held to what all of them owe whoever shows the picture,
     /// which [`Screen::draw`] lists.
-    struct Screen {
+    pub struct Screen {
         frame: Frame,
         /// The picture as the draws so far have left it.
-        pixels: Vec<u32>,
+        pub pixels: Vec<u32>,
         /// What the next draw is told of the pixels: that they are those of
         /// the draw before, unless [`Screen::lose`] has taken those away.
         current: bool,
         /// What the last draw said it painted.
-        painted: Vec<Rect>,
+        pub painted: Vec<Rect>,
     }
 
     impl Deref for Screen {
@@ -687,7 +689,7 @@ mod tests {
 
     /// A frame of `grid` cells and a few pixels more each way, as a window
     /// usually is, with a blank terminal that fits it.
-    fn frame_of(grid: Size) -> Option<(Screen, Terminal)> {
+    pub fn frame_of(grid: Size) -> Option<(Screen, Terminal)> {
         let mut frame = frame()?;
         let (width, height) = frame.size_of(grid);
         frame.resize(width + 5, height + 3);
@@ -707,7 +709,7 @@ mod tests {
     }
 
     /// Draws `terminal` as the only pane of `frame`, with `overlay` over it.
-    fn draw(frame: &mut Screen, terminal: &mut Terminal, overlay: &Overlay) {
+    pub fn draw(frame: &mut Screen, terminal: &mut Terminal, overlay: &Overlay) {
         let view = alone(frame, overlay);
         frame.draw([(view, terminal)], &[]);
     }
@@ -721,7 +723,7 @@ mod tests {
         u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue)
     }
 
-    fn background() -> u32 {
+    pub fn background() -> u32 {
         pixel(Theme::default().background)
     }
 
@@ -751,13 +753,13 @@ mod tests {
     }
 
     /// The pixels of the cells of one grid row.
-    fn row(frame: &Screen, row: u32) -> Vec<u32> {
+    pub fn row(frame: &Screen, row: u32) -> Vec<u32> {
         let cols = u32::from(frame.grid_size().cols);
         area(frame, across(frame, 0..cols), down(frame, row..row + 1))
     }
 
     /// The pixels of one cell.
-    fn cell(frame: &Screen, col: u32, row: u32) -> Vec<u32> {
+    pub fn cell(frame: &Screen, col: u32, row: u32) -> Vec<u32> {
         area(
             frame,
             across(frame, col..col + 1),
@@ -793,14 +795,14 @@ mod tests {
         pixels
     }
 
-    fn mark_everything(frame: &mut Screen) {
+    pub fn mark_everything(frame: &mut Screen) {
         frame.pixels.fill(MARK);
     }
 
     /// Which of the grid's rows have been painted since everything was
     /// marked. Fails if a row was painted in part, or the strip or the
     /// margins at all.
-    fn repainted_rows(frame: &Screen) -> Vec<u32> {
+    pub fn repainted_rows(frame: &Screen) -> Vec<u32> {
         assert!(all(&strip(frame), MARK), "the strip was painted");
         assert!(all(&margins(frame), MARK), "the margins were painted");
         let rows = 0..u32::from(frame.grid_size().rows);
@@ -849,7 +851,7 @@ mod tests {
 
     /// The pixels of a new frame of `grid` cells that shows `overlay` over
     /// what `output` leaves in a terminal. `None` where there is no font.
-    fn picture(grid: Size, output: &str, overlay: &Overlay) -> Option<Vec<u32>> {
+    pub fn picture(grid: Size, output: &str, overlay: &Overlay) -> Option<Vec<u32>> {
         let (mut frame, mut terminal) = frame_of(grid)?;
         terminal.advance(output.as_bytes());
         draw(&mut frame, &mut terminal, overlay);
@@ -858,7 +860,7 @@ mod tests {
 
     /// The colour of a blank cell highlighted as `kind`, by the renderer's
     /// own account.
-    fn highlight_color(frame: &mut Screen, kind: HighlightKind) -> u32 {
+    pub fn highlight_color(frame: &mut Screen, kind: HighlightKind) -> u32 {
         let (width, height) = frame.renderer.cell_size();
         let mut pixels = vec![MARK; (width * height) as usize];
         let mut canvas = Canvas::new(&mut pixels, width, height);
@@ -870,7 +872,7 @@ mod tests {
         pixels[0]
     }
 
-    fn all(pixels: &[u32], expected: u32) -> bool {
+    pub fn all(pixels: &[u32], expected: u32) -> bool {
         pixels.iter().all(|&pixel| pixel == expected)
     }
 
@@ -2504,7 +2506,7 @@ mod tests {
 
     /// The pixels that the cells of the grid rows `rows` take, as a
     /// rectangle.
-    fn rows_rect(frame: &Screen, rows: Range<u32>) -> Rect {
+    pub fn rows_rect(frame: &Screen, rows: Range<u32>) -> Rect {
         let cols = u32::from(frame.grid_size().cols);
         let (across, down) = (across(frame, 0..cols), down(frame, rows));
         Rect {
