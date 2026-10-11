@@ -1,14 +1,16 @@
 //! What the mouse does to the window, worked out without a window.
 //!
-//! The terminal ignores the mouse. The strip and the edges of the window do
-//! not: a [`Pointer`] is told what the pointer is over and when its button
-//! goes down and comes up, and says what that leads to. One answer is how
-//! the buttons of the strip should look, its tabs among them, the other
-//! what to do to the window or its tabs. Doing it is the caller's part.
+//! A terminal never hears of the mouse. The strip, the edges of the window
+//! and its panes do: a [`Pointer`] is told what the pointer is over and
+//! when its button goes down and comes up, and says what that leads to. One
+//! answer is how the buttons of the strip should look, its tabs among them,
+//! the other what to do to the window, its tabs or its panes. Doing it is
+//! the caller's part.
 
 use std::time::{Duration, Instant};
 
 use super::super::frame::{Edge, Target};
+use super::super::pane::PaneId;
 use super::super::strip::{Button, Look, Part};
 
 /// How long after a press a second one still makes a double click, and how
@@ -17,7 +19,7 @@ use super::super::strip::{Button, Look, Part};
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_REACH: f64 = 4.0;
 
-/// Something to do to the window or to its tabs.
+/// Something to do to the window, to its tabs or to its panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Minimize,
@@ -29,6 +31,8 @@ pub enum Action {
     /// Show the tab at this place among the tabs, counted from 0 at the
     /// left.
     SelectTab(usize),
+    /// Give the keyboard to this pane.
+    FocusPane(PaneId),
     /// Let the pointer, whose button is down, move the window from now on.
     Move,
     /// Let the pointer, whose button is down, resize the window by this
@@ -44,7 +48,9 @@ pub enum Action {
 /// tab is such a button, and so is the one that opens a new tab.
 /// Moving or resizing the window starts the moment the mouse button goes
 /// down, because from then on it is the windowing system that follows the
-/// pointer, and it sees no more of that press here.
+/// pointer, and it sees no more of that press here. A pane is given the
+/// keyboard the moment the button goes down in it too: there is nothing
+/// to call off, and the next key typed is for that pane.
 #[derive(Debug, Default)]
 pub struct Pointer {
     /// What the pointer is over. `None` while it is outside the window.
@@ -74,7 +80,9 @@ impl Pointer {
     ///
     /// On the grip the first press moves the window, and a second one soon
     /// after and close by makes it a double click, which maximises the
-    /// window or puts it back.
+    /// window or puts it back. In a pane a press asks for the keyboard to
+    /// go there, whether or not it is there already, and between the panes
+    /// it asks for nothing.
     pub fn pressed(&mut self, now: Instant, place: (f64, f64)) -> Option<Action> {
         // A button still held here was let go of where nothing told of it.
         self.held = None;
@@ -99,7 +107,8 @@ impl Pointer {
                 }
             }
             Target::Edge(edge) => Some(Action::Resize(edge)),
-            Target::Pane(_) | Target::Between => None,
+            Target::Pane(pane) => Some(Action::FocusPane(pane)),
+            Target::Between => None,
         }
     }
 
@@ -143,7 +152,6 @@ impl Pointer {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::pane::PaneId;
     use super::*;
 
     const MINIMIZE: Option<Target> = Some(Target::Strip(Part::Button(Button::Minimize)));
@@ -409,8 +417,34 @@ mod tests {
     }
 
     #[test]
-    fn what_is_below_the_strip_and_the_outside_take_no_presses() {
-        for nowhere in [PANE, BETWEEN, OUTSIDE] {
+    fn a_press_in_a_pane_gives_it_the_keyboard_at_once() {
+        let (mut pointer, now) = pointer_over(PANE);
+        let here = Some(Action::FocusPane(PaneId(3)));
+        // The press is what asks. Nothing is set apart for it, and nothing
+        // is left for the release to do.
+        assert_eq!(pointer.pressed(now, HERE), here);
+        assert_eq!((pointer.marked(), pointer.edge()), (None, None));
+        assert_eq!(pointer.released(), None);
+        // Twice in a row is twice that, and nothing of a double click.
+        assert_eq!(pointer.pressed(now + millis(100), HERE), here);
+
+        // It is the pane the pointer is over when the button goes down.
+        pointer.moved(Some(Target::Pane(PaneId(8))));
+        let there = Some(Action::FocusPane(PaneId(8)));
+        assert_eq!(pointer.pressed(now + millis(200), HERE), there);
+        // Dragged from there to a button and let go, it is no click on the
+        // button. Nor is a press on a button that is let go of in a pane
+        // anything to either of them.
+        pointer.moved(CLOSE);
+        assert_eq!(pointer.released(), None);
+        assert_eq!(pointer.pressed(now + millis(300), HERE), None);
+        pointer.moved(PANE);
+        assert_eq!(pointer.released(), None);
+    }
+
+    #[test]
+    fn what_is_between_the_panes_and_the_outside_take_no_presses() {
+        for nowhere in [BETWEEN, OUTSIDE] {
             let (mut pointer, now) = pointer_over(nowhere);
             assert_eq!(pointer.pressed(now, HERE), None);
             assert_eq!(pointer.marked(), None);

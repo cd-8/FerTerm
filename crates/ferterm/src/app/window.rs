@@ -35,6 +35,7 @@ use self::exposure::Exposure;
 use self::pointer::{Action, Pointer};
 use super::area::Area;
 use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
+use super::pane::PaneId;
 use crate::render::{Fonts, Theme};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
@@ -64,6 +65,9 @@ pub enum Request {
     /// Show the tab at this place among the tabs the view was last told
     /// of, counted from 0 at the left.
     SelectTab(usize),
+    /// Give the keyboard to this pane, which is one of those the view last
+    /// drew.
+    FocusPane(PaneId),
 }
 
 /// The program's window, showing the panes of a tab under a strip of its
@@ -224,13 +228,15 @@ impl View {
     }
 
     /// Tells the view that a mouse button went down or came up. Only the
-    /// left one does anything, and only on the strip and the edges of the
-    /// window: a button of the strip does its job, the rest of the strip
-    /// moves the window, and an edge resizes it.
+    /// left one does anything: a button of the strip does its job, the rest
+    /// of the strip moves the window, an edge resizes it, and a press in a
+    /// pane asks for the keyboard to go there. None of it reaches a
+    /// terminal.
     ///
     /// What the window can do to itself, it does. Returns what is left for
-    /// the caller to do, if the click asks for any of that. A click counts
-    /// when the button comes up on what it went down on.
+    /// the caller to do, if the click asks for any of that. On a button of
+    /// the strip a click counts when the mouse button comes up on what it
+    /// went down on, and in a pane as it goes down.
     #[must_use]
     pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> Option<Request> {
         if button != MouseButton::Left {
@@ -238,6 +244,10 @@ impl View {
         }
         let action = match state {
             ElementState::Pressed => {
+                // What is under a pointer that has not moved can have
+                // changed with a draw since: the panes are where the last
+                // one put them.
+                self.follow_pointer();
                 // Two presses make a double click by how far apart they are
                 // to the hand, whatever the display's scale.
                 let scale = self.window().scale_factor();
@@ -265,6 +275,7 @@ impl View {
             Some(Action::Close) => return Some(Request::Close),
             Some(Action::NewTab) => return Some(Request::NewTab),
             Some(Action::SelectTab(tab)) => return Some(Request::SelectTab(tab)),
+            Some(Action::FocusPane(pane)) => return Some(Request::FocusPane(pane)),
             None => {}
         }
         None

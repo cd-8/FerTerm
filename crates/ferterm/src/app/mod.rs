@@ -43,7 +43,7 @@
 //!   in pixels it is lent.
 //! - `window`: the window, the surface that lends the frame its pixels and
 //!   puts on the screen what was painted in them, and what the mouse does
-//!   to the window.
+//!   to the window and asks for in it.
 //!
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
@@ -76,8 +76,8 @@
 //!                                     ├─► Session::pump, a slice at a time, ─► redraw, once
 //! Session::due, by the clock ─────────┘   the panes in turns                    per frame
 //!
-//! mouse ─► View ─► a button or a tab of the strip, or the window moved or resized;
-//!                  never a shell
+//! mouse ─► View ─► a button or a tab of the strip, the window moved or resized,
+//!                  or a pane given the keyboard; never a shell
 //! ```
 
 mod area;
@@ -548,7 +548,8 @@ impl Ui {
                 self.session.execute(Command::Quit);
             }
             // The mouse is the window's alone: it works the strip and the
-            // edges, and the terminal never hears of it.
+            // edges and says which pane has the keyboard, and no terminal
+            // ever hears of it.
             WindowEvent::CursorMoved { position, .. } => self.view.pointer_moved(position),
             WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
             WindowEvent::MouseInput { state, button, .. } => {
@@ -557,6 +558,7 @@ impl Ui {
                     Some(Request::Close) => self.window_event(WindowEvent::CloseRequested),
                     Some(Request::NewTab) => self.session.execute(Command::NewTab),
                     Some(Request::SelectTab(tab)) => self.session.select_tab(tab),
+                    Some(Request::FocusPane(pane)) => self.session.focus_pane(pane),
                     None => {}
                 }
             }

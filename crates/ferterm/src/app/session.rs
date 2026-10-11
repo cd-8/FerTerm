@@ -35,7 +35,8 @@
 //!   the mode stays. In normal mode the cursor starts over on the shell's
 //!   cursor in the pane the focus comes to, without a selection or a
 //!   search, so the keys that move the focus can be pressed again at once.
-//!   The pane it leaves returns to its live screen.
+//!   The pane it leaves returns to its live screen. A click in a pane is
+//!   such a move, and the only thing the mouse does in one.
 //! - A pane that is opened, by a split or as a new tab, gets the focus and
 //!   puts the keyboard in insert mode: one opens a shell to type in it.
 //! - When the focused pane closes, the model says where the focus goes, and
@@ -62,8 +63,9 @@
 //!   elsewhere than the keyboard, as from a click in the strip, does the
 //!   same.
 //! - A modal belongs to the pane it was put up over. When the focus moves
-//!   to another pane, because of a click on a tab or a shell that exited,
-//!   it is taken down.
+//!   to another pane, because of a click on a tab or in a pane or a shell
+//!   that exited, it is taken down. A click in the pane it is over moves
+//!   nothing, and leaves it up.
 //!
 //! # Notices
 //!
@@ -382,6 +384,19 @@ impl Session {
     /// tab.
     pub fn select_tab(&mut self, index: usize) {
         self.change(|tabs, _| tabs.select_tab(index));
+    }
+
+    /// Gives the keyboard to `pane`, one of the panes on show, which is
+    /// what a click in it asks for. The focus moves as it does by the
+    /// commands that move it, with all that follows from that: the mode
+    /// stays, normal mode starts over in `pane` without the selection or
+    /// the search it had, hint mode or a list that is up is taken down, and
+    /// a notice goes along.
+    ///
+    /// Does nothing if `pane` has the keyboard already, whatever is up over
+    /// it, or is not a pane of the tab on show.
+    pub fn focus_pane(&mut self, pane: PaneId) {
+        self.change(|tabs, _| tabs.focus(pane));
     }
 
     /// Notes that `pane` has output to apply or that its shell has exited,
@@ -1946,6 +1961,9 @@ mod tests {
         assert_eq!(noticed(&mut session, true), [(3, 1)]);
         session.select_tab(0);
         assert_eq!(noticed(&mut session, true), [(0, 0), (1, 1), (2, 0)]);
+        // Nor does a click in a pane take it down.
+        session.focus_pane(PaneId(2));
+        assert_eq!(noticed(&mut session, true), [(0, 0), (1, 0), (2, 1)]);
 
         // In normal mode it is shown along with what that mode shows.
         session.execute(Command::EnterMode(Mode::Visual));
@@ -2045,6 +2063,17 @@ mod tests {
             right.contains("right-1") && !right.contains("left-2"),
             "{right}"
         );
+
+        // And when it moves by a click in the other pane.
+        session.focus_pane(PaneId(1));
+        assert_eq!(
+            (focused(&mut session), session.mode()),
+            (Some(1), Mode::Insert)
+        );
+        type_line(&mut session, "echo right-3");
+        wait_for_line(&mut session, &shells, "right-3");
+        let left = screen(pane_of(&mut session, 0));
+        assert!(!left.contains("right-3"), "{left}");
         close(session);
     }
 
@@ -2179,6 +2208,61 @@ mod tests {
             !lower.contains("upper") && !lower.contains("left"),
             "{lower}"
         );
+        close(session);
+    }
+
+    #[test]
+    fn a_click_in_a_pane_gives_it_the_keyboard_as_the_keys_that_lead_there_do() {
+        let (mut session, _shells) = three_panes();
+        let before = drawn(&mut session);
+        // In insert mode the keyboard stays in insert mode.
+        session.focus_pane(PaneId(0));
+        assert_eq!(focused(&mut session), Some(0));
+        assert_eq!(session.mode(), Mode::Insert);
+        assert_eq!(*session.overlay(), Overlay::default());
+
+        // In normal mode the cursor starts over on the shell's cursor of
+        // the pane that is clicked, wherever it was in the one before.
+        press(&mut session, "ctrl+shift+space h");
+        assert_eq!(cursor(&mut session), Some((2, 0)));
+        session.focus_pane(PaneId(2));
+        assert_eq!(focused(&mut session), Some(2));
+        assert_eq!(session.mode(), Mode::Normal);
+        assert_eq!(cursor(&mut session), Some((1, 0)));
+        // A selection does not go along, and none is left behind.
+        press(&mut session, "v");
+        session.focus_pane(PaneId(1));
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.title(), "FerTerm [NORMAL]");
+        assert_eq!(cursor(&mut session), Some((2, 1)));
+        assert!(session.overlay().highlights.is_empty());
+        // Only the focus has moved.
+        assert_eq!(drawn(&mut session), before);
+
+        // A click in the pane that has the keyboard changes nothing: not
+        // a selection, and not a search that is being typed.
+        press(&mut session, "v h");
+        let selecting = session.overlay().clone();
+        session.focus_pane(PaneId(1));
+        assert_eq!(session.mode(), Mode::Visual);
+        assert_eq!(*session.overlay(), selecting);
+        press(&mut session, "esc / x");
+        session.focus_pane(PaneId(1));
+        assert_eq!(session.overlay().prompt.as_deref(), Some("/x"));
+        // One in another pane leaves the search behind with the rest.
+        session.focus_pane(PaneId(0));
+        assert_eq!(session.overlay().prompt, None);
+        assert_eq!(session.mode(), Mode::Normal);
+        assert_eq!(cursor(&mut session), Some((3, 0)));
+
+        // A pane there is none of, and one of a tab that is not on show.
+        session.focus_pane(PaneId(9));
+        assert_eq!(focused(&mut session), Some(0));
+        assert_eq!(cursor(&mut session), Some((3, 0)));
+        session.execute(Command::NewTab);
+        session.focus_pane(PaneId(1));
+        assert_eq!(focused(&mut session), Some(3));
+        assert_eq!(session.active_tab(), 1);
         close(session);
     }
 

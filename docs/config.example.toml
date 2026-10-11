@@ -189,7 +189,8 @@ bright_white = "#F2F2F2"    # 15
 # program that has a use for one of them gets it back when the key is
 # unbound in [keys.insert], as "alt+h" is in the example there. The panes
 # are reached from normal mode all the same, where ctrl+w h, j, k and l
-# do what the four do.
+# do what the four do, and by a click in one, which takes the keyboard
+# there in any mode.
 #
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the

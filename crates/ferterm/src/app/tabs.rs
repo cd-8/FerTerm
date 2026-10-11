@@ -237,6 +237,24 @@ impl Tabs {
         }
     }
 
+    /// Moves the focus to `pane`, wherever in the active tab it is: the
+    /// pane that is pointed at. Does nothing if `pane` has the focus
+    /// already or is not a pane of the active tab. One of another tab stays
+    /// out of focus there, and that tab out of sight.
+    pub fn focus(&mut self, pane: PaneId) -> Change {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Change::NONE;
+        };
+        if tab.focused == pane || !tab.splits.holds(pane) {
+            return Change::NONE;
+        }
+        tab.focused = pane;
+        Change {
+            focus: true,
+            ..Change::NONE
+        }
+    }
+
     /// Opens a tab that holds the one pane `pane`, right after the active
     /// tab, and makes it the active one. In an empty model it is the only
     /// tab.
@@ -1025,6 +1043,43 @@ mod tests {
         assert_eq!(tabs.layout(cell), layout);
     }
 
+    #[test]
+    fn the_focus_goes_to_a_pane_that_is_named_wherever_in_the_tab_it_is() {
+        let mut tabs = three();
+        let layout = tabs.layout(GRID);
+        let moved = Change {
+            focus: true,
+            ..Change::NONE
+        };
+        // Not only to a neighbour, and with nothing else changed.
+        for number in [0, 2, 1, 0] {
+            assert_eq!(tabs.focus(pane(number)), moved, "to {number}");
+            assert_eq!(focused(&tabs), Some(number));
+            // It has the focus now, and nothing is left to do.
+            assert_eq!(tabs.focus(pane(number)), Change::NONE, "to {number}");
+        }
+        assert_eq!(tabs.layout(GRID), layout);
+        assert_eq!(tabs.panes(), panes([0, 1, 2]));
+
+        // A pane that is not held, and one of a tab that is not on show:
+        // that tab keeps its own focus, and stays out of sight.
+        assert_eq!(tabs.new_tab(pane(3)), opened(3));
+        for elsewhere in [7, 0, 1, 2] {
+            assert_eq!(tabs.focus(pane(elsewhere)), Change::NONE, "{elsewhere}");
+        }
+        assert_eq!((focuses(&tabs), tabs.active()), (vec![0, 3], Some(1)));
+
+        // A pane the grid has no room for is named like any other.
+        assert_eq!(tabs.previous_tab(), SHOWN);
+        assert_eq!(tabs.layout(Size::new(1, 1)).area(pane(2)), None);
+        assert_eq!(tabs.focus(pane(2)), moved);
+        assert_eq!(focused(&tabs), Some(2));
+
+        let mut none = Tabs::new(pane(0));
+        assert_eq!(none.close(pane(0)), closed(&[0], true, true));
+        assert_eq!(none.focus(pane(0)), Change::NONE);
+    }
+
     // Tabs.
 
     #[test]
@@ -1163,6 +1218,7 @@ mod tests {
         Split(Direction),
         Close(PaneId),
         MoveFocus(Direction),
+        Focus(PaneId),
         NewTab,
         NextTab,
         PreviousTab,
@@ -1242,6 +1298,9 @@ mod tests {
                 15 => Op::NextTab,
                 16 => Op::PreviousTab,
                 17 => Op::SelectTab(dice.roll(self.held.len() as u64 + 2) as usize),
+                // Any pane, of the tab on show or of another, or none.
+                18..=19 if !all.is_empty() => Op::Focus(dice.pick(&all)),
+                18..=19 => Op::Focus(unheld),
                 _ => Op::MoveFocus(dice.pick(&WAYS)),
             }
         }
@@ -1290,6 +1349,7 @@ mod tests {
                     (self.tabs.close_tab(), None, closed)
                 }
                 Op::MoveFocus(direction) => (self.tabs.move_focus(direction), None, Vec::new()),
+                Op::Focus(pane) => (self.tabs.focus(pane), None, Vec::new()),
                 Op::NextTab => {
                     self.active = (self.active + 1) % count.max(1);
                     (self.tabs.next_tab(), None, Vec::new())
@@ -1404,6 +1464,10 @@ mod tests {
                     Op::MoveFocus(way) if on_show => {
                         let neighbour = beside(&before.layout, old, way);
                         assert_eq!(new, neighbour.unwrap_or(old), "{way:?} of {old:?}");
+                    }
+                    // To any pane of the tab on show, and to no other.
+                    Op::Focus(named) if on_show && panes.contains(&named) => {
+                        assert_eq!(new, named);
                     }
                     Op::Close(closed) if closed == old => {
                         assert!(panes.contains(&new));

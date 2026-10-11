@@ -488,6 +488,45 @@ fn labels_are_over_the_pane_with_the_focus_and_do_not_follow_it() {
     close(session);
 }
 
+#[test]
+fn a_click_in_another_pane_takes_down_what_is_up_and_one_in_its_own_pane_does_not() {
+    let (mut session, _shells) = three_panes();
+    print(&mut session, "\r\na/b");
+    clipboard::set_text("kept").unwrap();
+
+    // The labels of hint mode.
+    press(&mut session, "ctrl+shift+f");
+    assert_eq!(labels(&mut session), ["a"]);
+    session.focus_pane(PaneId(2));
+    assert_eq!(labels(&mut session), ["a"]);
+    session.focus_pane(PaneId(0));
+    assert!(nothing_is_up(&mut session));
+    assert_eq!(focused(&mut session), Some(0));
+    assert_eq!(session.mode(), Mode::Insert);
+    assert!(session.takes_text());
+
+    // The palette, with what was typed in it, which is not run.
+    press(&mut session, "ctrl+shift+p q u");
+    assert_eq!(query(&mut session), "qu");
+    session.focus_pane(PaneId(0));
+    assert_eq!(query(&mut session), "qu");
+    session.focus_pane(PaneId(1));
+    assert!(nothing_is_up(&mut session));
+    assert_eq!(focused(&mut session), Some(1));
+    assert!(!session.is_over());
+
+    // Over normal mode, which stays the mode where the click was.
+    press(&mut session, "ctrl+shift+space :");
+    assert_eq!(query(&mut session), "");
+    session.focus_pane(PaneId(2));
+    assert!(nothing_is_up(&mut session));
+    assert_eq!(session.mode(), Mode::Normal);
+    assert_eq!(session.overlay().cursor, Some((3, 1)));
+    // Nothing was picked on the way.
+    assert_eq!((clipboard(), opened()), ("kept".to_owned(), Vec::new()));
+    close(session);
+}
+
 // The palette: what opens it, and what is run from it.
 
 #[test]
