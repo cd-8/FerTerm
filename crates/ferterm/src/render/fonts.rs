@@ -34,6 +34,9 @@
 //! - None of them is looked for until a character is missing, and then
 //!   only as far down the list as it takes to find one that has it. So
 //!   fonts that draw everything they are asked for cost nothing more.
+//! - Those that are found are not read into memory, where between them
+//!   they would take more than all the rest of the program may. Their
+//!   files are mapped (`mapped`), which takes next to none.
 
 use std::borrow::Cow;
 use std::fs::{self, File};
@@ -42,8 +45,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use super::glyphs::GlyphCache;
+use mapped::Mapped;
 use names::Member;
 
+mod mapped;
 mod names;
 #[cfg(windows)]
 mod registry;
@@ -56,8 +61,8 @@ mod registry;
 /// regular.
 ///
 /// With them go the installed fonts that a character is borrowed from when
-/// these faces lack it. None of those is read, or even looked for, before a
-/// character is missing.
+/// these faces lack it. None of those is looked for before a character is
+/// missing, and they are never read into memory whole.
 ///
 /// A clone shares the files with its original instead of copying them, so
 /// one set of fonts can be read once and a clone handed to every renderer
@@ -75,10 +80,10 @@ pub struct Fonts {
 /// use lack it, in the order they are tried.
 ///
 /// To begin with this is a list of names: no file has been looked for. A
-/// font is found and read when [`Fallbacks::fonts`] first comes to it and
-/// is kept from then on, for every clone at once, since clones share what
-/// any of them has found. One that is not installed is found out to be so
-/// once, and is passed over from then on.
+/// font is found and its file mapped when [`Fallbacks::fonts`] first comes
+/// to it, and it is kept from then on, for every clone at once, since
+/// clones share what any of them has found. One that is not installed is
+/// found out to be so once, and is passed over from then on.
 #[derive(Clone)]
 pub(super) struct Fallbacks(Arc<[Fallback]>);
 
@@ -88,7 +93,7 @@ struct Fallback {
     /// installed in, or the whole path of a file elsewhere.
     file: Cow<'static, str>,
     /// The font, once it has been looked for. `None` if it is not there to
-    /// be read.
+    /// be mapped.
     font: OnceLock<Option<Font>>,
 }
 
@@ -113,43 +118,69 @@ impl Fallbacks {
     ///
     /// Each is looked for when the iteration first comes to it. A caller
     /// that stops at the first font with what it wants leaves the rest
-    /// unread, which is the point: they are large, and seldom all needed.
-    /// What a file holds is not looked at here, so it may be no font.
+    /// alone, files that are seldom all needed. What a file holds is not
+    /// looked at here, so it may be no font.
     pub fn fonts(&self) -> impl Iterator<Item = &Font> {
         let found = |fallback: &Fallback| {
             let dirs = platform::font_dirs();
-            let read = |dir: &PathBuf| Font::read(&dir.join(&*fallback.file)).ok();
-            dirs.iter().find_map(read)
+            let mapped = |dir: &PathBuf| Font::map(&dir.join(&*fallback.file)).ok();
+            dirs.iter().find_map(mapped)
         };
         let fonts = self.0.iter();
         fonts.filter_map(move |fallback| fallback.font.get_or_init(|| found(fallback)).as_ref())
     }
 }
 
-/// One face: a font file read into memory, and which of the fonts in the
+/// One face: a font file held for reading, and which of the fonts in the
 /// file the face is. A file mostly holds one font, and a collection several.
 ///
-/// Clones share the bytes. They are a `Vec` behind the `Arc`, although they
-/// never change, because that is what reading a file gives: an `Arc<[u8]>`
-/// would have each file copied once more as it is loaded.
+/// Clones share the file.
 #[derive(Clone)]
 pub(super) struct Font {
-    bytes: Arc<Vec<u8>>,
+    file: Arc<Held>,
     index: u32,
+}
+
+/// The bytes of a font file, held in one of two ways.
+enum Held {
+    /// Read into memory. They are a `Vec`, although they never change,
+    /// because that is what reading a file gives: a `[u8]` behind the `Arc`
+    /// would have each file copied once more as it is loaded.
+    Read(Vec<u8>),
+    /// Left in the file, which the system maps (see `mapped`).
+    Mapped(Mapped),
 }
 
 impl Font {
     /// Reads the file at `path`, for the first of the fonts in it.
     fn read(path: &Path) -> io::Result<Font> {
         Ok(Font {
-            bytes: Arc::new(fs::read(path)?),
+            file: Arc::new(Held::Read(fs::read(path)?)),
+            index: 0,
+        })
+    }
+
+    /// Maps the file at `path`, for the first of the fonts in it. The font
+    /// then takes next to no memory until it is drawn with and little
+    /// after, however large its file, and until it is dropped no program
+    /// can change the file.
+    ///
+    /// This is for a file on a disk that stays, as the fonts that come with
+    /// the system are. Should the disk go away, drawing with the font ends
+    /// the program, which is why a file that the user names is read.
+    fn map(path: &Path) -> io::Result<Font> {
+        Ok(Font {
+            file: Arc::new(Held::Mapped(Mapped::open(path)?)),
             index: 0,
         })
     }
 
     /// The whole file.
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        match &*self.file {
+            Held::Read(bytes) => bytes,
+            Held::Mapped(mapped) => mapped.bytes(),
+        }
     }
 
     /// Which of the fonts in the file this is, counted from zero.
@@ -638,7 +669,7 @@ pub(super) mod tests {
         /// A face whose file holds `bytes`, whether or not they are a font.
         pub fn holding(bytes: &[u8]) -> Font {
             Font {
-                bytes: Arc::new(bytes.to_vec()),
+                file: Arc::new(Held::Read(bytes.to_vec())),
                 index: 0,
             }
         }
@@ -646,7 +677,7 @@ pub(super) mod tests {
         /// The font at `index` in the same file, if the file has that many.
         pub fn numbered(&self, index: u32) -> Font {
             Font {
-                bytes: self.bytes.clone(),
+                file: self.file.clone(),
                 index,
             }
         }
@@ -932,10 +963,9 @@ pub(super) mod tests {
         let clone = fallbacks.clone();
         assert_eq!(fallbacks.fonts().count(), 1);
 
-        // What changes afterwards is not seen: neither what a file holds
-        // nor that one has come to be there. A clone has found what its
-        // original has, in the same memory.
-        folder.put("there.ttf", b"changed");
+        // A font that comes to be there afterwards is not seen, by the list
+        // or by a clone of it, which has found what its original has in
+        // the same memory.
         folder.put("late.ttf", b"late");
         for fallbacks in [&fallbacks, &clone] {
             let found: Vec<&[u8]> = fallbacks.fonts().map(Font::bytes).collect();
@@ -944,6 +974,19 @@ pub(super) mod tests {
         let (mut original, mut cloned) = (fallbacks.fonts(), clone.fonts());
         let (original, cloned) = (original.next().unwrap(), cloned.next().unwrap());
         assert!(std::ptr::eq(original.bytes(), cloned.bytes()));
+    }
+
+    #[test]
+    fn a_font_that_is_borrowed_from_takes_no_memory_for_its_file() {
+        let folder = Folder::new("mapped");
+        folder.put("lender.ttf", &blank_font(500));
+        let fallbacks = Fallbacks::at(&[folder.0.join("lender.ttf")]);
+        let font = fallbacks.fonts().next().expect("the font is there");
+        assert_eq!(font.bytes(), blank_font(500));
+        assert!(matches!(*font.file, Held::Mapped(_)));
+        // The faces of the family itself are read, as they always were.
+        let family = Fonts::from_file(&folder.0.join("lender.ttf")).unwrap();
+        assert!(matches!(*family.regular.file, Held::Read(_)));
     }
 
     #[test]
