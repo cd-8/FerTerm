@@ -83,10 +83,11 @@ use winit::window::WindowId;
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Spawn};
-use self::session::{DEFAULT_FONT_PX, Session};
+use self::session::Session;
 use self::typeface::Typeface;
 use self::window::{Request, View};
 use crate::command::Command;
+use crate::input::Keymap;
 use crate::pty::Shell;
 use crate::render::Theme;
 
@@ -95,6 +96,10 @@ const INITIAL_GRID: Size = Size::new(100, 30);
 
 /// How many lines of what scrolls off its top a pane's terminal keeps.
 const SCROLLBACK: usize = 10_000;
+
+/// The size of the terminals' text that a window starts with, in pixels per
+/// em on a display at 100% scale.
+const FONT_PX: f32 = 16.0;
 
 /// How long shell output is applied before other events get their turn.
 const SLICE: Duration = Duration::from_millis(4);
@@ -399,9 +404,9 @@ impl Ui {
         first: &mut Option<FirstShell>,
     ) -> Result<Ui, String> {
         let (typeface, theme) = (Typeface::default(), Theme::default());
-        let mut view = View::open(event_loop, typeface, DEFAULT_FONT_PX, theme, INITIAL_GRID)?;
+        let mut view = View::open(event_loop, typeface, FONT_PX, theme, INITIAL_GRID)?;
         let spawn = spawner(starter.clone(), first.take());
-        let mut session = Session::new(view.grid_size(), spawn)?;
+        let mut session = Session::new(view.grid_size(), spawn, Keymap::default(), FONT_PX)?;
         // Whatever the first shell printed before there was an event loop
         // to wake has asked for nothing, so it is looked for unasked.
         session.woken(FIRST_PANE);

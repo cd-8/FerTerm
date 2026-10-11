@@ -38,7 +38,6 @@
 //! with the focus. The font size is the window's, one for all panes.
 
 use std::mem;
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use ferterm_core::{Key, Mods, Size, Terminal};
@@ -51,6 +50,7 @@ use super::panes::{Panes, Spawn};
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
 use crate::command::{Command, Mode, ScrollAmount};
+use crate::config;
 use crate::input::{KeyPress, Keymap, Outcome};
 
 /// What a tab is called until the shell of its focused pane sets a title.
@@ -63,12 +63,8 @@ static NO_OVERLAY: Overlay = Overlay {
     prompt: None,
 };
 
-/// The font size a session starts with and `ResetFontSize` returns to, in
-/// pixels per em on a display at 100% scale.
-pub const DEFAULT_FONT_PX: f32 = 16.0;
-
-/// The sizes the font size commands stay within, and how far one of them goes.
-const FONT_PX_RANGE: RangeInclusive<f32> = 6.0..=72.0;
+/// How far one of the font size commands goes, in pixels per em on a display
+/// at 100% scale. They stay within the sizes that text can be set to.
 const FONT_PX_STEP: f32 = 1.0;
 
 /// The tabs of a window with a shell in every pane, and the state of the
@@ -99,7 +95,10 @@ pub struct Session {
     titles: Vec<String>,
     /// Something `titles` depends on may have changed since then.
     titles_stale: bool,
+    /// The font size the user has chosen, and the one `ResetFontSize`
+    /// returns to, both in pixels per em on a display at 100% scale.
     font_px: f32,
+    usual_font_px: f32,
     /// The user asked to quit.
     quit: bool,
 }
@@ -107,13 +106,16 @@ pub struct Session {
 impl Session {
     /// A session of one tab with one pane, in a window that has `grid`
     /// cells for its panes. `spawn` starts the shell of that pane, as it
-    /// will that of every pane to come. The session is in insert mode and
-    /// has the built-in bindings.
+    /// will that of every pane to come. The session is in insert mode.
+    ///
+    /// `keymap` holds the bindings the keys are matched against. `font_px`
+    /// is the font size the session starts with and `ResetFontSize` returns
+    /// to, in pixels per em on a display at 100% scale.
     ///
     /// # Errors
     ///
     /// Returns the message of `spawn` if the first shell cannot be started.
-    pub fn new(grid: Size, spawn: Spawn) -> Result<Session, String> {
+    pub fn new(grid: Size, spawn: Spawn, keymap: Keymap, font_px: f32) -> Result<Session, String> {
         let mut panes = Panes::new(spawn);
         let first = panes.start(grid)?;
         let mut session = Session {
@@ -121,13 +123,14 @@ impl Session {
             panes,
             grid,
             separators: Vec::new(),
-            keymap: Keymap::default(),
+            keymap,
             normal: None,
             overlay: Overlay::default(),
             overlay_stale: false,
             titles: Vec::new(),
             titles_stale: true,
-            font_px: DEFAULT_FONT_PX,
+            font_px,
+            usual_font_px: font_px,
             quit: false,
         };
         session.lay_out();
@@ -225,7 +228,7 @@ impl Session {
 
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
-            Command::ResetFontSize => self.set_font_px(DEFAULT_FONT_PX),
+            Command::ResetFontSize => self.set_font_px(self.usual_font_px),
 
             Command::Quit => self.quit = true,
         }
@@ -648,7 +651,8 @@ impl Session {
     }
 
     fn set_font_px(&mut self, font_px: f32) {
-        self.font_px = font_px.clamp(*FONT_PX_RANGE.start(), *FONT_PX_RANGE.end());
+        let sizes = config::Font::SIZES;
+        self.font_px = font_px.clamp(*sizes.start(), *sizes.end());
     }
 }
 
@@ -672,8 +676,13 @@ mod tests {
     /// ten cells across and three down.
     const SMALL: Size = Size::new(21, 7);
 
-    /// A session with `cmd.exe` in its one pane, and what its panes are
-    /// started with.
+    /// The font size the sessions of these tests start with.
+    const FONT_PX: f32 = 16.0;
+
+    const TO_NORMAL: Command = Command::EnterMode(Mode::Normal);
+
+    /// A session with `cmd.exe` in its one pane and the built-in bindings,
+    /// and what its panes are started with.
     fn session() -> (Session, Shells) {
         session_in(GRID)
     }
@@ -681,7 +690,8 @@ mod tests {
     /// As `session`, in a window with `grid` cells for its panes.
     fn session_in(grid: Size) -> (Session, Shells) {
         let (spawn, shells) = spawner();
-        (Session::new(grid, spawn).unwrap(), shells)
+        let session = Session::new(grid, spawn, Keymap::default(), FONT_PX);
+        (session.unwrap(), shells)
     }
 
     /// The pane the keyboard is for.
@@ -1267,7 +1277,7 @@ mod tests {
         assert_eq!(session.overlay().prompt.as_deref(), Some("/ivgGZZ"));
         assert_eq!(session.mode(), Mode::Normal);
         assert!(!session.is_over());
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX);
+        assert_eq!(session.font_px(), FONT_PX);
         // And so is text from an input method.
         session.type_text("né");
         assert_eq!(session.overlay().prompt.as_deref(), Some("/ivgGZZné"));
@@ -1440,29 +1450,82 @@ mod tests {
     #[test]
     fn font_size_commands_step_within_a_range_and_reset() {
         let (mut session, _shells) = session();
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX);
+        assert_eq!(session.font_px(), FONT_PX);
         session.execute(Command::IncreaseFontSize);
         session.execute(Command::IncreaseFontSize);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX + 2.0);
+        assert_eq!(session.font_px(), FONT_PX + 2.0);
         session.execute(Command::DecreaseFontSize);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX + 1.0);
+        assert_eq!(session.font_px(), FONT_PX + 1.0);
         session.execute(Command::ResetFontSize);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX);
+        assert_eq!(session.font_px(), FONT_PX);
 
+        // The sizes that text can be set to in the config file.
         for _ in 0..200 {
             session.execute(Command::IncreaseFontSize);
         }
-        assert_eq!(session.font_px(), *FONT_PX_RANGE.end());
+        assert_eq!(session.font_px(), 72.0);
+        assert_eq!(session.font_px(), *config::Font::SIZES.end());
         for _ in 0..200 {
             session.execute(Command::DecreaseFontSize);
         }
-        assert_eq!(session.font_px(), *FONT_PX_RANGE.start());
+        assert_eq!(session.font_px(), 6.0);
+        assert_eq!(session.font_px(), *config::Font::SIZES.start());
 
         // The keys for them work in every mode.
         session.key_press(Key::Char('0'), Mods::CTRL);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX);
+        assert_eq!(session.font_px(), FONT_PX);
         session.key_press(Key::Char('='), Mods::CTRL);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX + 1.0);
+        assert_eq!(session.font_px(), FONT_PX + 1.0);
+        close(session);
+    }
+
+    #[test]
+    fn the_font_size_a_session_is_given_is_the_one_it_starts_with_and_resets_to() {
+        let (spawn, _shells) = spawner();
+        let mut session = Session::new(GRID, spawn, Keymap::default(), 21.5).unwrap();
+        assert_eq!(session.font_px(), 21.5);
+        session.execute(Command::DecreaseFontSize);
+        session.execute(Command::DecreaseFontSize);
+        assert_eq!(session.font_px(), 19.5);
+        session.execute(Command::ResetFontSize);
+        assert_eq!(session.font_px(), 21.5);
+
+        // The limits are the same wherever it starts.
+        for _ in 0..200 {
+            session.execute(Command::IncreaseFontSize);
+        }
+        assert_eq!(session.font_px(), 72.0);
+        session.execute(Command::ResetFontSize);
+        assert_eq!(session.font_px(), 21.5);
+        close(session);
+    }
+
+    #[test]
+    fn the_keys_run_what_the_keymap_a_session_is_given_binds() {
+        let mut keymap = Keymap::new();
+        keymap
+            .bind(Mode::Insert, "ctrl+t", Command::NewTab)
+            .unwrap();
+        keymap.bind(Mode::Insert, "f2 n", TO_NORMAL).unwrap();
+        keymap.bind(Mode::Normal, "q", Command::Quit).unwrap();
+        let (spawn, _shells) = spawner();
+        let mut session = Session::new(SMALL, spawn, keymap, FONT_PX).unwrap();
+
+        press(&mut session, "ctrl+t");
+        assert_eq!(session.tab_titles().len(), 2);
+        // What only the built-in bindings bind is a key like any other,
+        // which in insert mode is the shell's.
+        press(&mut session, "ctrl+shift+space ctrl+=");
+        assert_eq!(session.mode(), Mode::Insert);
+        assert_eq!(session.font_px(), FONT_PX);
+
+        press(&mut session, "f2 n");
+        assert_eq!(session.mode(), Mode::Normal);
+        press(&mut session, "i j g g Z Z");
+        assert_eq!(session.mode(), Mode::Normal);
+        assert!(!session.is_over());
+        press(&mut session, "q");
+        assert!(session.is_over());
         close(session);
     }
 
@@ -1760,7 +1823,7 @@ mod tests {
         // Without a first shell there is no session.
         let (spawn, shells) = spawner();
         shells.fail();
-        let error = Session::new(GRID, spawn)
+        let error = Session::new(GRID, spawn, Keymap::default(), FONT_PX)
             .err()
             .expect("a session without a shell");
         assert!(error.starts_with("cannot start a shell"), "{error}");
