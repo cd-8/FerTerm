@@ -8,6 +8,7 @@ use std::{env, fs, process};
 use ferterm_core::{Cell, Cursor, Key, Mods, Size, Terminal};
 
 use super::cast;
+use super::read::tests::recording_of;
 use super::read::{Fed, Recording};
 
 /// One thing a terminal is fed.
@@ -443,4 +444,207 @@ pub(super) fn with_resizes(rng: &mut Lcg, stream: &[u8]) -> Vec<Step> {
         }
     }
     fed
+}
+
+// The tests below are of the claim the whole module rests on: a terminal
+// fed what a recording gives back ends up as the terminal that was
+// recorded. They go from what was fed to the text of a file and back, the
+// way a recorder and a reader do, without a file or a thread in between.
+
+/// Checks that claim for a terminal of `size` fed `steps`.
+fn assert_replays_as_recorded(size: Size, steps: &[Step], what: &str) {
+    let mut recording = recording_of(&file_of(size, steps));
+    assert_eq!(recording.problem(), None, "{what}");
+    assert_eq!(recording.size(), size, "{what}");
+    let replayed = rest_of(&mut recording);
+
+    // Byte for byte, with every resize between the bytes it came between.
+    assert!(
+        joined(&replayed) == joined(steps),
+        "{what}: what is read back is not what was recorded"
+    );
+    // And so the terminals are the same, in all that shows and in what
+    // only shows later.
+    let (recorded, replayed) = (outcome_of(size, steps), outcome_of(size, &replayed));
+    assert!(
+        recorded.fed == replayed.fed,
+        "{what}: the screens differ:\n{}\n----\n{}",
+        recorded.fed.screen(),
+        replayed.fed.screen()
+    );
+    assert!(
+        recorded.probed == replayed.probed,
+        "{what}: the terminals differ in what does not show at once"
+    );
+}
+
+/// Checks the claim for `stream` cut in two at every byte.
+fn assert_replays_wherever_it_is_cut(size: Size, stream: &[u8], what: &str) {
+    for cut in 0..=stream.len() {
+        let (head, tail) = stream.split_at(cut);
+        let steps = [Step::Output(head.to_vec()), Step::Output(tail.to_vec())];
+        assert_replays_as_recorded(size, &steps, &format!("{what}, cut at {cut}"));
+    }
+}
+
+#[test]
+fn a_session_replays_as_it_was_recorded_wherever_it_is_cut() {
+    let stream = session();
+    let size = Size::new(60, 16);
+    assert_replays_wherever_it_is_cut(size, &stream, "the session");
+
+    // The session did what it was written to do, so that compared
+    // something.
+    let outcome = outcome_of(size, &[Step::Output(stream)]);
+    assert_eq!(outcome.fed.title, "final title");
+    assert_eq!(outcome.fed.replies, b"\x1b[4;9R\x1b[0n\x1b[?6c");
+    assert_eq!(outcome.fed.row(15), "the end 世");
+    assert_eq!(outcome.fed.row(14), "line 40: colour");
+}
+
+#[test]
+fn a_session_replays_as_it_was_recorded_in_pieces_of_any_size_with_resizes() {
+    let stream = session();
+    for seed in 0..40 {
+        let mut rng = Lcg(seed);
+        let steps = with_resizes(&mut rng, &stream);
+        assert_replays_as_recorded(Size::new(60, 16), &steps, &format!("seed {seed}"));
+    }
+    // Byte by byte, where every character and every sequence is cut
+    // everywhere at once.
+    let steps = in_pieces(&stream, || 1);
+    assert_replays_as_recorded(Size::new(60, 16), &steps, "byte by byte");
+}
+
+#[test]
+fn random_output_replays_as_it_was_recorded() {
+    for seed in 0..60 {
+        let mut rng = Lcg(seed);
+        let stream = random_output(&mut rng, 1500);
+        let size = Size::new(1 + rng.below(40) as u16, 1 + rng.below(14) as u16);
+        let steps = with_resizes(&mut rng, &stream);
+        assert_replays_as_recorded(size, &steps, &format!("seed {seed}"));
+        let whole = [Step::Output(stream)];
+        assert_replays_as_recorded(size, &whole, &format!("seed {seed}, whole"));
+    }
+}
+
+#[test]
+fn output_that_is_not_text_replays_as_it_was_recorded() {
+    for seed in 0..40 {
+        let mut rng = Lcg(seed);
+        let stream = hostile_output(&mut rng, 300);
+        let size = Size::new(1 + rng.below(40) as u16, 1 + rng.below(14) as u16);
+        let steps = with_resizes(&mut rng, &stream);
+        assert_replays_as_recorded(size, &steps, &format!("seed {seed}"));
+        let whole = [Step::Output(stream.clone())];
+        assert_replays_as_recorded(size, &whole, &format!("seed {seed}, whole"));
+        let bytes = in_pieces(&stream, || 1);
+        assert_replays_as_recorded(size, &bytes, &format!("seed {seed}, byte by byte"));
+    }
+}
+
+#[test]
+fn output_that_is_not_text_replays_as_it_was_recorded_wherever_it_is_cut() {
+    for seed in 100..104 {
+        let mut rng = Lcg(seed);
+        let mut stream = hostile_output(&mut rng, 400);
+        // As much as can be cut at every byte in the time a test may take,
+        // from where the stream is in the middle of things.
+        stream.drain(..stream.len() - 1200);
+        let size = Size::new(30, 8);
+        assert_replays_wherever_it_is_cut(size, &stream, &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn bytes_of_no_meaning_replay_as_they_were_recorded() {
+    for seed in 0..40 {
+        let mut rng = Lcg(seed);
+        let stream: Vec<u8> = (0..4000).map(|_| rng.below(256) as u8).collect();
+        let steps = with_resizes(&mut rng, &stream);
+        assert_replays_as_recorded(Size::new(20, 6), &steps, &format!("seed {seed}"));
+    }
+    // Every byte there is, before and after every other.
+    let pairs: Vec<u8> = (0..=255_u8)
+        .flat_map(|first| (0..=255).flat_map(move |second| [first, second]))
+        .collect();
+    let mut rng = Lcg(1);
+    let steps = in_pieces(&pairs, || 1 + rng.below(7) as usize);
+    assert_replays_as_recorded(Size::new(20, 6), &steps, "every pair of bytes");
+}
+
+/// `bytes` made text the way asciinema makes text of output: with U+FFFD
+/// for whatever is not UTF-8.
+fn made_text(bytes: &[u8]) -> Step {
+    Step::Output(String::from_utf8_lossy(bytes).into_owned().into_bytes())
+}
+
+#[test]
+fn text_alone_would_not_replay_as_recorded() {
+    let size = Size::new(40, 4);
+    // What the terminal shows fed `stream`, and what it shows fed the text
+    // made of it, if that is something else.
+    let differs = |stream: &[u8]| {
+        let recorded = outcome_of(size, &[Step::Output(stream.to_vec())]);
+        let text = outcome_of(size, &[made_text(stream)]);
+        // With the bytes kept, the same stream does replay.
+        assert_replays_wherever_it_is_cut(size, stream, &String::from_utf8_lossy(stream));
+        (recorded.fed != text.fed).then_some((recorded.fed, text.fed))
+    };
+
+    // A control code of one byte, which is ignored, becomes a character.
+    let (recorded, text) = differs(b"it\x92s").unwrap();
+    assert_eq!(recorded.row(0), "its");
+    assert_eq!(text.row(0), "it\u{fffd}s");
+
+    // The byte that ends a device control string no longer ends it.
+    let (recorded, text) = differs(b"\x1bPq\x9cshown").unwrap();
+    assert_eq!(recorded.row(0), "shown");
+    assert_eq!(text.row(0), "");
+
+    // A title is cut off at a number of bytes, which are now other bytes.
+    let mut title = b"\x1b]2;".to_vec();
+    title.extend([0xff; 500]);
+    title.extend([b'a'; 700]);
+    title.push(0x07);
+    let (recorded, text) = differs(&title).unwrap();
+    assert!(recorded.title.ends_with('a') && !text.title.contains('a'));
+
+    // Bytes that are not text but are printed all the same do not differ:
+    // it is not every stream that text gets wrong.
+    assert!(differs(b"caf\xe9 \xff\xfe \xe2\x82 ok").is_none());
+
+    // Among streams of all sorts of such bytes it is most.
+    let wrong = (0..60).filter(|&seed| {
+        let stream = hostile_output(&mut Lcg(seed), 600);
+        let recorded = outcome_of(size, &[Step::Output(stream.clone())]);
+        recorded != outcome_of(size, &[made_text(&stream)])
+    });
+    assert!(wrong.count() > 30);
+}
+
+#[test]
+fn text_that_is_valid_replays_as_recorded_as_text_alone() {
+    // What asciinema plays of a recording is the text entries. For output
+    // that is UTF-8 those are all there is, however it is cut up, so its
+    // players are fed the very bytes that were recorded.
+    for seed in 0..20 {
+        let mut rng = Lcg(seed);
+        let stream = random_output(&mut rng, 800);
+        let steps = in_pieces(&stream, || 1 + rng.below(40) as usize);
+        let file = String::from_utf8(file_of(Size::new(80, 24), &steps)).unwrap();
+        assert!(!file.contains(", \"B\", "), "seed {seed}");
+        assert!(file.contains(", \"o\", "), "seed {seed}");
+    }
+    // But for a character that a resize came in the middle of: its halves
+    // are kept on their sides of the resize, as the bytes they are.
+    let steps = [
+        Step::Output(b"\xe4\xb8".to_vec()),
+        Step::Resize(Size::new(9, 9)),
+        Step::Output(b"\x96".to_vec()),
+    ];
+    let file = String::from_utf8(file_of(Size::new(80, 24), &steps)).unwrap();
+    assert!(file.contains(", \"B\", \"e4b8\"") && !file.contains(", \"o\", "));
+    assert_replays_as_recorded(Size::new(80, 24), &steps, "a character around a resize");
 }
