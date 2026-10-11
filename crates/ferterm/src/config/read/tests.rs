@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ferterm_core::Size;
 
 use super::*;
-use crate::command::{Axis, Motion};
+use crate::command::{Direction, Motion};
 use crate::config::layout::tests::every_key;
 use crate::config::settings::{Colors, Font, Shell};
 
@@ -865,19 +865,35 @@ fn bindings_and_unbindings_are_read_in_each_mode() {
         ("visual", Mode::Visual),
     ] {
         let text = format!(
-            "[keys.{table}]\n\"ctrl+w z\" = \"split_vertical\"\n\"g g\" = \"unbind\"\n\
+            "[keys.{table}]\n\"ctrl+w z\" = \"split_right\"\n\"g g\" = \"unbind\"\n\
              G = \"move_top\"\n"
         );
         assert_eq!(
             settings(&text).keys,
             [
                 binding(mode, "g g", None),
-                binding(mode, "ctrl+w z", Some(Command::Split(Axis::Vertical))),
+                binding(mode, "ctrl+w z", Some(Command::Split(Direction::Right))),
                 binding(mode, "G", Some(Command::Move(Motion::Top))),
             ],
             "{table}"
         );
     }
+}
+
+/// A file written when a command had another name is read as it was meant.
+#[test]
+fn a_command_is_bound_by_a_name_it_had_before() {
+    let text = "[keys.normal]\n\"ctrl+w z\" = \"split_vertical\"\n\
+                \"ctrl+w x\" = \"split_horizontal\"\n";
+    let on_the_right = Some(Command::Split(Direction::Right));
+    let below = Some(Command::Split(Direction::Down));
+    assert_eq!(
+        settings(text).keys,
+        [
+            binding(Mode::Normal, "ctrl+w z", on_the_right),
+            binding(Mode::Normal, "ctrl+w x", below),
+        ]
+    );
 }
 
 #[test]
@@ -975,10 +991,10 @@ fn a_binding_to_an_unknown_command_is_ignored_with_a_hint() {
         ["line 2: keys.normal.\"g x\": unknown command \"teleport\", the binding is ignored"]
     );
     assert_eq!(
-        warnings("[keys.insert]\n\"ctrl+shift+n\" = \"split_vertcal\"\n"),
+        warnings("[keys.insert]\n\"ctrl+shift+n\" = \"split_rihgt\"\n"),
         [
-            "line 2: keys.insert.\"ctrl+shift+n\": unknown command \"split_vertcal\", the binding \
-          is ignored; did you mean \"split_vertical\"?"
+            "line 2: keys.insert.\"ctrl+shift+n\": unknown command \"split_rihgt\", the binding \
+          is ignored; did you mean \"split_right\"?"
         ]
     );
     // Names are exact: lower case, with underscores.

@@ -352,7 +352,7 @@ impl Session {
             Command::ToggleRecording => self.toggle_recording(),
             Command::PlayRecording => self.choose_recording(),
 
-            Command::Split(axis) => self.change(|tabs, new| tabs.split(axis, new)),
+            Command::Split(direction) => self.change(|tabs, new| tabs.split(direction, new)),
             Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
             Command::ClosePane => self.change(|tabs, _| {
                 let focused = tabs.focused();
@@ -645,9 +645,10 @@ impl Session {
     /// follows from the [`Change`] it returns:
     ///
     /// - A pane that was added gets a shell, in a terminal the size of the
-    ///   cells it takes. If the window has no room for it, or the shell
-    ///   cannot be started, which is noted on stderr, the operation is
-    ///   taken back: the model is as it was, and nothing else happens.
+    ///   cells it takes. If the window has no room for it, or not for both
+    ///   it and the pane it was split off, or the shell cannot be started,
+    ///   which is noted on stderr, the operation is taken back: the model
+    ///   is as it was, and nothing else happens.
     /// - The shells of the panes that left are ended, without waiting for
     ///   them to be gone. If one of them was being recorded, a notice says
     ///   where its recording is.
@@ -669,7 +670,7 @@ impl Session {
         let (tab, focused) = (self.tabs.active(), self.tabs.focused());
         let change = operation(&mut self.tabs, self.panes.next_id());
         if let Some(new) = change.opened
-            && !self.start(new, source)
+            && !self.start(new, change.divided, source)
         {
             // Closing the pane puts back all that a split changed. After a
             // new tab it leaves the tab next to it on show, which need not
@@ -710,11 +711,16 @@ impl Session {
 
     /// Starts `new`, a pane that the model has just been given, with what
     /// `source` says feeds its terminal, at the size of the cells the pane
-    /// takes. Returns false if there is to be no such pane: the window has
-    /// no room for it, or its shell cannot be started, which is noted on
-    /// stderr.
-    fn start(&mut self, new: PaneId, source: Source<'_>) -> bool {
-        let Some(area) = self.tabs.layout(self.grid).area(new) else {
+    /// takes. `divided` is the pane it was split off, if it was split off
+    /// one. Returns false if there is to be no such pane: the window has no
+    /// room for it, or has room for only one of the two, or its shell
+    /// cannot be started, which is noted on stderr.
+    fn start(&mut self, new: PaneId, divided: Option<PaneId>, source: Source<'_>) -> bool {
+        let layout = self.tabs.layout(self.grid);
+        // Of two halves it has no room for, the model shows the one above
+        // or on the left, and that can be the new pane.
+        let beside = divided.is_none_or(|pane| layout.area(pane).is_some());
+        let Some(area) = layout.area(new).filter(|_| beside) else {
             return false;
         };
         match self.panes.start(area.size(), source) {
@@ -925,8 +931,7 @@ mod tests {
     use super::super::pane::tests::{TIMEOUT, rows, screen};
     use super::super::panes::tests::{Shells, spawner};
     use super::*;
-    use crate::command::Axis::{Horizontal, Vertical};
-    use crate::command::Direction::{Left, Right, Up};
+    use crate::command::Direction::{Down, Left, Right, Up};
     use crate::command::Motion;
     use std::time::Instant;
 
@@ -1043,8 +1048,8 @@ mod tests {
     /// (2, 1) and in pane 2 at (1, 0).
     fn three_panes() -> (Session, Shells) {
         let (mut session, shells) = session_in(SMALL);
-        session.execute(Command::Split(Vertical));
-        session.execute(Command::Split(Horizontal));
+        session.execute(Command::Split(Right));
+        session.execute(Command::Split(Down));
         for (number, text) in [(0, "abc"), (1, "hello\r\nxy"), (2, "q")] {
             let terminal = pane_of(&mut session, number).terminal_mut();
             terminal.advance(text.as_bytes());
@@ -1986,9 +1991,40 @@ mod tests {
     }
 
     #[test]
+    fn a_split_puts_the_new_pane_on_the_side_asked_for() {
+        // In `SMALL`, each half is ten cells across or three down.
+        let beside = |left: &str, right: &str| -> Vec<String> {
+            vec![format!("{}|{}", left.repeat(10), right.repeat(10)); 7]
+        };
+        let stacked = |upper: &str, lower: &str| -> Vec<String> {
+            let rows = [upper, upper, upper, "-", lower, lower, lower];
+            rows.map(|mark| mark.repeat(21)).to_vec()
+        };
+        let sides = [
+            (Left, beside("1", "0")),
+            (Down, stacked("0", "1")),
+            (Up, stacked("1", "0")),
+            (Right, beside("0", "1")),
+        ];
+        for (direction, expected) in sides {
+            let (mut session, _shells) = session_in(SMALL);
+            print(&mut session, "old");
+            session.execute(Command::Split(direction));
+            assert_eq!(drawn(&mut session), expected, "{direction:?}");
+            // The keyboard is in the new pane, whichever side that is on,
+            // and the pane it was split off has kept its shell.
+            assert_eq!(focused(&mut session), Some(1), "{direction:?}");
+            assert_eq!(session.mode(), Mode::Insert, "{direction:?}");
+            assert_eq!(rows(pane(&session))[0], "", "{direction:?}");
+            assert_eq!(rows(pane_of(&mut session, 0))[0], "old", "{direction:?}");
+            close(session);
+        }
+    }
+
+    #[test]
     fn what_is_typed_reaches_the_focused_pane_and_no_other() {
         let (mut session, shells) = session();
-        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Right));
         type_line(&mut session, "echo right-1");
         wait_for_line(&mut session, &shells, "right-1");
 
@@ -2063,7 +2099,7 @@ mod tests {
         for line in 0..30 {
             print(&mut session, &format!("l-{line}\r\n"));
         }
-        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Right));
         print(&mut session, "one\r\ntwo");
         session.execute(Command::FocusPane(Left));
         assert_eq!(top_row(&session), "l-24");
@@ -2141,7 +2177,7 @@ mod tests {
     #[test]
     fn a_shell_that_exits_closes_its_pane_wherever_the_focus_is() {
         let (mut session, shells) = session();
-        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Right));
         type_line(&mut session, "exit");
         let closed = |pane: u32| move |session: &mut Session| !is_open(session, pane);
         pump_until(&mut session, &shells, "the pane to close", closed(1));
@@ -2159,7 +2195,7 @@ mod tests {
 
         // A shell that exits while the keyboard is elsewhere: the focus
         // stays, and normal mode keeps what it has.
-        session.execute(Command::Split(Horizontal));
+        session.execute(Command::Split(Down));
         type_line(&mut session, "exit");
         session.execute(Command::FocusPane(Up));
         session.execute(Command::EnterMode(Mode::Visual));
@@ -2173,7 +2209,7 @@ mod tests {
     fn a_split_that_the_window_has_no_room_for_does_not_happen() {
         // Three rows: a pane, a line, a pane.
         let (mut session, _shells) = session_in(Size::new(20, 3));
-        session.execute(Command::Split(Horizontal));
+        session.execute(Command::Split(Down));
         let two = [
             "00000000000000000000",
             "--------------------",
@@ -2186,30 +2222,60 @@ mod tests {
         assert_eq!(drawn(&mut session), two);
         assert_eq!(session.mode(), Mode::Normal);
         press(&mut session, "v");
-        session.execute(Command::Split(Horizontal));
-        assert_eq!(drawn(&mut session), two);
-        assert_eq!(focused(&mut session), Some(1));
-        assert_eq!(session.mode(), Mode::Visual);
-        assert_eq!(session.panes.next_id(), PaneId(2));
+        // Nor above the pane, where the new one would have its row and
+        // leave it none.
+        for direction in [Down, Up] {
+            session.execute(Command::Split(direction));
+            assert_eq!(drawn(&mut session), two, "{direction:?}");
+            assert_eq!(focused(&mut session), Some(1), "{direction:?}");
+            assert_eq!(session.mode(), Mode::Visual, "{direction:?}");
+            assert_eq!(session.panes.next_id(), PaneId(2), "{direction:?}");
+        }
 
         // Side by side there is room.
-        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Right));
         assert_eq!(drawn(&mut session)[2], "1111111111|222222222");
         assert_eq!(session.mode(), Mode::Insert);
         close(session);
     }
 
     #[test]
+    fn a_pane_too_narrow_to_divide_is_not_split_to_either_side() {
+        // Two columns are a pane and a line, with none left for a second
+        // pane, on whichever side of the first it would go.
+        let (mut session, _shells) = session_in(Size::new(2, 4));
+        press(&mut session, "ctrl+shift+space");
+        for direction in [Left, Right] {
+            session.execute(Command::Split(direction));
+            assert_eq!(drawn(&mut session), ["00"; 4], "{direction:?}");
+            assert_eq!(focused(&mut session), Some(0), "{direction:?}");
+            assert_eq!(session.mode(), Mode::Normal, "{direction:?}");
+            assert_eq!(session.panes.next_id(), PaneId(1), "{direction:?}");
+        }
+        // Up and down there is room for two.
+        session.execute(Command::Split(Up));
+        assert_eq!(drawn(&mut session), ["11", "11", "--", "00"]);
+        assert_eq!(focused(&mut session), Some(1));
+
+        // And in three columns for two side by side.
+        session.resize(Size::new(3, 4));
+        session.execute(Command::Split(Left));
+        assert_eq!(drawn(&mut session), ["2|1", "2|1", "---", "000"]);
+        assert_eq!(focused(&mut session), Some(2));
+        close(session);
+    }
+
+    #[test]
     fn a_shell_that_cannot_be_started_leaves_everything_as_it_was() {
         let (mut session, shells) = session_in(SMALL);
-        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Right));
         print(&mut session, "one two");
         session.execute(Command::FocusPane(Left));
         press(&mut session, "ctrl+shift+space v");
         let before = (drawn(&mut session), session.overlay().clone());
 
         shells.fail();
-        for command in [Command::Split(Vertical), Command::Split(Horizontal)] {
+        for command in [Left, Down, Up, Right].map(Command::Split) {
             session.execute(command);
             let after = (drawn(&mut session), session.overlay().clone());
             assert_eq!(after, before, "{command:?}");
@@ -2232,7 +2298,7 @@ mod tests {
     #[test]
     fn a_pane_without_room_in_the_window_is_left_out_and_keeps_its_size() {
         let (mut session, _shells) = session_in(SMALL);
-        session.execute(Command::Split(Horizontal));
+        session.execute(Command::Split(Down));
         let both = [
             "000000000000000000000",
             "000000000000000000000",
@@ -2349,7 +2415,7 @@ mod tests {
         assert_eq!(tabs(&mut session), named(["build", "logs"], 1));
 
         // A shell that has set no title leaves the program's name.
-        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Right));
         assert_eq!(tabs(&mut session), named(["build", "FerTerm"], 1));
         press(&mut session, "ctrl+shift+space ctrl+w h");
         assert_eq!(tabs(&mut session), named(["build", "logs [NORMAL]"], 1));
@@ -2463,7 +2529,7 @@ mod tests {
     #[test]
     fn what_a_shell_prints_changes_no_pane_and_no_tab() {
         let (mut session, _shells) = session_in(SMALL);
-        session.execute(Command::Split(Vertical));
+        session.execute(Command::Split(Right));
         session.execute(Command::NewTab);
         session.execute(Command::PreviousTab);
         let before = (tabs(&mut session), drawn(&mut session));

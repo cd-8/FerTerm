@@ -182,7 +182,7 @@ fn a_tab_says_that_a_pane_of_it_is_recorded_wherever_its_focus_is() {
     // Nothing the shells print is applied here, so no shell has called
     // itself anything.
     let (mut session, _shells, dir) = recording_session_in(SMALL);
-    session.execute(Command::Split(Vertical));
+    session.execute(Command::Split(Right));
     // Pane 1, the one on the right, is recorded.
     session.execute(RECORD);
     assert_eq!(
@@ -244,7 +244,7 @@ fn the_size_in_the_title_grows_with_what_is_recorded() {
 #[test]
 fn closing_a_pane_that_is_recorded_says_where_its_recording_is() {
     let (mut session, shells, dir) = recording_session_in(SMALL);
-    session.execute(Command::Split(Vertical));
+    session.execute(Command::Split(Right));
     session.execute(RECORD);
     type_line(&mut session, "echo kept-4");
     wait_for_line(&mut session, &shells, "kept-4");
@@ -266,7 +266,7 @@ fn closing_a_pane_that_is_recorded_says_where_its_recording_is() {
 #[test]
 fn a_shell_that_exits_while_it_is_recorded_leaves_a_whole_recording() {
     let (mut session, shells, dir) = recording_session_in(SMALL);
-    session.execute(Command::Split(Vertical));
+    session.execute(Command::Split(Right));
     session.execute(RECORD);
     type_line(&mut session, "exit");
     let closed = |session: &mut Session| !is_open(session, 1);
@@ -291,7 +291,7 @@ fn a_session_that_ends_completes_the_recordings_of_all_its_panes() {
     type_line(&mut session, "echo second-6");
     wait_for_line(&mut session, &shells, "second-6");
     // One that was stopped a moment ago, and may not be complete yet.
-    session.execute(Command::Split(Vertical));
+    session.execute(Command::Split(Right));
     session.execute(RECORD);
     session.execute(RECORD);
 

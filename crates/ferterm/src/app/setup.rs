@@ -309,7 +309,7 @@ mod tests {
     use super::super::hints;
     use super::super::strip::tests::{font_file, usual_fonts};
     use super::*;
-    use crate::command::{Axis, Command, Mode, Motion, ScrollAmount};
+    use crate::command::{Command, Direction, Mode, Motion, ScrollAmount};
     use crate::input::{KeyPress, Outcome};
     use crate::render::{Canvas, Renderer};
 
@@ -1055,7 +1055,7 @@ mod tests {
         let top = runs(Command::Move(Motion::Top));
         assert_eq!(typed(&mut keymap, Mode::Normal, "g g"), top);
         assert_eq!(typed(&mut keymap, Mode::Normal, "Z Z"), runs(Command::Quit));
-        let split = runs(Command::Split(Axis::Vertical));
+        let split = runs(Command::Split(Direction::Right));
         assert_eq!(typed(&mut keymap, Mode::Normal, "ctrl+w v"), split);
     }
 

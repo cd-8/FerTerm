@@ -70,7 +70,7 @@ fn the_chord_of_insert_mode_labels_the_pane_and_a_label_copies_its_hint() {
     print(&mut session, FOUND);
     assert!(nothing_is_up(&mut session));
 
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["a", "s"]);
     // The mode is what it was, and what is typed now is keys.
     assert_eq!(session.mode(), Mode::Insert);
@@ -256,7 +256,7 @@ fn escape_leaves_hint_mode_and_nothing_else() {
 fn backspace_takes_a_key_back_and_then_leaves_hint_mode() {
     let (mut session, _shells) = session_with_keys("asd");
     print(&mut session, "x/f0\r\nx/f1\r\nx/f2\r\nx/f3\r\nx/f4");
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["dd", "ds", "da", "s", "a"]);
     press(&mut session, "d");
     assert_eq!(labels(&mut session), ["dd", "ds", "da"]);
@@ -281,7 +281,7 @@ fn session_with_keys(keys: &str) -> (Session, Shells) {
 fn the_labels_are_made_of_the_keys_a_session_is_given() {
     let (mut session, _shells) = session_with_keys("jk");
     print(&mut session, FOUND);
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["j", "k"]);
     press(&mut session, "a s k");
     assert_eq!(clipboard(), "src/main.rs:12:5");
@@ -292,7 +292,7 @@ fn the_labels_are_made_of_the_keys_a_session_is_given() {
 fn text_that_is_not_a_key_press_goes_nowhere_while_labels_are_up() {
     let (mut session, shells) = session();
     print(&mut session, FOUND);
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     let before = session.overlay().clone();
     // What an input method commits, and an accent with a letter.
     session.type_text("s");
@@ -314,7 +314,7 @@ fn text_that_is_not_a_key_press_goes_nowhere_while_labels_are_up() {
 fn where_there_is_nothing_to_label_the_user_is_told_and_no_key_is_taken() {
     let (mut session, shells) = session();
     print(&mut session, "plain words\r\n");
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert!(nothing_is_up(&mut session));
     assert_eq!(
         notice(&mut session),
@@ -362,7 +362,7 @@ fn an_address_that_is_not_opened_is_told_and_hint_mode_is_over() {
 fn output_while_labels_are_up_has_them_found_again() {
     let (mut session, _shells) = session();
     print(&mut session, FOUND);
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["a", "s"]);
 
     // Something more below: it is the nearest to the bottom now.
@@ -373,7 +373,7 @@ fn output_while_labels_are_up_has_them_found_again() {
 
     // A screen that is cleared has nothing left to label: hint mode is
     // over, and the keys are what they were.
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session).len(), 3);
     print(&mut session, "\x1b[2J");
     assert!(nothing_is_up(&mut session));
@@ -389,7 +389,7 @@ fn what_a_shell_prints_while_labels_are_up_is_labelled_as_it_arrives() {
     type_line(&mut session, "echo started-6");
     wait_for_line(&mut session, &shells, "started-6");
     type_line(&mut session, "echo see docs/NEW-6.md");
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     let before = labels(&mut session).len();
     assert!(before > 0);
     // The echo arrives, and the path in it has a label.
@@ -405,7 +405,7 @@ fn what_a_shell_prints_while_labels_are_up_is_labelled_as_it_arrives() {
 fn keys_typed_towards_a_label_survive_output_that_changes_no_label() {
     let (mut session, _shells) = session_with_keys("asd");
     print(&mut session, "x/f0\r\nx/f1\r\nx/f2\r\nx/f3\r\nx/f4\r\n");
-    press(&mut session, "ctrl+shift+h d");
+    press(&mut session, "ctrl+shift+f d");
     assert_eq!(labels(&mut session), ["dd", "ds", "da"]);
     print(&mut session, "plain words\r\n");
     assert_eq!(labels(&mut session), ["dd", "ds", "da"]);
@@ -413,7 +413,7 @@ fn keys_typed_towards_a_label_survive_output_that_changes_no_label() {
     assert_eq!(clipboard(), "x/f1");
 
     // Output that gives the things other labels starts the user over.
-    press(&mut session, "ctrl+shift+h d");
+    press(&mut session, "ctrl+shift+f d");
     assert_eq!(labels(&mut session), ["dd", "ds", "da"]);
     print(&mut session, "x/f5\r\n");
     assert_eq!(labels(&mut session), ["ds", "da", "sd", "ss", "sa", "a"]);
@@ -426,7 +426,7 @@ fn keys_typed_towards_a_label_survive_output_that_changes_no_label() {
 fn a_window_of_another_size_has_the_labels_found_again() {
     let (mut session, _shells) = session();
     print(&mut session, FOUND);
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["a", "s"]);
     // Thirty columns: a terminal cuts its lines to the width it is
     // given, and the path was beyond that. The address is what is left.
@@ -438,7 +438,7 @@ fn a_window_of_another_size_has_the_labels_found_again() {
     assert_eq!(clipboard(), "https://example.com/E0425");
 
     // No columns to speak of: nothing is left, and hint mode is over.
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["a"]);
     session.resize(Size::new(3, 10));
     assert!(nothing_is_up(&mut session));
@@ -450,7 +450,7 @@ fn a_window_of_another_size_has_the_labels_found_again() {
 fn labels_are_over_the_pane_with_the_focus_and_do_not_follow_it() {
     let (mut session, _shells) = three_panes();
     print(&mut session, "\r\na/b");
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     // The panes on show, each with how many labels are over it.
     let labelled = |session: &mut Session| -> Vec<(u32, usize)> {
         let panes = session.scene(true).0;
@@ -474,12 +474,12 @@ fn labels_are_over_the_pane_with_the_focus_and_do_not_follow_it() {
     // tab, a shell that exits.
     session.execute(Command::NewTab);
     print(&mut session, "c/d");
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["a"]);
     session.select_tab(0);
     assert!(nothing_is_up(&mut session));
     assert_eq!(labelled(&mut session), [(0, 0), (2, 0)]);
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["a"]);
     session.change(|tabs, _| tabs.close(PaneId(2)));
     assert!(nothing_is_up(&mut session));
@@ -503,9 +503,9 @@ fn the_chord_opens_the_palette_in_every_mode_and_enter_runs_the_command_there() 
     assert_eq!(session.overlay().cursor, Some((1, 0)));
 
     // From insert mode: a split, which puts the keyboard in the new pane.
-    press(&mut session, "s p l i t _ v");
-    assert_eq!(query(&mut session), "split_v");
-    assert_eq!(listed(&mut session), ["split_vertical"]);
+    press(&mut session, "s p l i t _ r");
+    assert_eq!(query(&mut session), "split_r");
+    assert_eq!(listed(&mut session), ["split_right"]);
     assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
     press(&mut session, "enter");
     assert!(nothing_is_up(&mut session));
@@ -589,7 +589,7 @@ fn while_the_palette_is_up_every_key_is_its_own() {
     // palette among them, and chords do nothing.
     press(
         &mut session,
-        "i v : Z Z ctrl+= ctrl+w ctrl+shift+p ctrl+shift+h",
+        "i v : Z Z ctrl+= ctrl+w ctrl+shift+p ctrl+shift+f",
     );
     assert_eq!(query(&mut session), "iv:ZZ");
     assert_eq!(session.mode(), Mode::Normal);
@@ -719,7 +719,7 @@ fn a_command_from_elsewhere_takes_down_what_is_up() {
     assert!(nothing_is_up(&mut session));
     assert_eq!(session.active_tab(), 1);
     session.select_tab(0);
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["a", "s"]);
     session.execute(Command::IncreaseFontSize);
     assert!(nothing_is_up(&mut session));
@@ -795,7 +795,7 @@ fn a_notice_is_shown_with_what_is_up_and_the_next_key_is_still_its_own() {
     assert!(notice(&mut session).is_empty());
     assert_eq!(query(&mut session), "q");
 
-    press(&mut session, "esc ctrl+shift+h");
+    press(&mut session, "esc ctrl+shift+f");
     session.notify(lines(["something else"]));
     assert_eq!(labels(&mut session), ["a", "s"]);
     press(&mut session, "s");
@@ -808,7 +808,7 @@ fn a_notice_is_shown_with_what_is_up_and_the_next_key_is_still_its_own() {
 fn the_overlay_is_worked_out_again_only_when_a_key_or_the_terminal_changed_it() {
     let (mut session, _shells) = session();
     print(&mut session, FOUND);
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     let before = session.overlay().clone();
     // The terminal changes behind the session's back: nothing has told
     // it, so it hands out what it has.
