@@ -3,6 +3,7 @@
 mod cast;
 mod json;
 mod read;
+mod write;
 
 #[cfg(test)]
 mod tests;
