@@ -73,7 +73,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 
 ## Budgets (starting proposals, to be measured)
 
-- Startup under about 50 ms to a usable window.
+- Startup: the first picture within about 80 ms of launch. The 50 ms first proposed is below what the process, `winit`'s event loop and showing a window take on the development machine (about 55 ms), and what is measured was accepted as it is.
 - Idle: zero CPU and under about 30 MB with 10,000 lines of scrollback.
 - Release binary under about 5 MB.
 - Input latency tracked at p99 from key press to pixel.
@@ -104,9 +104,9 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Frame: an overlay for the mode's cursor, highlights and a prompt line.
   - [x] App: normal and visual mode with their cursor and motions, yank, paste, search.
 - [x] **Title strip.** The window's own strip in place of the system title bar: title, window buttons, dragging and resizing, and padding around the text.
-- [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
+- [x] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
   - [x] Font memory: a face costs its file, not a parsed copy of every glyph; the glyph cache is bounded.
-  - [ ] Start-up time, against the 50 ms budget. Measured from launch on the development machine: the first picture is on the screen after about 80 ms (it was about 105) and the prompt after about 110. About 55 ms of that is the process starting, `winit`'s event loop and window, and showing the window. Left to try: show the window before activating it, load `shell32` and `ole32` late, read the fonts once.
+  - [x] Start-up time. Measured from launch on the development machine: the first picture is on the screen after about 80 ms (it was about 105) and the prompt after about 110. About 55 ms of that is the process starting, `winit`'s event loop and window, and showing the window. Accepted as it is. Not tried, should it matter again: show the window before activating it, load `shell32` and `ole32` late, read the fonts once.
   - [x] Scrollback memory: history is kept as text and runs of cells that look alike, not as rows of cells. 10,000 lines of ordinary output cost about 0.6 MB (16.5 MB before), and a pane with a full scrollback idles at about 10 MB.
   - [x] Pixel memory: the picture is held once, in the window surface's own pixels, and a key press presents only what it changed.
 - [x] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
@@ -126,7 +126,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Record and play back: a command starts and stops recording to a file, shown in the title strip while it runs; a player pane replays a file with pause, speed and seeking. Until the core item above is in, a recording started in the middle of a session plays from a blank screen.
   - [ ] Restore after restart, opt-in: scrollback comes back with a fresh shell under it. Processes are not restored.
   - Rules: off by default; keystrokes are never recorded; the log has a size cap; writing happens off the main thread; no cost while off. Seeking replays from the start, with in-memory checkpoints only if that proves slow. No snapshots of internal state on disk. Look at the asciinema format first.
-- [ ] **M9 Linux and macOS.** POSIX PTY, font discovery, packaging.
+- [ ] **M9 Linux and macOS.** POSIX PTY, font discovery, packaging. Put off for now: not to be started until it is asked for.
 
 ## Working agreements
 
