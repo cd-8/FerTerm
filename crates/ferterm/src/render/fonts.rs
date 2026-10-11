@@ -1,6 +1,26 @@
 //! Where font files come from: a path the caller names, a family looked for
 //! by its name among the installed fonts, or the platform's usual monospace
 //! family.
+//!
+//! How a family is found by its name, all of it private to this module:
+//!
+//! - Which family a font is of is what its own file says (`names`). The
+//!   name of a file says nothing reliable, and the names that an operating
+//!   system lists its fonts under are not family names.
+//! - Asking a file means opening it, and that is what a search costs. On
+//!   the machine this was written on, with 476 font files, it took 40
+//!   microseconds a file, and more than 5 milliseconds for a file that had
+//!   not been opened in a while: 20 milliseconds for them all at best, and
+//!   2.6 seconds at worst. So each platform says which files are worth
+//!   asking (`platform::candidates`). Windows keeps a list to go by, which
+//!   brings a search down to the few files of the family.
+//! - Where there is such a list, a family that is not on it is not looked
+//!   for anywhere else. To be told at once that a family is not installed,
+//!   every time the program starts with a font that is not there, is worth
+//!   more than finding the rare family that is listed under another name.
+//! - A family has a font for each of four styles at most. Each font says
+//!   itself whether it is the bold or the italic one, and where several
+//!   claim one style, the one meant is told by its weight.
 
 use std::fs::{self, File};
 use std::io;
@@ -10,6 +30,8 @@ use std::sync::Arc;
 use names::Member;
 
 mod names;
+#[cfg(windows)]
+mod registry;
 
 /// The font files to draw with, read into memory.
 ///
@@ -232,6 +254,9 @@ fn is_font_file(path: &Path) -> bool {
 
 /// Every file in `dirs` and in the directories inside them, however deep.
 /// A directory that cannot be read has none.
+///
+/// On Windows only the tests look for fonts this way.
+#[cfg(any(not(windows), test))]
 fn files_under(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut unread = dirs.to_vec();
@@ -300,18 +325,25 @@ mod platform {
 
     /// Fonts installed for everyone, then those installed for this user only.
     pub fn font_dirs() -> Vec<PathBuf> {
-        let windows =
-            std::env::var_os("WINDIR").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
-        let mut dirs = vec![windows.join("Fonts")];
+        let mut dirs = vec![shared_dir()];
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
             dirs.push(PathBuf::from(local_app_data).join(r"Microsoft\Windows\Fonts"));
         }
         dirs
     }
 
-    /// Every installed font file, whatever the family.
-    pub fn candidates(_family: &str) -> Vec<PathBuf> {
-        files_under(&font_dirs())
+    /// Where the fonts installed for everyone are.
+    fn shared_dir() -> PathBuf {
+        let windows =
+            std::env::var_os("WINDIR").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
+        windows.join("Fonts")
+    }
+
+    /// The font files that Windows lists under the name of `family`, which
+    /// are a few of the hundreds that are installed. A family that Windows
+    /// lists under some other name has none, and is not found.
+    pub fn candidates(family: &str) -> Vec<PathBuf> {
+        registry::files_listed_as(family, &shared_dir())
     }
 }
 
@@ -732,5 +764,28 @@ pub(super) mod tests {
             panic!("found a family that nobody makes");
         };
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// The way that the other platforms look for a family, tried on the
+    /// fonts of Windows: every font file there is gets asked.
+    #[cfg(windows)]
+    #[test]
+    fn asking_every_font_file_finds_what_the_list_of_windows_does() {
+        let Some(listed) = installed("Consolas") else {
+            return;
+        };
+        let files = files_under(&platform::font_dirs());
+        let asked = Fonts::family_among(files, "Consolas").unwrap();
+        let faces = |fonts: &Fonts| {
+            let Fonts {
+                regular,
+                bold,
+                italic,
+                bold_italic,
+            } = fonts.clone();
+            [Some(regular), bold, italic, bold_italic].map(|face| face.map(|face| styles(&face)))
+        };
+        assert_eq!(asked.regular.bytes(), listed.regular.bytes());
+        assert_eq!(faces(&asked), faces(&listed));
     }
 }
