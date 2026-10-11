@@ -299,13 +299,14 @@ impl Palette {
     /// Scrolls the rows on show by the least that has the selected entry
     /// among them and no row empty that an entry could fill.
     fn follow(&mut self) {
-        // The furthest down the first row can be with every row filled,
-        // and the furthest up with the selected entry on the last row.
-        let filled = self.listed.len().saturating_sub(self.height);
-        let lowest = (self.selected + 1).saturating_sub(self.height);
-        // Nor is the selected entry above the first row. With no row on
-        // show at all, that is the limit which holds.
-        self.top = self.top.min(filled).max(lowest).min(self.selected);
+        // The entry on the first row is no later in the list than leaves
+        // every row filled, and no earlier than has the selected entry on
+        // the last row.
+        let latest = self.listed.len().saturating_sub(self.height);
+        let earliest = (self.selected + 1).saturating_sub(self.height);
+        // Nor is it later than the selected entry, which is all that holds
+        // when no row is on show.
+        self.top = self.top.min(latest).max(earliest).min(self.selected);
     }
 }
 
