@@ -83,7 +83,8 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 - **Insert** (default): every key goes to the shell.
 - **Normal**: entered with Ctrl+Shift+Space (rebindable; Esc is not used because programs in the shell need it). `hjkl` moves through scrollback, `v` selects, `y` copies, `/` searches, and a `Ctrl+w` prefix handles splits and pane focus.
 - **Visual**: normal mode with a selection.
-- **Hints** (`f` to copy, `F` to open; `ctrl+shift+h` and `ctrl+shift+o` from insert mode): every address, path and hash the pane shows gets a short label, and typing a label picks it. Only `http` and `https` addresses are ever opened.
+- **Panes**, in every mode: `ctrl+shift+h`, `j`, `k` and `l` split the focused pane with the new one on the left, below, above and on the right, and `alt+h`, `j`, `k` and `l` move the focus that way. In insert mode those four `alt` keys therefore do not reach the shell, unless they are unbound. A click in a pane gives it the focus: that is all the mouse does inside the terminal.
+- **Hints** (`f` to copy, `F` to open; `ctrl+shift+f` and `ctrl+shift+o` from insert mode): every address, path and hash the pane shows gets a short label, and typing a label picks it. Only `http` and `https` addresses are ever opened.
 - **Command palette** (`:`, or `ctrl+shift+p` from any mode): every command with its description and keys, filtered by typing.
 - **Recording** (`ctrl+shift+r`, or `R` in normal mode): starts recording the focused pane to a file, and stops it. `r` in normal mode lists the recordings and plays the chosen one in a new tab; `--play <file>` starts with one. The pane that plays has no shell: its insert-mode keys are the player's (Space, the arrows, `0` to `9`, `$`, `+` and `-`, `q`), and normal mode works in it as in any pane.
 - The search prompt, hints, the palette, the list of recordings and the player's keys are not modes of the keymap: while one is up it takes the keys, and the mode beneath is untouched.
@@ -129,7 +130,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - Rules: off by default; keystrokes are never recorded; the log has a size cap; writing happens off the main thread; no cost while off. Seeking replays from the start, with in-memory checkpoints only if that proves slow. No snapshots of internal state on disk. Look at the asciinema format first.
 - [ ] **M9 Linux and macOS.** POSIX PTY, font discovery, packaging. Put off for now: not to be started until it is asked for.
 - [ ] **M10 Panes by direction, clicks, and characters the font lacks.** Asked for after the first days of use.
-  - [ ] Panes: `ctrl+shift+h`, `j`, `k` and `l` split the focused pane with the new one on that side, and `alt+h`, `j`, `k` and `l` move the focus that way, in every mode. A click in a pane gives it the focus. Copying a hint from insert mode moves off `ctrl+shift+h`, to `ctrl+shift+f`.
+  - [x] Panes: `ctrl+shift+h`, `j`, `k` and `l` split the focused pane with the new one on that side, and `alt+h`, `j`, `k` and `l` move the focus that way, in every mode. A click in a pane gives it the focus. Copying a hint from insert mode moves off `ctrl+shift+h`, to `ctrl+shift+f`.
   - [ ] Glyphs: a character the font lacks is drawn from another installed font, which is looked for when the character is first shown, in place of the missing-glyph box. Programs such as Claude Code draw much of their screen with such characters. The lines and blocks that have to join from one cell to the next are drawn by code where the fonts do not make them join.
 
 ## Working agreements
