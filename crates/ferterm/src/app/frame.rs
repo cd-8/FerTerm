@@ -35,8 +35,9 @@ use self::shown::{Painter, Scratch, Shown};
 use super::area::Area;
 use super::pane::PaneId;
 use super::strip::{Button, Look, Strip};
+use super::typeface::Typeface;
 pub use crate::render::HighlightKind;
-use crate::render::{Canvas, Fonts, Renderer, Theme};
+use crate::render::{Canvas, Renderer, Theme};
 
 /// One pane as the picture should show it, apart from what is in its
 /// terminal.
@@ -126,7 +127,10 @@ pub struct Pixels<'a> {
 ///
 /// The setters do nothing when given what the frame already has.
 pub struct Frame {
+    /// Draws the terminals' text, and holds the theme.
     renderer: Renderer,
+    /// The font of that text, for a renderer of another size.
+    typeface: Typeface,
     strip: Strip,
     /// Where the strip and the cells are in a picture of this size.
     layout: Layout,
@@ -161,21 +165,22 @@ pub struct Frame {
 
 impl Frame {
     /// A frame for a picture of no size yet, on a display of the given
-    /// scale, where 1.0 is 100%. Its terminals are drawn in the system's
-    /// monospace font at `font_px` pixels per em at 100% scale, and so at
-    /// more on a display of a larger scale. Give it a size with
-    /// [`Frame::resize`].
+    /// scale, where 1.0 is 100%. All of its text is drawn in `typeface` and
+    /// everything in the colours of `theme`. Its terminals are drawn at
+    /// `font_px` pixels per em at 100% scale, and so at more on a display
+    /// of a larger scale. Give it a size with [`Frame::resize`].
     ///
     /// # Errors
     ///
-    /// Fails if no monospace font this program knows of is installed, or the
-    /// one found cannot be used.
-    pub fn new(font_px: f32, scale: f64) -> io::Result<Frame> {
-        let renderer = renderer(font_px, scale)?;
-        let strip = Strip::new(scale, renderer.theme())?;
+    /// Fails if the files of the typeface cannot be read, or the font in
+    /// them cannot be used.
+    pub fn new(typeface: Typeface, font_px: f32, theme: Theme, scale: f64) -> io::Result<Frame> {
+        let strip = Strip::new(scale, typeface.clone(), &theme)?;
+        let renderer = renderer(&typeface, font_px, scale, theme)?;
         let layout = Layout::new(0, 0, scale, strip.metrics(), renderer.cell_size());
         Ok(Frame {
             renderer,
+            typeface,
             strip,
             layout,
             font_px,
@@ -202,7 +207,7 @@ impl Frame {
         }
         // The renderer cannot be resized, and it keeps the font files it was
         // given, so they are read again.
-        self.renderer = renderer(font_px, self.scale)?;
+        self.renderer = self.renderer_at(font_px, self.scale)?;
         self.font_px = font_px;
         self.lay_out();
         Ok(())
@@ -217,7 +222,7 @@ impl Frame {
             return Ok(());
         }
         // Both follow the scale or neither does.
-        let renderer = renderer(self.font_px, scale)?;
+        let renderer = self.renderer_at(self.font_px, scale)?;
         self.strip.set_scale(scale)?;
         self.renderer = renderer;
         self.scale = scale;
@@ -499,20 +504,27 @@ impl Frame {
     pub fn height(&self) -> u32 {
         self.height
     }
+
+    /// A renderer like the frame's own, for another size of text or
+    /// another scale.
+    fn renderer_at(&self, font_px: f32, scale: f64) -> io::Result<Renderer> {
+        let theme = self.renderer.theme().clone();
+        renderer(&self.typeface, font_px, scale, theme)
+    }
 }
 
-/// A renderer for the system's monospace font in the default theme, at
-/// `font_px` pixels per em on a display at 100% scale and as much more as
-/// `scale` says.
-fn renderer(font_px: f32, scale: f64) -> io::Result<Renderer> {
-    let fonts = Fonts::system_monospace()?;
+/// A renderer for the terminals' text: in `typeface` and the colours of
+/// `theme`, at `font_px` pixels per em on a display at 100% scale and as
+/// much more as `scale` says.
+fn renderer(typeface: &Typeface, font_px: f32, scale: f64, theme: Theme) -> io::Result<Renderer> {
     let font_px = font_px * scale as f32;
-    Renderer::new(fonts, font_px, Theme::default()).map_err(io::Error::other)
+    Renderer::new(typeface.fonts()?, font_px, theme).map_err(io::Error::other)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::strip::Part;
+    use super::super::typeface::tests::font_file;
     use super::layout::Edge;
     use super::*;
     use crate::render::HighlightKind::{CurrentMatch, Match, Selection};
@@ -626,21 +638,32 @@ mod tests {
         }
     }
 
-    /// A frame at the default font size for a display at 100% scale, with
-    /// memory to draw in, or `None` after saying why the calling test is
-    /// skipped: a machine without a known font should not fail the tests.
+    /// A frame in the default typeface and theme, at the default font size
+    /// for a display at 100% scale, with memory to draw in, or `None` after
+    /// saying why the calling test is skipped: a machine without a known
+    /// font should not fail the tests.
     fn frame() -> Option<Screen> {
-        match Frame::new(16.0, 1.0) {
-            Ok(frame) => Some(Screen {
-                frame,
-                pixels: Vec::new(),
-                current: true,
-                painted: Vec::new(),
-            }),
+        frame_in(Typeface::default(), Theme::default())
+    }
+
+    /// As `frame`, in another typeface or theme.
+    fn frame_in(typeface: Typeface, theme: Theme) -> Option<Screen> {
+        match Frame::new(typeface, 16.0, theme, 1.0) {
+            Ok(frame) => Some(screen(frame)),
             Err(error) => {
                 eprintln!("skipped: {error}");
                 None
             }
+        }
+    }
+
+    /// `frame` with memory to draw in.
+    fn screen(frame: Frame) -> Screen {
+        Screen {
+            frame,
+            pixels: Vec::new(),
+            current: true,
+            painted: Vec::new(),
         }
     }
 
@@ -944,6 +967,79 @@ mod tests {
         assert!(grid.cols < 20 && grid.rows < 4, "{grid:?}");
         draw(&mut frame, &mut terminal, &Overlay::default());
         assert!(none(&frame.pixels, MARK));
+    }
+
+    #[test]
+    fn everything_is_in_the_colours_of_the_theme_whatever_the_size_of_the_text() {
+        let theme = Theme {
+            foreground: Rgb(0x10, 0x20, 0x30),
+            background: Rgb(0xF0, 0xE0, 0xD0),
+            cursor: Rgb(0xAA, 0x00, 0x55),
+            strip: Rgb(0x30, 0x60, 0x90),
+            ..Theme::default()
+        };
+        let Some(mut frame) = frame_in(Typeface::default(), theme.clone()) else {
+            return;
+        };
+        let (width, height) = frame.size_of(Size::new(40, 12));
+        frame.resize(width + 5, height + 3);
+        // Two inverse blanks, which are all foreground, and on the next row
+        // the cursor after two letters.
+        let mut terminal = Terminal::new(frame.grid_size());
+        terminal.advance(b"\x1b[7m  \x1b[0m\r\nab");
+
+        let mut check = |frame: &mut Screen, what: &str| {
+            draw(frame, &mut terminal, &Overlay::default());
+            let grid = frame.grid_size();
+            assert!(grid.cols > 2 && grid.rows > 1, "{what}: {grid:?}");
+            assert!(all(&margins(frame), pixel(theme.background)), "{what}");
+            assert!(all(&cell(frame, 1, 0), pixel(theme.foreground)), "{what}");
+            assert!(all(&cell(frame, 2, 1), pixel(theme.cursor)), "{what}");
+            assert!(all(&cell(frame, 3, 1), pixel(theme.background)), "{what}");
+            let edge = area(frame, 0..1, 0..frame.layout.strip_height());
+            assert!(all(&edge, pixel(theme.strip)), "{what}");
+        };
+        check(&mut frame, "as it was made");
+        // Another size of text and another scale are drawn by another
+        // renderer, which has the same colours.
+        frame.set_font_px(20.0).unwrap();
+        check(&mut frame, "at another size of text");
+        frame.set_scale(2.0).unwrap();
+        check(&mut frame, "at another scale");
+    }
+
+    #[test]
+    fn the_text_is_in_the_typeface_whatever_its_size() {
+        let Some(file) = font_file() else { return };
+        let typeface = Typeface::from_file(&file).unwrap();
+        let (Some(mut frame), Some(mut usual)) =
+            (frame_in(typeface.clone(), Theme::default()), frame())
+        else {
+            return;
+        };
+        // What a frame shows of a title and of a line in a terminal.
+        let drawn = |frame: &mut Screen| {
+            frame.resize(600, 300);
+            frame.set_title("Sphinx");
+            let mut terminal = Terminal::new(frame.grid_size());
+            terminal.advance(b"\x1b[?25lSphinx of black quartz");
+            draw(frame, &mut terminal, &Overlay::default());
+            (strip(frame), below_strip(frame))
+        };
+        // The letters of another font look different, in the strip too.
+        let ((title, text), (usual_title, usual_text)) = (drawn(&mut frame), drawn(&mut usual));
+        assert!(title != usual_title, "the title is in the usual font");
+        assert!(text != usual_text, "the terminal is in the usual font");
+
+        // Another size of text and another scale are drawn by another
+        // renderer, in the same font: the frame is as one made that way.
+        for frame in [&mut frame, &mut usual] {
+            frame.set_font_px(24.0).unwrap();
+            frame.set_scale(1.5).unwrap();
+        }
+        let mut made = screen(Frame::new(typeface, 24.0, Theme::default(), 1.5).unwrap());
+        assert!(drawn(&mut frame) == drawn(&mut made));
+        assert!(drawn(&mut frame).1 != drawn(&mut usual).1);
     }
 
     #[test]

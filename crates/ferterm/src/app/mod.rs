@@ -20,6 +20,8 @@
 //! - `area`: a rectangle of cells, which is what a pane takes of the window.
 //! - `line`: how many cells a line of text takes, and what it is cut down to
 //!   where there are fewer.
+//! - `typeface`: which font the window's text is drawn in, and the reading
+//!   of its files.
 //! - `strip`: the strip along the top of the window that stands in for a
 //!   title bar: what is in it, where, and how it looks.
 //! - `frame`: the picture: where the strip, the panes and their cells are in
@@ -62,6 +64,7 @@ mod panes;
 mod session;
 mod strip;
 mod tabs;
+mod typeface;
 mod window;
 
 use std::ffi::OsString;
@@ -81,9 +84,11 @@ use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Spawn};
 use self::session::{DEFAULT_FONT_PX, Session};
+use self::typeface::Typeface;
 use self::window::{Request, View};
 use crate::command::Command;
 use crate::pty::Shell;
+use crate::render::Theme;
 
 /// The grid a new window is sized for.
 const INITIAL_GRID: Size = Size::new(100, 30);
@@ -393,7 +398,8 @@ impl Ui {
         starter: &Starter,
         first: &mut Option<FirstShell>,
     ) -> Result<Ui, String> {
-        let mut view = View::open(event_loop, DEFAULT_FONT_PX, INITIAL_GRID)?;
+        let (typeface, theme) = (Typeface::default(), Theme::default());
+        let mut view = View::open(event_loop, typeface, DEFAULT_FONT_PX, theme, INITIAL_GRID)?;
         let spawn = spawner(starter.clone(), first.take());
         let mut session = Session::new(view.grid_size(), spawn)?;
         // Whatever the first shell printed before there was an event loop
