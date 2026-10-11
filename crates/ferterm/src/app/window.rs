@@ -35,8 +35,7 @@ use self::exposure::Exposure;
 use self::pointer::{Action, Pointer};
 use super::area::Area;
 use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
-use super::typeface::Typeface;
-use crate::render::Theme;
+use crate::render::{Fonts, Theme};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
 /// that arrives faster is drawn together.
@@ -102,7 +101,7 @@ pub struct View {
 impl View {
     /// Creates the window, not yet shown, sized to hold `grid` cells of text
     /// at `font_px` pixels per em at 100% scale under its strip. Its text
-    /// is drawn in `typeface` and all of it in the colours of `theme`. Call
+    /// is drawn in `fonts` and all of it in the colours of `theme`. Call
     /// [`View::show`] once there is something to show in it.
     ///
     /// The window may come out another size than asked for, on a small
@@ -110,11 +109,11 @@ impl View {
     ///
     /// # Errors
     ///
-    /// Fails with a message for the user if the typeface cannot be used, or
-    /// the window or its surface cannot be created.
+    /// Fails with a message for the user if the fonts cannot be drawn with,
+    /// or the window or its surface cannot be created.
     pub fn open(
         event_loop: &ActiveEventLoop,
-        typeface: Typeface,
+        fonts: Fonts,
         font_px: f32,
         theme: Theme,
         grid: Size,
@@ -124,8 +123,8 @@ impl View {
             .map_err(|error| format!("cannot open a window: {error}"))?;
         // Only the window knows which display it is on, and so its scale.
         let scale = window.scale_factor();
-        let mut frame = Frame::new(typeface, font_px, theme, scale)
-            .map_err(|error| format!("cannot load a font: {error}"))?;
+        let mut frame = Frame::new(fonts, font_px, theme, scale)
+            .map_err(|error| format!("cannot draw with the font: {error}"))?;
 
         let (width, height) = frame.size_of(grid);
         // Where the size is not applied at once, it arrives as a `Resized`

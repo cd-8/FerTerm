@@ -20,8 +20,6 @@
 //! - `area`: a rectangle of cells, which is what a pane takes of the window.
 //! - `line`: how many cells a line of text takes, and what it is cut down to
 //!   where there are fewer.
-//! - `typeface`: which font the window's text is drawn in, and the reading
-//!   of its files.
 //! - `strip`: the strip along the top of the window that stands in for a
 //!   title bar: what is in it, where, and how it looks.
 //! - `frame`: the picture: where the strip, the panes and their cells are in
@@ -65,7 +63,6 @@ mod session;
 mod setup;
 mod strip;
 mod tabs;
-mod typeface;
 mod window;
 
 use std::ffi::OsString;
@@ -85,12 +82,11 @@ use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Spawn};
 use self::session::Session;
-use self::typeface::Typeface;
 use self::window::{Request, View};
 use crate::command::Command;
 use crate::input::Keymap;
 use crate::pty::Shell;
-use crate::render::Theme;
+use crate::render::{Fonts, Theme};
 
 /// The grid a new window is sized for.
 const INITIAL_GRID: Size = Size::new(100, 30);
@@ -404,8 +400,10 @@ impl Ui {
         starter: &Starter,
         first: &mut Option<FirstShell>,
     ) -> Result<Ui, String> {
-        let (typeface, theme) = (Typeface::default(), Theme::default());
-        let mut view = View::open(event_loop, typeface, FONT_PX, theme, INITIAL_GRID)?;
+        // Read once, for every renderer the window comes to have.
+        let fonts = Fonts::system_monospace();
+        let fonts = fonts.map_err(|error| format!("cannot find a font: {error}"))?;
+        let mut view = View::open(event_loop, fonts, FONT_PX, Theme::default(), INITIAL_GRID)?;
         let spawn = spawner(starter.clone(), first.take());
         let mut session = Session::new(view.grid_size(), spawn, Keymap::default(), FONT_PX)?;
         // Whatever the first shell printed before there was an event loop

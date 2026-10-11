@@ -21,8 +21,7 @@ use ferterm_core::{Cell, Color};
 use self::icons::Icon;
 pub use self::places::{Contents, Metrics, Places};
 use super::line::Line;
-use super::typeface::Typeface;
-use crate::render::{Canvas, Renderer, Rgb, Theme};
+use crate::render::{Canvas, Fonts, Renderer, Rgb, Theme};
 
 /// The size of the strip's text at 100% scale, in pixels per em. It is the
 /// strip's own, whatever the size of the terminals' text.
@@ -90,11 +89,11 @@ pub enum Look {
 pub struct Strip {
     metrics: Metrics,
     width: u32,
-    /// The colours it is drawn in, and the font of its text.
+    /// The colours it is drawn in, and the fonts of its text.
     theme: Theme,
-    typeface: Typeface,
-    /// Draws the title and the labels of the tabs: the typeface at the
-    /// strip's own size, with the strip's colours as its plain ones.
+    fonts: Fonts,
+    /// Draws the title and the labels of the tabs: the fonts at the strip's
+    /// own size, with the strip's colours as its plain ones.
     text: Renderer,
     /// A title or a label as cells.
     line: Line,
@@ -118,20 +117,19 @@ pub struct Strip {
 
 impl Strip {
     /// A strip of no width yet, without a title or tabs, for a display of
-    /// the given scale, with its text in `typeface` and in the colours
-    /// `theme` has for it.
+    /// the given scale, with its text in `fonts` and in the colours `theme`
+    /// has for it.
     ///
     /// # Errors
     ///
-    /// Fails if the files of the typeface cannot be read, or the font in
-    /// them cannot be used.
-    pub fn new(scale: f64, typeface: Typeface, theme: &Theme) -> io::Result<Strip> {
+    /// Fails if the regular face of the fonts cannot be drawn with.
+    pub fn new(scale: f64, fonts: Fonts, theme: &Theme) -> io::Result<Strip> {
         Ok(Strip {
             metrics: Metrics::new(scale),
             width: 0,
             theme: theme.clone(),
-            text: text_renderer(scale, &typeface, theme)?,
-            typeface,
+            text: text_renderer(scale, &fonts, theme)?,
+            fonts,
             line: Line::new(),
             title: String::new(),
             title_width: 0,
@@ -147,9 +145,8 @@ impl Strip {
     /// Changes the scale of the display the strip is drawn for, which
     /// changes [`Strip::metrics`]. On an error the strip stays as it was.
     pub fn set_scale(&mut self, scale: f64) -> io::Result<()> {
-        // The renderer cannot be resized, and it keeps the font files it was
-        // given, so they are read again.
-        self.text = text_renderer(scale, &self.typeface, &self.theme)?;
+        // A renderer cannot be resized, so another is made.
+        self.text = text_renderer(scale, &self.fonts, &self.theme)?;
         self.metrics = Metrics::new(scale);
         self.measure_title();
         self.stale = true;
@@ -418,23 +415,24 @@ fn color(Rgb(red, green, blue): Rgb) -> Color {
 }
 
 /// A renderer for the strip's text on a display of the given scale: in
-/// `typeface`, with the strip's colours of `theme` as its plain ones, so
-/// that plain cells come out as the title should.
-fn text_renderer(scale: f64, typeface: &Typeface, theme: &Theme) -> io::Result<Renderer> {
+/// `fonts`, whose files it shares, with the strip's colours of `theme` as
+/// its plain ones, so that plain cells come out as the title should.
+fn text_renderer(scale: f64, fonts: &Fonts, theme: &Theme) -> io::Result<Renderer> {
     let theme = Theme {
         foreground: theme.strip_text,
         background: theme.strip,
         ..theme.clone()
     };
     let font_px = (TITLE_PX * scale) as f32;
-    Renderer::new(typeface.fonts()?, font_px, theme).map_err(io::Error::other)
+    Renderer::new(fonts.clone(), font_px, theme).map_err(io::Error::other)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::env;
     use std::ops::Range;
+    use std::path::PathBuf;
 
-    use super::super::typeface::tests::font_file;
     use super::*;
 
     /// A colour that nothing draws, so a pixel holding it was not painted.
@@ -444,22 +442,44 @@ mod tests {
     /// nothing is painted there.
     const BELOW: u32 = 5;
 
-    /// A strip for a display of the given scale in the default typeface and
-    /// theme, or `None` after saying why the calling test is skipped: a
-    /// machine without a known font should not fail the tests.
+    /// The platform's usual monospace fonts, or `None` after saying why the
+    /// calling test is skipped: a machine without a known font should not
+    /// fail the tests.
+    pub fn usual_fonts() -> Option<Fonts> {
+        match Fonts::system_monospace() {
+            Ok(fonts) => Some(fonts),
+            Err(error) => {
+                eprintln!("skipped: {error}");
+                None
+            }
+        }
+    }
+
+    /// A font file that this machine has and that is not of the platform's
+    /// usual monospace family, or `None` after saying why the calling test
+    /// is skipped.
+    pub fn font_file() -> Option<PathBuf> {
+        let windows = env::var_os("WINDIR").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
+        let files = ["arial.ttf", "times.ttf", "georgia.ttf"];
+        let found = files
+            .iter()
+            .map(|file| windows.join("Fonts").join(file))
+            .find(|path| path.is_file());
+        if found.is_none() {
+            eprintln!("skipped: none of {files:?} is installed");
+        }
+        found
+    }
+
+    /// A strip for a display of the given scale in the usual fonts and the
+    /// default theme, or `None` where there are no such fonts.
     fn strip_at(scale: f64) -> Option<Strip> {
         strip_in(scale, &Theme::default())
     }
 
     /// As `strip_at`, in another theme.
     fn strip_in(scale: f64, theme: &Theme) -> Option<Strip> {
-        match Strip::new(scale, Typeface::default(), theme) {
-            Ok(strip) => Some(strip),
-            Err(error) => {
-                eprintln!("skipped: {error}");
-                None
-            }
-        }
+        Some(Strip::new(scale, usual_fonts()?, theme).unwrap())
     }
 
     fn strip() -> Option<Strip> {
@@ -652,14 +672,12 @@ mod tests {
     }
 
     #[test]
-    fn the_text_of_the_strip_is_in_its_typeface_at_every_scale() {
-        let Some(file) = font_file() else { return };
-        let typeface = Typeface::from_file(&file).unwrap();
-        let (Ok(mut strip), Some(mut usual)) =
-            (Strip::new(1.0, typeface, &Theme::default()), strip())
-        else {
+    fn the_text_of_the_strip_is_in_its_fonts_at_every_scale() {
+        let (Some(file), Some(mut usual)) = (font_file(), strip()) else {
             return;
         };
+        let fonts = Fonts::from_file(&file).unwrap();
+        let mut strip = Strip::new(1.0, fonts, &Theme::default()).unwrap();
         // The letters of another font look different, whatever renderer
         // draws them. The buttons are the same.
         for scale in [1.0, 2.0] {

@@ -4,9 +4,9 @@
 //!
 //! `config` gives the settings as plain values in its own terms, and knows
 //! nothing of the modules they are for. Here they become a theme, a keymap,
-//! a typeface and a program to run. What turns out on the way not to be
-//! usable is added to what was wrong with the file itself, so that the user
-//! is told all of it in one place.
+//! fonts and a program to run. What turns out on the way not to be usable
+//! is added to what was wrong with the file itself, so that the user is
+//! told all of it in one place.
 //!
 //! No setting can keep the program from starting. One that cannot be used
 //! is left at its default, with a warning.
@@ -16,11 +16,10 @@ use std::path::PathBuf;
 use ferterm_core::Size;
 
 use super::args::Args;
-use super::typeface::Typeface;
 use crate::config::{self, Binding, Colors, Settings, Warning};
 use crate::input::Keymap;
 use crate::pty::Shell;
-use crate::render::{Rgb, Theme};
+use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
 
 /// The keys of the config file that the warnings made here are about, each
 /// as the file's own warnings name it.
@@ -32,9 +31,9 @@ const SHELL_PROGRAM: &str = "shell.program";
 /// program is to be set up.
 ///
 /// It is asked for each thing in the terms of whichever part of the program
-/// the thing is for. The asking is cheap but for the typeface, whose files
-/// are read, so only what the first shell is started with has to be asked
-/// for before that shell is under way.
+/// the thing is for. The asking is cheap but for the fonts, which are
+/// looked for and read, so only what the first shell is started with has
+/// to be asked for before that shell is under way.
 pub struct Setup {
     /// The program the command line asks for.
     program: Option<Shell>,
@@ -143,31 +142,43 @@ impl Setup {
         theme(&self.settings.colors)
     }
 
-    /// The font all text is drawn in: the one in the file the settings
-    /// name, or the platform's usual monospace family where they name none.
-    /// A file that cannot be used becomes a warning, and the platform's
-    /// family is used in its place.
+    /// The fonts all text is drawn in: those of the file the settings name.
+    /// Where they name none, or it cannot be used, they are those of the
+    /// family the settings name, and where there is none of that either,
+    /// the platform's usual monospace family. What the settings name and
+    /// cannot be used becomes a warning.
     ///
-    /// A family that the settings name is not looked for yet, and becomes a
-    /// warning too.
-    pub fn typeface(&mut self) -> Typeface {
+    /// The fonts are looked for and read here, which takes a millisecond or
+    /// a few. Ask once: clones of what this returns share the files.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if it comes to the platform's usual
+    /// fonts and none of them is installed.
+    pub fn fonts(&mut self) -> Result<Fonts, String> {
         let config::Font { family, file, .. } = &self.settings.font;
-        if family.is_some() {
-            let message = "a font cannot be chosen by its family yet, so this is ignored; \
-                           `file` takes the path of a font file";
-            self.warnings.push(warning(FONT_FAMILY, message.to_owned()));
-        }
-        let Some(file) = file else {
-            return Typeface::default();
-        };
-        Typeface::from_file(file).unwrap_or_else(|error| {
-            let message = format!(
-                "cannot use {}: {error}; the platform's monospace font is used",
-                file.display()
-            );
+        let (fonts, unused) = Fonts::find(file.as_deref(), family.as_deref());
+        let UnusedFonts {
+            file: file_unused,
+            family: family_unused,
+        } = unused;
+        let usual = "the platform's monospace font is used instead";
+        if let (Some(file), Some(reason)) = (file, file_unused) {
+            // The family is next in line, if one is named and can be used.
+            let family_used = family.is_some() && family_unused.is_none();
+            let instead = if family_used {
+                "the family is used instead"
+            } else {
+                usual
+            };
+            let message = format!("{}: {reason}; {instead}", file.display());
             self.warnings.push(warning(FONT_FILE, message));
-            Typeface::default()
-        })
+        }
+        if let (Some(family), Some(reason)) = (family, family_unused) {
+            let message = format!("{family:?}: {reason}; {usual}");
+            self.warnings.push(warning(FONT_FAMILY, message));
+        }
+        fonts.map_err(|error| format!("cannot find a font: {error}"))
     }
 
     /// The built-in key bindings with the changes that the settings make to
@@ -207,8 +218,8 @@ impl Setup {
     /// lines of the file they are about. No lines at all when there is
     /// nothing to tell.
     ///
-    /// Ask last. Asking for the typeface and the keymap, and falling back
-    /// to another shell, add warnings.
+    /// Ask last. Asking for the fonts and the keymap, and falling back to
+    /// another shell, add warnings.
     pub fn problems(&self) -> Vec<String> {
         if self.warnings.is_empty() {
             return Vec::new();
@@ -259,14 +270,16 @@ fn theme(colors: &Colors) -> Theme {
 mod tests {
     use std::ffi::OsString;
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::{env, fs, process};
 
-    use ferterm_core::Terminal;
+    use ferterm_core::{Cell, Terminal};
 
-    use super::super::typeface::tests::font_file;
+    use super::super::strip::tests::{font_file, usual_fonts};
     use super::*;
     use crate::command::{Axis, Command, Mode, Motion, ScrollAmount};
     use crate::input::{KeyPress, Outcome};
+    use crate::render::{Canvas, Renderer};
 
     /// The file's reference, which users copy from.
     const EXAMPLE: &str = include_str!(concat!(
@@ -279,10 +292,12 @@ mod tests {
     struct TempFile(PathBuf);
 
     impl TempFile {
-        /// A path that no other test and no other run of the tests uses,
-        /// with nothing there.
+        /// A path that nothing else uses, with nothing there: not another
+        /// call, whatever its `name`, and not another run of the tests.
         fn missing(name: &str) -> TempFile {
-            let file = format!("ferterm-setup-{}-{name}.toml", process::id());
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let file = format!("ferterm-setup-{}-{number}-{name}.toml", process::id());
             TempFile(env::temp_dir().join(file))
         }
 
@@ -306,7 +321,7 @@ mod tests {
     }
 
     /// The setup of a program started with `--config` and a file that holds
-    /// `text`. The name tells the files of the tests apart.
+    /// `text`. The name is for whoever finds such a file left behind.
     fn from_text(name: &str, text: &str) -> Setup {
         let file = TempFile::holding(name, text);
         let args = Args {
@@ -366,7 +381,9 @@ mod tests {
         assert_eq!(setup.scrollback(), 10_000);
         assert_eq!(setup.shell(), Shell::platform_default());
         assert_eq!(setup.theme(), Theme::default());
-        assert_eq!(setup.typeface(), Typeface::default());
+        if let Some(usual) = usual_fonts() {
+            assert!(look(&setup.fonts().unwrap()) == look(&usual));
+        }
 
         // The built-in bindings: a few of them, and nothing besides.
         let mut keymap = setup.keymap();
@@ -462,7 +479,9 @@ mod tests {
         assert_eq!(setup.scrollback(), plain.scrollback());
         assert_eq!(setup.shell(), plain.shell());
         assert_eq!(setup.theme(), Theme::default());
-        assert_eq!(setup.typeface(), plain.typeface());
+        if let (Ok(fonts), Ok(plain)) = (setup.fonts(), plain.fonts()) {
+            assert!(look(&fonts) == look(&plain));
+        }
         setup.keymap();
         assert_eq!(setup.problems(), [] as [&str; 0]);
     }
@@ -703,46 +722,143 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_typeface_is_the_font_file_of_the_settings() {
-        let Some(font) = font_file() else { return };
-        // A Windows path in single quotes, as the example says to write it.
-        let text = format!("[font]\nfile = '{}'\n", font.display());
-        let mut setup = from_text("font", &text);
-        assert_eq!(setup.typeface(), Typeface::from_file(&font).unwrap());
-        assert_eq!(setup.problems(), [] as [&str; 0]);
+    // Fonts.
+
+    /// A family that Windows comes with, which is neither the platform's
+    /// usual monospace one nor that of `font_file`.
+    const FAMILY: &str = "Times New Roman";
+
+    /// A family that no machine has.
+    const NO_FAMILY: &str = "No Such Family Of FerTerm";
+
+    /// What a few letters look like in `fonts`, with the size of a cell: by
+    /// this two sets of fonts are found to be the same or told apart.
+    fn look(fonts: &Fonts) -> Vec<u32> {
+        let mut renderer = Renderer::new(fonts.clone(), 20.0, Theme::default()).unwrap();
+        let cells: Vec<Cell> = "Sphinx".chars().map(letter).collect();
+        let (cell_width, height) = renderer.cell_size();
+        let width = cell_width * cells.len() as u32;
+        let mut pixels = vec![0; (width * height) as usize];
+        renderer.draw_cells(&mut Canvas::new(&mut pixels, width, height), 0, 0, &cells);
+        pixels.extend([cell_width, height]);
+        pixels
     }
 
+    fn letter(ch: char) -> Cell {
+        Cell {
+            ch,
+            ..Cell::default()
+        }
+    }
+
+    /// The looks of the fonts that a test of them needs to compare with:
+    /// the platform's usual ones, those of `font_file` and those of
+    /// `FAMILY`. `None`, after saying why the calling test is skipped, on a
+    /// machine that lacks any of them.
+    fn known_looks() -> Option<[Vec<u32>; 3]> {
+        let (usual, file) = (usual_fonts()?, font_file()?);
+        let family = match Fonts::family(FAMILY) {
+            Ok(family) => family,
+            Err(error) => {
+                eprintln!("skipped: {FAMILY}: {error}");
+                return None;
+            }
+        };
+        let looks = [usual, Fonts::from_file(&file).unwrap(), family];
+        let [usual, file, family] = looks.each_ref().map(look);
+        assert!(usual != file && file != family && usual != family);
+        Some([usual, file, family])
+    }
+
+    /// The look of the fonts that a `[font]` table with these lines sets
+    /// the program up with, and what the user is told about it.
+    fn fonts_of(lines: &str) -> (Vec<u32>, Vec<String>) {
+        let mut setup = from_text("fonts", &format!("[font]\n{lines}\n"));
+        let fonts = setup.fonts().unwrap();
+        (look(&fonts), told(&setup))
+    }
+
+    const USUAL_INSTEAD: &str = "; the platform's monospace font is used instead";
+
     #[test]
-    fn a_font_file_that_cannot_be_used_gives_way_to_the_platforms_font() {
-        let missing = env::temp_dir().join("ferterm-setup-no-such-font.ttf");
-        let not_a_font = TempFile::holding("not-a-font", "[font]\n");
-        for file in [missing.as_path(), not_a_font.0.as_path()] {
-            let text = format!("[font]\nfile = '{}'\nsize = 20\n", file.display());
-            let mut setup = from_text("font-unusable", &text);
-            assert_eq!(setup.typeface(), Typeface::default());
-            let problems = told(&setup);
-            let start = format!("font.file: cannot use {}: ", file.display());
-            assert_eq!(problems.len(), 1, "{problems:?}");
-            assert!(problems[0].starts_with(&start), "{problems:?}");
-            assert!(problems[0].ends_with("; the platform's monospace font is used"));
-            // The rest of the table still applies.
-            assert_eq!(setup.font_px(), 20.0);
+    fn the_fonts_are_those_of_the_file_or_else_of_the_family_of_the_settings() {
+        let (Some([usual, of_file, of_family]), Some(file)) = (known_looks(), font_file()) else {
+            return;
+        };
+        // A Windows path in single quotes, as the example says to write it.
+        let file = format!("file = '{}'", file.display());
+        let family = format!("family = \"{FAMILY}\"");
+        let no_family = format!("family = \"{NO_FAMILY}\"");
+        // Each with nothing to tell the user.
+        let found = [
+            (file.clone(), &of_file),
+            (family.clone(), &of_family),
+            // The file comes first, and the family is then not even looked
+            // for.
+            (format!("{family}\n{file}"), &of_file),
+            (format!("{file}\n{no_family}"), &of_file),
+            // Neither, which an empty name is too, leaves the platform's.
+            (String::new(), &usual),
+            ("family = \"\"\nfile = \"\"".to_owned(), &usual),
+        ];
+        for (lines, expected) in found {
+            let (look, told) = fonts_of(&lines);
+            assert!(look == *expected, "{lines}");
+            assert_eq!(told, [] as [&str; 0], "{lines}");
         }
     }
 
     #[test]
-    fn a_font_family_is_not_looked_for_yet_and_that_is_said() {
-        let mut setup = from_text("font-family", "[font]\nfamily = \"Cascadia Mono\"\n");
-        assert_eq!(setup.typeface(), Typeface::default());
-        let problems = told(&setup);
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].starts_with("font.family: a font cannot be chosen by its family yet"));
+    fn a_font_that_cannot_be_used_gives_way_to_the_next_in_line_with_a_warning() {
+        let Some([usual, _, of_family]) = known_looks() else {
+            return;
+        };
+        let missing = env::temp_dir().join("ferterm-setup-no-such-font.ttf");
+        let not_a_font = TempFile::holding("not-a-font", "[font]\n");
+        for path in [missing.as_path(), not_a_font.0.as_path()] {
+            let file = format!("file = '{}'", path.display());
+            let about_file = format!("font.file: {}: ", path.display());
 
-        // No family, no warning: an empty one is none.
-        let mut setup = from_text("font-no-family", "[font]\nfamily = \"\"\nfile = \"\"\n");
-        assert_eq!(setup.typeface(), Typeface::default());
-        assert_eq!(setup.problems(), [] as [&str; 0]);
+            // Alone, a file gives way to the platform's fonts.
+            let (look, told) = fonts_of(&file);
+            assert!(look == usual);
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].starts_with(&about_file), "{told:?}");
+            assert!(told[0].ends_with(USUAL_INSTEAD), "{told:?}");
+
+            // With a family that is installed, to that.
+            let (look, told) = fonts_of(&format!("{file}\nfamily = \"{FAMILY}\""));
+            assert!(look == of_family);
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].starts_with(&about_file), "{told:?}");
+            assert!(told[0].ends_with("; the family is used instead"));
+
+            // And each of the two is told of when neither can be used.
+            let (look, told) = fonts_of(&format!("family = \"{NO_FAMILY}\"\n{file}"));
+            assert!(look == usual);
+            assert_eq!(told.len(), 2, "{told:?}");
+            assert!(told.iter().all(|line| line.ends_with(USUAL_INSTEAD)));
+            assert!(told.iter().any(|line| line.starts_with(&about_file)));
+        }
+
+        let (look, told) = fonts_of(&format!("family = \"{NO_FAMILY}\"\nsize = 20"));
+        assert!(look == usual);
+        let expected = format!(
+            "font.family: \"{NO_FAMILY}\": no font of that family is installed{USUAL_INSTEAD}"
+        );
+        assert_eq!(told, [expected]);
+    }
+
+    #[test]
+    fn the_rest_of_the_font_table_applies_whatever_the_font() {
+        let text = format!("[font]\nfamily = \"{NO_FAMILY}\"\nsize = 20\n");
+        let mut setup = from_text("font-size", &text);
+        if setup.fonts().is_err() {
+            eprintln!("skipped: no font is installed");
+            return;
+        }
+        assert_eq!(setup.font_px(), 20.0);
+        assert_eq!(told(&setup).len(), 1);
     }
 
     /// The keys that the warnings made here name are the ones the file's
@@ -851,7 +967,7 @@ mod tests {
         let font = Path::new("no-such-font-for-ferterm.ttf");
         let text = format!(
             "[keys.normal]\n\"g\" = \"quit\"\n\"q\" = \"unbind\"\n\
-             [font]\nsiez = 3\nfile = '{}'\nfamily = \"Mono\"\n[colours]\n",
+             [font]\nsiez = 3\nfile = '{}'\nfamily = \"{NO_FAMILY}\"\n[colours]\n",
             font.display()
         );
         let file = TempFile::holding("problems", &text);
@@ -860,14 +976,15 @@ mod tests {
             shell: None,
         };
         let mut setup = Setup::read(args, no_default);
-        // Asked in another order than the file has them.
-        setup.typeface();
+        // Asked in another order than the file has them. Whether there is
+        // a font at all in the end is not what this is about.
+        let _ = setup.fonts();
         setup.keymap();
         let problems = setup.problems();
         let starts = [
             format!("In the config file {}:", file.0.display()),
-            "font.family: a font cannot be chosen".to_owned(),
-            "font.file: cannot use no-such-font-for-ferterm.ttf: ".to_owned(),
+            "font.file: no-such-font-for-ferterm.ttf: ".to_owned(),
+            format!("font.family: \"{NO_FAMILY}\": no font of that family is installed"),
             "line 2: keys.normal.g: `g` conflicts".to_owned(),
             "line 3: keys.normal.q: these keys are not bound".to_owned(),
             "line 5: font.siez: unknown key".to_owned(),

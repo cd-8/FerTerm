@@ -46,10 +46,7 @@ mod tests;
 
 pub use canvas::Canvas;
 pub use color::{Rgb, Theme};
-pub use fonts::Fonts;
-// What `Fonts::find` returns beside the fonts. Nothing names the type yet.
-#[allow(unused_imports)]
-pub use fonts::UnusedFonts;
+pub use fonts::{Fonts, UnusedFonts};
 pub use glyphs::FontError;
 
 use canvas::Rect;
