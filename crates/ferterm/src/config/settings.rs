@@ -28,6 +28,12 @@ pub struct Settings {
     /// first coming first. In settings that were loaded, at least two of
     /// its characters are different ones that show.
     pub hint_alphabet: String,
+    /// The folder that recordings are written to and listed from. `None`
+    /// means the platform's place for them, which [`default_recordings_dir`]
+    /// tells.
+    ///
+    /// [`default_recordings_dir`]: super::default_recordings_dir
+    pub recordings_dir: Option<PathBuf>,
     pub colors: Colors,
     /// The changes to the built-in key bindings, in the order to make them:
     /// every removal comes before any binding, so that a prefix freed by
@@ -45,6 +51,7 @@ impl Default for Settings {
             shell: Shell::default(),
             // The home row, then the row above it, then the row below.
             hint_alphabet: "asdfghjklqwertyuiopzxcvbnm".to_owned(),
+            recordings_dir: None,
             colors: Colors::default(),
             keys: Vec::new(),
         }
@@ -217,6 +224,7 @@ mod tests {
         assert_eq!(settings.shell.program, None);
         assert!(settings.shell.args.is_empty());
         assert_eq!(settings.hint_alphabet, "asdfghjklqwertyuiopzxcvbnm");
+        assert_eq!(settings.recordings_dir, None);
         assert!(settings.keys.is_empty());
 
         let colors = settings.colors;
@@ -266,6 +274,7 @@ mod tests {
         assert_eq!(before.scrollback, after.scrollback);
         assert_eq!(before.shell, after.shell);
         assert_eq!(before.hint_alphabet, after.hint_alphabet);
+        assert_eq!(before.recordings_dir, after.recordings_dir);
         assert_ne!(before.colors, after.colors);
         assert_ne!(before.keys, after.keys);
     }

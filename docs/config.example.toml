@@ -62,6 +62,16 @@ args = []
 # ones that stay labels of a single key when there is much to label.
 alphabet = "asdfghjklqwertyuiopzxcvbnm"
 
+[recordings]
+# The folder that toggle_recording writes its files to and play_recording
+# lists: a string, the path of a folder, which is made when the first
+# recording is. Empty means the platform's place for them:
+#
+#   Windows          %LOCALAPPDATA%\ferterm\recordings
+#   Linux and macOS  $XDG_DATA_HOME/ferterm/recordings, or
+#                    ~/.local/share/ferterm/recordings when that is not set
+directory = ""
+
 # Each of these is a colour written as "#RRGGBB": two hexadecimal digits
 # each for red, green and blue.
 [colors]
@@ -153,6 +163,7 @@ bright_white = "#F2F2F2"    # 15
 #   yank copy paste
 #   search_forward search_backward search_next search_previous
 #   hint_copy hint_open
+#   toggle_recording play_recording
 #   split_horizontal split_vertical
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
 #   close_pane
@@ -165,6 +176,24 @@ bright_white = "#F2F2F2"    # 15
 # in the mode the list was opened from. While the list is up, and while the
 # labels of hint_copy and hint_open are, every key belongs to it: nothing
 # that is bound here is looked up until it is gone again.
+#
+# toggle_recording records what the focused pane shows from then on: what
+# its shell prints, and never what is typed. It goes to a new file in the
+# folder of [recordings], named after the moment in UTC, until the command
+# is run in that pane again, the pane closes, or the file has grown to
+# 64 MiB. Meanwhile the title of the pane starts with a dot and the size of
+# the file. The file is an asciicast, which asciinema plays too.
+#
+# play_recording lists the recordings in that folder, the newest first, to
+# choose one as a command is chosen from command_palette, and plays it in a
+# new tab. A file from anywhere is played by starting FerTerm with
+# `--play <file>`. The pane that plays has no shell: in insert mode its
+# keys are the player's, and they are not bound here. Space pauses and
+# plays on, left and right (or h and l) go back and forward by five
+# seconds, home and end (or 0 and $) go to the start and the end, 1 to 9 to
+# that many tenths of the way, + and - (or ] and [) double the speed and
+# halve it, and q closes the pane. In normal mode the pane is like any
+# other: its text can be scrolled through, searched and copied.
 
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]

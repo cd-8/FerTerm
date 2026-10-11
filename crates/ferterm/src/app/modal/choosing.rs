@@ -1,5 +1,5 @@
-//! The command palette in a pane: the keys that work it, and how its list
-//! is laid out in the cells the pane has.
+//! A list to choose from in a pane, filtered by typing: the keys that work
+//! it, and how it is laid out in the cells the pane has.
 //!
 //! ```text
 //! :tab▏
@@ -8,6 +8,15 @@
 //!  close_tab              ctrl+w C            Close the tab and every pane…
 //!  previous_tab           g T                 Switch to the previous tab
 //! ```
+//!
+//! There are two such lists, which differ in what they hold and in what
+//! choosing from them comes to, and in nothing else:
+//!
+//! - the command palette, above: every command, and the chosen one is run;
+//! - the recordings there are to play, the newest first, each with its size
+//!   and its age, of which the chosen one is played.
+//!
+//! What follows is said of the palette, and holds for both.
 //!
 //! # The keys
 //!
@@ -64,6 +73,7 @@ use super::super::frame::{Highlight, HighlightKind, Overlay};
 use super::super::keys::CHORD;
 use super::super::line::Line;
 use super::super::palette::{self, Entry, Palette, Row, Step};
+use super::super::recordings::Found;
 use super::{Modal, Outcome};
 use crate::command::Command;
 
@@ -71,9 +81,10 @@ use crate::command::Command;
 /// at a glance, and few enough to leave most of a window as it is.
 const MOST_ROWS: u16 = 10;
 
-/// What is typed follows this, which is the key that opens the palette in
-/// normal mode.
-const SIGN: char = ':';
+/// What is typed follows this. For the palette it is the key that opens it
+/// in normal mode.
+const COMMAND_SIGN: &str = ":";
+const RECORDING_SIGN: &str = "play: ";
 
 /// How many cells are left blank before a row of the list, and between
 /// two of its columns.
@@ -83,6 +94,10 @@ const GAP: u16 = 2;
 /// The fewest cells a column is shown in.
 const LEAST: u16 = 4;
 
+/// The widest the column of names gets, which no command's name is: the
+/// name of a file can be any length, and is cut short past this.
+const NAME_MOST: u16 = 40;
+
 /// The widest the column of keys gets. A command with more keys than fit
 /// shows the first of them.
 const KEYS_MOST: u16 = 24;
@@ -91,17 +106,25 @@ const KEYS_MOST: u16 = 24;
 /// blanks in it, so a blank alone would not part them.
 const BETWEEN_KEYS: &str = ", ";
 
-/// What the list says when no command is found for what is typed.
-const NOTHING: &str = "no command is called that or does that";
+/// What the list says when nothing is found for what is typed.
+const NO_COMMAND: &str = "no command is called that or does that";
+const NO_RECORDING: &str = "no recording is called that";
 
 /// What sets apart the characters that what is typed was found at.
 const FOUND: Attrs = Attrs::BOLD.union(Attrs::UNDERLINE);
 
-/// The command palette as it is open over one pane.
+/// A list to choose from as it is open over one pane.
 pub struct Choosing {
     palette: Palette,
+    /// What choosing each entry comes to, by the entry's place among those
+    /// the palette was made of.
+    picks: Vec<Outcome>,
+    /// What stands before what is typed, and what the list says when it
+    /// lists nothing.
+    sign: &'static str,
+    nothing: &'static str,
     /// How many cells the columns of names and of keys take: as many as
-    /// the longest of either among all the commands.
+    /// the longest of either among all the entries.
     name_width: u16,
     keys_width: u16,
     /// Working memory for laying a row out in cells.
@@ -111,11 +134,43 @@ pub struct Choosing {
 }
 
 impl Choosing {
-    /// Opens the palette over `terminal`, with every command and the keys
-    /// it has according to `bindings`, which is what `Keymap::bindings`
-    /// gives for the mode the palette is opened from.
-    pub fn open(bindings: &[(String, Command)], terminal: &Terminal) -> Choosing {
+    /// Opens the command palette over `terminal`, with every command and
+    /// the keys it has according to `bindings`, which is what
+    /// `Keymap::bindings` gives for the mode the palette is opened from.
+    /// Choosing a command has it run.
+    pub fn commands(bindings: &[(String, Command)], terminal: &Terminal) -> Choosing {
         let entries = palette::entries(bindings);
+        // An entry is of the command at its place among all of them.
+        let picks = Command::ALL.iter().map(|&command| Outcome::Run(command));
+        Choosing::of(COMMAND_SIGN, NO_COMMAND, entries, picks.collect(), terminal)
+    }
+
+    /// Opens the list of `recordings` over `terminal`, in the order they
+    /// are given in, each by the name of its file, with what there is to
+    /// say about it beside that. Choosing one has it played.
+    pub fn recordings(recordings: Vec<Found>, terminal: &Terminal) -> Choosing {
+        let listed = recordings.into_iter().map(|recording| {
+            let entry = Entry {
+                name: recording.name.into(),
+                description: recording.about.into(),
+                keys: Vec::new(),
+            };
+            (entry, Outcome::Play(recording.file))
+        });
+        let (entries, picks) = listed.unzip();
+        Choosing::of(RECORDING_SIGN, NO_RECORDING, entries, picks, terminal)
+    }
+
+    /// A list of `entries` over `terminal`, where choosing the entry at a
+    /// place comes to what `picks` has at that place.
+    fn of(
+        sign: &'static str,
+        nothing: &'static str,
+        entries: Vec<Entry>,
+        picks: Vec<Outcome>,
+        terminal: &Terminal,
+    ) -> Choosing {
+        debug_assert_eq!(entries.len(), picks.len());
         // In characters, which for names and for nearly all keys is cells.
         let name = |entry: &Entry| entry.name.chars().count();
         let keys = |entry: &Entry| {
@@ -126,7 +181,10 @@ impl Choosing {
         let widest =
             |width: Option<usize>| width.map_or(0, |width| width.min(usize::from(u16::MAX)) as u16);
         Choosing {
-            name_width: widest(entries.iter().map(name).max()),
+            picks,
+            sign,
+            nothing,
+            name_width: widest(entries.iter().map(name).max()).min(NAME_MOST),
             keys_width: widest(entries.iter().map(keys).max()).min(KEYS_MOST),
             palette: Palette::new(entries, rows_for(terminal)),
             line: Line::new(),
@@ -147,7 +205,8 @@ impl Modal for Choosing {
             Key::Backspace | Key::Escape => return Outcome::Leave,
             Key::Enter => {
                 let chosen = self.palette.chosen();
-                return chosen.map_or(Outcome::Stay, Outcome::Run);
+                let pick = chosen.and_then(|place| self.picks.get(place));
+                return pick.cloned().unwrap_or(Outcome::Stay);
             }
             Key::Up => Step::Up,
             Key::Down => Step::Down,
@@ -183,6 +242,8 @@ impl Modal for Choosing {
             line,
             row: cells,
             text,
+            sign,
+            nothing,
             ..
         } = self;
         let columns = Columns::of(cols, self.name_width, self.keys_width);
@@ -194,7 +255,7 @@ impl Modal for Choosing {
 
         // What is typed, with its end and the cursor in view.
         text.clear();
-        text.push(SIGN);
+        text.push_str(sign);
         text.push_str(palette.query());
         let (typed, cursor) = line.end(text, cols);
         show(0, typed, HighlightKind::Listed);
@@ -217,7 +278,7 @@ impl Modal for Choosing {
             put(
                 cells,
                 line,
-                NOTHING,
+                nothing,
                 &[],
                 cols - cells.len() as u16,
                 Attrs::DIM,

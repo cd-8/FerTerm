@@ -60,11 +60,14 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-// Nothing uses these yet. The app's part of record and replay will, and
-// takes this allowance away.
-#[allow(unused_imports)]
 pub use self::{
     play::Player,
-    read::{Entry, Fed, Recording},
+    read::Recording,
     write::{Recorder, State, Status},
 };
+
+// What a `Recording` hands out, an entry at a time. The app plays its
+// recordings through a `Player`, which takes the entries itself, so only
+// the tests here name these.
+#[allow(unused_imports)]
+pub use self::read::{Entry, Fed};

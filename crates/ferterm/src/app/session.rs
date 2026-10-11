@@ -19,6 +19,11 @@
 //! Whatever changes the model goes through one function here, which then
 //! does all that follows from the change: `Session::change`.
 //!
+//! One part of the session has a file of its own:
+//!
+//! - `recording`: what the commands that record a pane and play a recording
+//!   do, and what a tab shows of a recording.
+//!
 //! # The keyboard and the panes
 //!
 //! The mode belongs to the keyboard and not to a pane: there is one mode,
@@ -73,9 +78,15 @@
 //! starts typing before having looked at the window. The price is that a
 //! notice can be gone before it was read. What it said about the config
 //! file is said again at the next start, for as long as it is true.
+//!
+//! What a pane has to tell is shown the same way, when the pane was woken
+//! for it: how a recording of it ended. It is shown over the pane with the
+//! focus, whichever pane it is about.
+
+mod recording;
 
 use std::mem;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferterm_core::{Key, Mods, Size, Terminal};
 
@@ -83,16 +94,14 @@ use super::area::Area;
 use super::frame::{Overlay, PaneView, Patches};
 use super::modal::{self, Choosing, Hinting, Modal};
 use super::normal::{Direction, Normal, Scroll, Selection};
-use super::pane::{Pane, PaneId};
-use super::panes::{Panes, Spawn};
+use super::pane::{Pane, PaneId, UNTITLED};
+use super::panes::{Panes, Source, Spawn};
+use super::recordings::Recordings;
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
 use crate::config;
 use crate::input::{KeyPress, Keymap, Outcome};
-
-/// What a tab is called until the shell of its focused pane sets a title.
-const DEFAULT_TITLE: &str = "FerTerm";
 
 /// What is shown over a pane that the keyboard is not in: nothing.
 static NO_OVERLAY: Overlay = Overlay {
@@ -136,6 +145,8 @@ pub struct Session {
     modal: Option<Box<dyn Modal>>,
     /// The keys that the labels of hint mode are made of.
     hint_alphabet: String,
+    /// The folder that recordings are made in.
+    recordings: Recordings,
     /// The lines of the notice that is up. None when there is no notice.
     notice: Vec<String>,
     /// What the window shows over the focused pane, as last worked out.
@@ -163,7 +174,8 @@ impl Session {
     /// is the font size the session starts with and `ResetFontSize` returns
     /// to, in pixels per em on a display at 100% scale. `hint_alphabet` is
     /// the keys that the labels of hint mode are made of, the ones to use
-    /// first coming first.
+    /// first coming first. `recordings` is where the recordings of panes
+    /// are made; nothing is read or written there until a command asks.
     ///
     /// # Errors
     ///
@@ -174,9 +186,10 @@ impl Session {
         keymap: Keymap,
         font_px: f32,
         hint_alphabet: &str,
+        recordings: Recordings,
     ) -> Result<Session, String> {
         let mut panes = Panes::new(spawn);
-        let first = panes.start(grid)?;
+        let first = panes.start(grid, Source::Shell)?;
         let mut session = Session {
             tabs: Tabs::new(first),
             panes,
@@ -186,6 +199,7 @@ impl Session {
             normal: None,
             modal: None,
             hint_alphabet: hint_alphabet.to_owned(),
+            recordings,
             notice: Vec::new(),
             overlay: Overlay::default(),
             overlay_stale: false,
@@ -220,8 +234,9 @@ impl Session {
 
     /// Takes a key press. A press that completes a binding runs its command
     /// and one that starts a longer binding is held back; any other belongs
-    /// to the shell of the focused pane in insert mode and does nothing in
-    /// the other modes.
+    /// to the focused pane in insert mode, which is to its shell or to the
+    /// player of the recording it plays, and does nothing in the other
+    /// modes.
     ///
     /// While a search is being typed, every press belongs to its prompt and
     /// the bindings are not looked at. Nor are they while hint mode or the
@@ -246,14 +261,27 @@ impl Session {
         match self.keymap.feed(self.mode(), KeyPress::new(key, mods)) {
             Outcome::Command(command) => self.execute(command),
             Outcome::Pending => {}
-            Outcome::Unbound => {
-                // Encoded with the modifiers of the press itself. Those of
-                // the `KeyPress` have lost Shift, which the shell is owed.
-                if let Some((pane, None)) = self.focus() {
-                    pane.send_key(key, mods);
-                }
-            }
+            Outcome::Unbound => self.key_for_pane(key, mods),
         }
+    }
+
+    /// Hands the pane with the focus a key press that no binding took, in
+    /// insert mode: the shell's to read, or the player's to act on. In the
+    /// other modes such a press does nothing.
+    fn key_for_pane(&mut self, key: Key, mods: Mods) {
+        let Some((pane, None)) = self.focus() else {
+            return;
+        };
+        // With the modifiers of the press itself. Those of the `KeyPress`
+        // have lost Shift, which the shell is owed.
+        pane.send_key(key, mods);
+        // A key can close a pane that plays a recording, and most keys
+        // change what such a pane is called.
+        if pane.has_ended() {
+            let id = pane.id();
+            self.change(|tabs, _| tabs.close(id));
+        }
+        self.titles_stale = true;
     }
 
     /// Takes text that was not typed as one key press, such as what an input
@@ -321,6 +349,9 @@ impl Session {
             Command::Hint(action) => self.hint(action),
             Command::Palette => self.open_palette(),
 
+            Command::ToggleRecording => self.toggle_recording(),
+            Command::PlayRecording => self.choose_recording(),
+
             Command::Split(axis) => self.change(|tabs, new| tabs.split(axis, new)),
             Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
             Command::ClosePane => self.change(|tabs, _| {
@@ -360,7 +391,9 @@ impl Session {
         self.panes.woken(pane);
     }
 
-    /// True while there is something for [`Session::pump`] to do.
+    /// True while there is something for [`Session::pump`] to do: a pane
+    /// was woken, has more output than was applied, or plays a recording of
+    /// which something has come due.
     pub fn has_output(&self) -> bool {
         self.panes.has_output()
     }
@@ -371,27 +404,45 @@ impl Session {
     ///
     /// The panes take turns at it, whether they are on show or not, so one
     /// that prints without end does not hold up another
-    /// ([`Panes::pump`]). A pane whose shell has exited is closed, as the
-    /// command that closes a pane would close it. In normal mode the view
-    /// is kept on the cursor.
+    /// ([`Panes::pump`]). A pane that has ended, which is one whose shell
+    /// has exited, is closed as the command that closes a pane would close
+    /// it. In normal mode the view is kept on the cursor. What a pane has
+    /// to tell the user by now is shown as a notice.
+    ///
+    /// A recording that is played is fed to its terminal here too, as far
+    /// as it has come due, and takes its turns like the output of a shell.
     pub fn pump(&mut self, budget: Duration) -> bool {
         let focused = self.tabs.focused();
-        let (mut in_focus, mut exited) = (false, Vec::new());
+        let (mut in_focus, mut ended, mut news) = (false, Vec::new(), Vec::new());
         let more = self.panes.pump(budget, |pane| {
             in_focus |= Some(pane.id()) == focused;
-            if pane.has_exited() {
-                exited.push(pane.id());
+            if pane.has_ended() {
+                ended.push(pane.id());
             }
+            pane.take_news(&mut news);
         });
-        // Any of the shells may have set another title.
+        // Any of the shells may have set another title, a recording that is
+        // made has grown with what was applied, and one that is played has
+        // moved on.
         self.titles_stale = true;
         if in_focus {
             self.terminal_changed();
         }
-        for pane in exited {
+        if !news.is_empty() {
+            self.notify(news);
+        }
+        for pane in ended {
             self.change(|tabs, _| tabs.close(pane));
         }
         more
+    }
+
+    /// When [`Session::pump`] next has something to do that nobody is
+    /// woken for, which is when to pump unasked: a recording that is played
+    /// has something to show by then. `None` while no recording is playing,
+    /// and so for a session of shells alone.
+    pub fn due(&self) -> Option<Instant> {
+        self.panes.due()
     }
 
     /// Says how many cells the window has for its panes. Those on show are
@@ -406,6 +457,9 @@ impl Session {
             self.grid = grid;
             self.lay_out();
             self.terminal_changed();
+            // A pane that plays a recording says in its title whether it
+            // has room for all of it.
+            self.titles_stale = true;
         }
     }
 
@@ -499,11 +553,17 @@ impl Session {
     /// insert mode, where it goes to the shell, while a search is being
     /// typed, and while the palette is up. That is when an input method has
     /// something to compose. It has not in hint mode, whatever the mode
-    /// beneath it: the keys of a label are keys.
+    /// beneath it: the keys of a label are keys. Nor has it in a pane that
+    /// plays a recording, where insert mode is the keys of the player.
     pub fn takes_text(&self) -> bool {
-        match &self.modal {
-            Some(modal) => modal.takes_text(),
-            None => self.normal.as_ref().is_none_or(Normal::is_prompting),
+        match (&self.modal, &self.normal) {
+            (Some(modal), _) => modal.takes_text(),
+            (None, Some(normal)) => normal.is_prompting(),
+            (None, None) => {
+                let focused = self.tabs.focused();
+                let pane = focused.and_then(|pane| self.panes.get(pane));
+                pane.is_none_or(Pane::takes_text)
+            }
         }
     }
 
@@ -513,9 +573,11 @@ impl Session {
         self.font_px
     }
 
-    /// What each tab is called, from the first: the title that the shell of
-    /// its focused pane has set, or the program's name, and for the active
-    /// tab the mode after that when it is not insert.
+    /// What each tab is called, from the first: what its focused pane is
+    /// called ([`Pane::title`]), which is the title that its shell has set
+    /// or the program's name, and for the active tab the mode after that
+    /// when it is not insert. A tab with a pane that is being recorded
+    /// starts with the mark of that, whichever of its panes it is.
     ///
     /// This is cheap to ask for after every event: the names are worked out
     /// again only once something they depend on may have changed.
@@ -531,14 +593,16 @@ impl Session {
             // The names of before give their memory to those of now.
             self.titles.resize_with(focuses.len(), String::new);
             for (title, (tab, pane)) in self.titles.iter_mut().zip(focuses.enumerate()) {
-                let pane = self.panes.get(pane);
-                let set = pane.map_or("", |pane| pane.terminal().title());
                 title.clear();
-                title.push_str(if set.is_empty() { DEFAULT_TITLE } else { set });
+                match self.panes.get(pane) {
+                    Some(pane) => pane.title(title),
+                    None => title.push_str(UNTITLED),
+                }
                 if let Some(mode) = mode.filter(|_| Some(tab) == active) {
                     title.extend([" [", mode, "]"]);
                 }
             }
+            self.mark_recorded_tabs();
         }
         &self.titles
     }
@@ -553,7 +617,7 @@ impl Session {
     pub fn title(&mut self) -> &str {
         let active = self.active_tab();
         let title = self.tab_titles().get(active);
-        title.map_or(DEFAULT_TITLE, String::as_str)
+        title.map_or(UNTITLED, String::as_str)
     }
 
     /// True once there is nothing left to show: the user asked to quit, or
@@ -585,16 +649,27 @@ impl Session {
     ///   cannot be started, which is noted on stderr, the operation is
     ///   taken back: the model is as it was, and nothing else happens.
     /// - The shells of the panes that left are ended, without waiting for
-    ///   them to be gone.
+    ///   them to be gone. If one of them was being recorded, a notice says
+    ///   where its recording is.
     /// - The panes on show are given their cells, and their terminals the
     ///   sizes of those.
     /// - The keyboard follows the focus, by the rules in the module
     ///   documentation, and a modal does not: it is taken down.
     fn change(&mut self, operation: impl FnOnce(&mut Tabs, PaneId) -> Change) {
+        self.change_with(Source::Shell, operation);
+    }
+
+    /// As [`Session::change`], where a pane that the operation adds is one
+    /// whose terminal `source` feeds.
+    fn change_with(
+        &mut self,
+        source: Source<'_>,
+        operation: impl FnOnce(&mut Tabs, PaneId) -> Change,
+    ) {
         let (tab, focused) = (self.tabs.active(), self.tabs.focused());
         let change = operation(&mut self.tabs, self.panes.next_id());
         if let Some(new) = change.opened
-            && !self.start(new)
+            && !self.start(new, source)
         {
             // Closing the pane puts back all that a split changed. After a
             // new tab it leaves the tab next to it on show, which need not
@@ -605,8 +680,12 @@ impl Session {
             }
             return;
         }
+        let mut told = Vec::new();
         for &pane in &change.closed {
-            self.panes.end(pane);
+            told.extend(self.panes.end(pane));
+        }
+        if !told.is_empty() {
+            self.notify(told);
         }
         if change.layout {
             self.lay_out();
@@ -629,15 +708,16 @@ impl Session {
         self.titles_stale = true;
     }
 
-    /// Starts the shell of `new`, a pane that the model has just been
-    /// given, in a terminal the size of the cells the pane takes. Returns
-    /// false if there is to be no such pane: the window has no room for
-    /// it, or its shell cannot be started, which is noted on stderr.
-    fn start(&mut self, new: PaneId) -> bool {
+    /// Starts `new`, a pane that the model has just been given, with what
+    /// `source` says feeds its terminal, at the size of the cells the pane
+    /// takes. Returns false if there is to be no such pane: the window has
+    /// no room for it, or its shell cannot be started, which is noted on
+    /// stderr.
+    fn start(&mut self, new: PaneId, source: Source<'_>) -> bool {
         let Some(area) = self.tabs.layout(self.grid).area(new) else {
             return false;
         };
-        match self.panes.start(area.size()) {
+        match self.panes.start(area.size(), source) {
             Ok(started) => {
                 debug_assert_eq!(started, new);
                 true
@@ -746,6 +826,10 @@ impl Session {
                 self.notify(vec![what]);
             }
             modal::Outcome::Run(command) => self.execute(command),
+            modal::Outcome::Play(file) => {
+                self.modal = None;
+                self.play(&file);
+            }
         }
         // Whatever it was, the modal may show something else now.
         self.overlay_stale = true;
@@ -771,7 +855,7 @@ impl Session {
             return;
         };
         let bindings = self.keymap.bindings(self.mode());
-        let choosing = Choosing::open(&bindings, pane.terminal());
+        let choosing = Choosing::commands(&bindings, pane.terminal());
         self.modal = Some(Box::new(choosing));
     }
 
@@ -847,6 +931,8 @@ mod tests {
     use std::time::Instant;
 
     mod modal;
+    mod playing;
+    mod recording;
 
     const NO_MODS: Mods = Mods::empty();
 
@@ -871,8 +957,14 @@ mod tests {
     /// As `session`, in a window with `grid` cells for its panes.
     fn session_in(grid: Size) -> (Session, Shells) {
         let (spawn, shells) = spawner();
-        let session = Session::new(grid, spawn, Keymap::default(), FONT_PX, ALPHABET);
+        let session = Session::new(grid, spawn, Keymap::default(), FONT_PX, ALPHABET, nowhere());
         (session.unwrap(), shells)
+    }
+
+    /// No folder for recordings, which is what the sessions of these tests
+    /// have unless a test is about recording: nothing is ever written.
+    fn nowhere() -> Recordings {
+        Recordings::new(None)
     }
 
     /// The pane the keyboard is for.
@@ -1663,7 +1755,7 @@ mod tests {
     #[test]
     fn the_font_size_a_session_is_given_is_the_one_it_starts_with_and_resets_to() {
         let (spawn, _shells) = spawner();
-        let session = Session::new(GRID, spawn, Keymap::default(), 21.5, ALPHABET);
+        let session = Session::new(GRID, spawn, Keymap::default(), 21.5, ALPHABET, nowhere());
         let mut session = session.unwrap();
         assert_eq!(session.font_px(), 21.5);
         session.execute(Command::DecreaseFontSize);
@@ -1691,7 +1783,8 @@ mod tests {
         keymap.bind(Mode::Insert, "f2 n", TO_NORMAL).unwrap();
         keymap.bind(Mode::Normal, "q", Command::Quit).unwrap();
         let (spawn, _shells) = spawner();
-        let mut session = Session::new(SMALL, spawn, keymap, FONT_PX, ALPHABET).unwrap();
+        let session = Session::new(SMALL, spawn, keymap, FONT_PX, ALPHABET, nowhere());
+        let mut session = session.unwrap();
 
         press(&mut session, "ctrl+t");
         assert_eq!(session.tab_titles().len(), 2);
@@ -2130,7 +2223,7 @@ mod tests {
         // Without a first shell there is no session.
         let (spawn, shells) = spawner();
         shells.fail();
-        let error = Session::new(GRID, spawn, Keymap::default(), FONT_PX, ALPHABET)
+        let error = Session::new(GRID, spawn, Keymap::default(), FONT_PX, ALPHABET, nowhere())
             .err()
             .expect("a session without a shell");
         assert!(error.starts_with("cannot start a shell"), "{error}");

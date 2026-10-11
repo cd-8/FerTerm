@@ -1,9 +1,10 @@
 //! What takes the keyboard away from the key bindings for a while: hint
-//! mode, and the command palette.
+//! mode, the command palette, and the list of recordings to play, which is
+//! the palette with other entries.
 //!
-//! Both are put up over the pane with the focus by a command, take every
-//! key for themselves while they are up, and are gone again after a few
-//! presses, with the keyboard in the mode it was in before. Neither is a
+//! Each is put up over the pane with the focus by a command, takes every
+//! key for itself while it is up, and is gone again after a few presses,
+//! with the keyboard in the mode it was in before. None is a
 //! [`Mode`](crate::command::Mode). A mode is what bindings are looked up
 //! in, and there is nothing to bind here: hint mode's keys are the keys of
 //! its labels, which a user chooses as an alphabet and not one by one, and
@@ -15,20 +16,24 @@
 //! it when the terminal under it has changed, and does what each of those
 //! comes to, which a modal says as an [`Outcome`]. Whatever a modal wants
 //! done to the session it asks for that way. In particular a command chosen
-//! from the palette is handed back to be run where every command is run.
+//! from the palette is handed back to be run where every command is run,
+//! and a recording chosen from the list of them is handed back to be
+//! played.
 //!
 //! Its parts, by what each one knows:
 //!
 //! - `hinting`: the keys of hint mode, what is done with the hint that is
 //!   picked, and where its labels are shown.
 //! - `choosing`: the keys of the palette, and how its list is laid out in
-//!   the cells of a pane.
+//!   the cells of a pane, whatever the list is of.
 //!
-//! What there is to pick, and which commands are listed for what is typed,
+//! What there is to pick, and which entries are listed for what is typed,
 //! is the knowledge of the models, `hints` and `palette`.
 
 mod choosing;
 mod hinting;
+
+use std::path::PathBuf;
 
 use ferterm_core::{Key, Mods, Terminal};
 
@@ -80,4 +85,7 @@ pub enum Outcome {
     /// Take the modal down and then run this command, as if its keys had
     /// been pressed where the modal was put up.
     Run(Command),
+    /// Take the modal down and then play the recording in this file, in a
+    /// pane of its own.
+    Play(PathBuf),
 }

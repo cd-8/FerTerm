@@ -1,4 +1,5 @@
-//! Where the config file is when the user has not said.
+//! Where the config file is when the user has not said, and where the
+//! recordings are kept when the file does not say.
 
 use std::env;
 use std::ffi::OsString;
@@ -8,6 +9,10 @@ use std::path::PathBuf;
 /// configuration in, and the name of the file.
 const FOLDER: &str = "ferterm";
 const FILE: &str = "config.toml";
+
+/// The folder the recordings are in, within the program's own among the
+/// folders a platform keeps data in.
+const RECORDINGS: &str = "recordings";
 
 /// The path of the config file on this platform, whether or not a file is
 /// there:
@@ -19,14 +24,19 @@ const FILE: &str = "config.toml";
 /// `None` if the environment does not say where the user's folders are, in
 /// which case there is no file to read.
 pub fn default_path() -> Option<PathBuf> {
-    let platform = if cfg!(windows) {
-        Platform::Windows
-    } else if cfg!(target_os = "macos") {
-        Platform::MacOs
-    } else {
-        Platform::Linux
-    };
-    path_on(platform, |name| env::var_os(name))
+    path_on(Platform::this(), |name| env::var_os(name))
+}
+
+/// The folder that recordings are kept in on this platform when the
+/// settings name none, whether or not it is there:
+///
+/// - Windows: `%LOCALAPPDATA%\ferterm\recordings`.
+/// - Linux and macOS: `$XDG_DATA_HOME/ferterm/recordings`, and
+///   `~/.local/share/ferterm/recordings` when that variable is not set.
+///
+/// `None` if the environment does not say where the user's folders are.
+pub fn default_recordings_dir() -> Option<PathBuf> {
+    recordings_dir_on(Platform::this(), |name| env::var_os(name))
 }
 
 /// The platforms whose rules for the place of the file are known. Every
@@ -36,6 +46,19 @@ enum Platform {
     Windows,
     MacOs,
     Linux,
+}
+
+impl Platform {
+    /// The one the program was built for.
+    fn this() -> Platform {
+        if cfg!(windows) {
+            Platform::Windows
+        } else if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else {
+            Platform::Linux
+        }
+    }
 }
 
 /// The path of the config file under the rules of `platform`, in an
@@ -58,14 +81,52 @@ fn path_on(platform: Platform, var: impl Fn(&str) -> Option<OsString>) -> Option
     Some(config_dir.join(FOLDER).join(FILE))
 }
 
+/// The folder the recordings are kept in under the rules of `platform`, in
+/// an environment where `var` gives the value of a variable. Like
+/// [`path_on`], it does not look at the file system.
+fn recordings_dir_on(
+    platform: Platform,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    let data_dir = match platform {
+        // Not `%APPDATA%`, where the config file is. That folder follows a
+        // user from one machine to the next where profiles roam, and a
+        // recording can be tens of megabytes of what one machine showed.
+        Platform::Windows => PathBuf::from(set("LOCALAPPDATA")?),
+        // As for the config file, macOS follows Linux.
+        Platform::MacOs | Platform::Linux => xdg_data_home(set)?,
+    };
+    Some(data_dir.join(FOLDER).join(RECORDINGS))
+}
+
 /// The folder the XDG rules give for configuration: `$XDG_CONFIG_HOME`,
-/// and `~/.config` when that is not set. By those rules a value that is not
-/// an absolute path counts as not set.
+/// and `~/.config` when that is not set.
 fn xdg_config_home(set: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    xdg_home(set, "XDG_CONFIG_HOME", &[".config"])
+}
+
+/// The folder the XDG rules give for a user's data: `$XDG_DATA_HOME`, and
+/// `~/.local/share` when that is not set.
+fn xdg_data_home(set: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    xdg_home(set, "XDG_DATA_HOME", &[".local", "share"])
+}
+
+/// One of the folders of the XDG rules: the one that `variable` names, and
+/// the folder at `fallback` under the user's home when that is not set. By
+/// those rules a value that is not an absolute path counts as not set.
+fn xdg_home(
+    set: impl Fn(&str) -> Option<OsString>,
+    variable: &str,
+    fallback: &[&str],
+) -> Option<PathBuf> {
     let absolute = |dir: &OsString| dir.as_encoded_bytes().starts_with(b"/");
-    match set("XDG_CONFIG_HOME").filter(absolute) {
+    match set(variable).filter(absolute) {
         Some(dir) => Some(PathBuf::from(dir)),
-        None => Some(PathBuf::from(set("HOME")?).join(".config")),
+        None => {
+            let home = PathBuf::from(set("HOME")?);
+            Some(fallback.iter().fold(home, |dir, part| dir.join(part)))
+        }
     }
 }
 
@@ -209,6 +270,64 @@ mod tests {
                 path.ends_with(Path::new("ferterm").join("config.toml")),
                 "{path:?}"
             );
+        }
+        if let Some(dir) = default_recordings_dir() {
+            assert!(
+                dir.ends_with(Path::new("ferterm").join("recordings")),
+                "{dir:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn on_windows_the_recordings_are_under_the_local_appdata() {
+        let vars = [
+            ("APPDATA", r"C:\Users\ada\AppData\Roaming"),
+            ("LOCALAPPDATA", r"C:\Users\ada\AppData\Local"),
+            ("HOME", "/home/ada"),
+            ("XDG_DATA_HOME", "/xdg"),
+        ];
+        assert_eq!(
+            recordings_dir_on(Platform::Windows, env(&vars)),
+            Some(joined(
+                r"C:\Users\ada\AppData\Local",
+                &["ferterm", "recordings"]
+            ))
+        );
+        // Not beside the config file, which is where profiles roam.
+        let roaming = [("APPDATA", r"C:\Users\ada\AppData\Roaming")];
+        assert_eq!(recordings_dir_on(Platform::Windows, env(&roaming)), None);
+        let empty = [("LOCALAPPDATA", "")];
+        assert_eq!(recordings_dir_on(Platform::Windows, env(&empty)), None);
+    }
+
+    #[test]
+    fn on_linux_and_macos_the_recordings_are_under_the_xdg_data_folder() {
+        let set = [
+            ("XDG_DATA_HOME", "/home/ada/data"),
+            ("XDG_CONFIG_HOME", "/home/ada/dotfiles"),
+            ("HOME", "/home/ada"),
+            ("LOCALAPPDATA", r"C:\nowhere"),
+        ];
+        let unset = [("HOME", "/home/ada"), ("XDG_CONFIG_HOME", "/elsewhere")];
+        let relative = [("XDG_DATA_HOME", "data"), ("HOME", "/home/ada")];
+        for platform in [Platform::Linux, Platform::MacOs] {
+            assert_eq!(
+                recordings_dir_on(platform, env(&set)),
+                Some(joined("/home/ada/data", &["ferterm", "recordings"])),
+                "{platform:?}"
+            );
+            for vars in [&unset[..], &relative] {
+                assert_eq!(
+                    recordings_dir_on(platform, env(vars)),
+                    Some(joined(
+                        "/home/ada",
+                        &[".local", "share", "ferterm", "recordings"]
+                    )),
+                    "{platform:?} with {vars:?}"
+                );
+            }
+            assert_eq!(recordings_dir_on(platform, env(&[])), None, "{platform:?}");
         }
     }
 }

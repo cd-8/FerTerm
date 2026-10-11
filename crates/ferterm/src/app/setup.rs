@@ -11,7 +11,7 @@
 //! No setting can keep the program from starting. One that cannot be used
 //! is left at its default, with a warning.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ferterm_core::Size;
 
@@ -37,6 +37,8 @@ const SHELL_PROGRAM: &str = "shell.program";
 pub struct Setup {
     /// The program the command line asks for.
     program: Option<Shell>,
+    /// The recording the command line asks to have played.
+    recording: Option<PathBuf>,
     /// The config file the settings are from. `None` where the user named
     /// none and the platform has no place for one.
     file: Option<PathBuf>,
@@ -60,7 +62,11 @@ impl Setup {
     /// As [`Setup::load`], with `default_path` asked for the platform's
     /// place for the config file, if that comes to be needed.
     fn read(args: Args, default_path: impl FnOnce() -> Option<PathBuf>) -> Setup {
-        let Args { config, shell } = args;
+        let Args {
+            config,
+            play,
+            shell,
+        } = args;
         let (file, (settings, warnings)) = match config {
             Some(named) => {
                 let loaded = config::load_named(&named);
@@ -76,10 +82,19 @@ impl Setup {
         };
         Setup {
             program: shell,
+            recording: play,
             file,
             settings,
             warnings,
         }
+    }
+
+    /// The recording that the first pane is to play, in place of running a
+    /// shell: the one the command line asks for, if it asks for one. Of
+    /// what kind the file is, and whether it is there, is the pane's to
+    /// find out and to tell.
+    pub fn recording(&self) -> Option<&Path> {
+        self.recording.as_deref()
     }
 
     /// The program to run in every pane: the one the command line asks for.
@@ -141,6 +156,15 @@ impl Setup {
     /// first coming first.
     pub fn hint_alphabet(&self) -> &str {
         &self.settings.hint_alphabet
+    }
+
+    /// The folder that recordings are written to and listed from: the one
+    /// the settings name, or else the platform's place for them. `None`
+    /// where the settings name none and the platform has no such place.
+    /// Whether the folder is there is not looked into.
+    pub fn recordings_dir(&self) -> Option<PathBuf> {
+        let named = self.settings.recordings_dir.clone();
+        named.or_else(config::default_recordings_dir)
     }
 
     /// The colours everything is drawn in.
@@ -334,7 +358,7 @@ mod tests {
         let file = TempFile::holding(name, text);
         let args = Args {
             config: Some(file.0.clone()),
-            shell: None,
+            ..Args::default()
         };
         Setup::read(args, no_default)
     }
@@ -452,12 +476,47 @@ mod tests {
     }
 
     #[test]
+    fn the_recording_to_play_is_the_command_lines_and_there_is_none_without() {
+        assert_eq!(without_a_file().recording(), None);
+        assert_eq!(from_text("no-recording", "").recording(), None);
+        // Wherever the file is, and whatever the settings say of a folder.
+        let args = Args {
+            play: Some(PathBuf::from(r"D:\elsewhere\demo.cast")),
+            ..Args::default()
+        };
+        let setup = Setup::read(args, || None);
+        let asked_for = Path::new(r"D:\elsewhere\demo.cast");
+        assert_eq!(setup.recording(), Some(asked_for));
+        // The shell is what it is without: the panes opened later run it.
+        assert_eq!(setup.shell(), Shell::platform_default());
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_recordings_are_in_the_folder_the_file_names_or_else_the_platforms() {
+        let setup = from_text("recordings", "[recordings]\ndirectory = 'D:\\Casts'\n");
+        assert_eq!(setup.recordings_dir(), Some(PathBuf::from(r"D:\Casts")));
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+
+        // Asking for the platform's place reads the environment and
+        // nothing else: no folder is looked at or made.
+        let usual = config::default_recordings_dir();
+        assert_eq!(without_a_file().recordings_dir(), usual);
+        let setup = from_text("no-recordings", "[recordings]\ndirectory = 7\n");
+        assert_eq!(setup.recordings_dir(), usual);
+        assert_eq!(
+            told(&setup),
+            ["line 2: recordings.directory: expected a string, found 7; the default is used"]
+        );
+    }
+
+    #[test]
     fn the_settings_are_read_from_the_file_the_command_line_names() {
         let named = TempFile::holding("named", "[window]\ncolumns = 80\nrows = 24\n");
         let usual = TempFile::holding("usual-unread", "[window]\ncolumns = 132\n");
         let args = Args {
             config: Some(named.0.clone()),
-            shell: None,
+            ..Args::default()
         };
         // The platform's place is not even asked for.
         let setup = Setup::read(args.clone(), no_default);
@@ -486,7 +545,7 @@ mod tests {
 
         let args = Args {
             config: Some(missing.0.clone()),
-            shell: None,
+            ..Args::default()
         };
         let setup = Setup::read(args, no_default);
         let about = format!("In the config file {}:", missing.0.display());
@@ -700,8 +759,12 @@ mod tests {
         let text = "[shell]\nprogram = \"nu.exe\"\nargs = [\"--login\", \"-n\"]\n";
         let file = TempFile::holding("shell", text);
         let from = |shell: Option<Shell>| {
-            let config = Some(file.0.clone());
-            Setup::read(Args { config, shell }, no_default)
+            let args = Args {
+                config: Some(file.0.clone()),
+                shell,
+                ..Args::default()
+            };
+            Setup::read(args, no_default)
         };
         // The file's program with its arguments, in the directory the
         // terminal was started in.
@@ -745,6 +808,7 @@ mod tests {
         let args = Args {
             config: Some(file.0.clone()),
             shell: Some(program("no-such.exe", &[])),
+            ..Args::default()
         };
         let mut asked_for = Setup::read(args, no_default);
         assert_eq!(asked_for.fall_back(why.to_owned()), Err(why.to_owned()));
@@ -1008,7 +1072,7 @@ mod tests {
         let file = TempFile::holding("problems", &text);
         let args = Args {
             config: Some(file.0.clone()),
-            shell: None,
+            ..Args::default()
         };
         let mut setup = Setup::read(args, no_default);
         // Asked in another order than the file has them. Whether there is

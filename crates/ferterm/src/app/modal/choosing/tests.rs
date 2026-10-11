@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use ferterm_core::Terminal;
 
 use super::*;
@@ -25,7 +27,7 @@ fn bindings(mode: Mode) -> Vec<(String, Command)> {
 /// it, as it is opened from normal mode.
 fn open(cols: u16, rows: u16) -> (Choosing, Terminal) {
     let terminal = Terminal::new(Size::new(cols, rows));
-    let choosing = Choosing::open(&bindings(Mode::Normal), &terminal);
+    let choosing = Choosing::commands(&bindings(Mode::Normal), &terminal);
     (choosing, terminal)
 }
 
@@ -161,7 +163,7 @@ fn the_palette_opens_on_the_first_commands_with_nothing_typed() {
 fn every_row_is_shown_whole_in_a_window_of_the_default_width() {
     for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
         let terminal = Terminal::new(Size::new(100, 30));
-        let mut choosing = Choosing::open(&bindings(mode), &terminal);
+        let mut choosing = Choosing::commands(&bindings(mode), &terminal);
         // Down the list, a command at a time, until each has been shown.
         let mut seen = std::collections::HashSet::new();
         for _ in Command::ALL {
@@ -199,7 +201,7 @@ fn the_columns_are_as_wide_as_the_longest_name_and_the_longest_keys() {
 fn the_keys_of_a_command_are_those_of_the_mode_the_palette_was_opened_from() {
     let terminal = Terminal::new(Size::new(120, 30));
     let keys_of = |mode: Mode, name: &str| -> String {
-        let mut choosing = Choosing::open(&bindings(mode), &terminal);
+        let mut choosing = Choosing::commands(&bindings(mode), &terminal);
         type_text(&mut choosing, name);
         let rows = listed(&mut choosing, &terminal);
         let found = rows[1].strip_prefix(&format!(" {name}")).expect("the name");
@@ -217,7 +219,7 @@ fn the_keys_of_a_command_are_those_of_the_mode_the_palette_was_opened_from() {
     assert_eq!(keys_of(Mode::Normal, "hint_copy"), "f");
 
     // With no keys at all there is no column for them.
-    let mut choosing = Choosing::open(&[], &terminal);
+    let mut choosing = Choosing::commands(&[], &terminal);
     assert_eq!(choosing.keys_width, 0);
     assert_eq!(
         listed(&mut choosing, &terminal)[1],
@@ -689,7 +691,7 @@ fn the_palette_is_drawn_on_its_rows_alone_and_a_key_repaints_what_it_changed() {
     let before = frame.pixels.clone();
     let [list, chosen_row] = [Listed, Chosen].map(|kind| highlight_color(&mut frame, kind));
 
-    let mut choosing = Choosing::open(&bindings(Mode::Normal), &terminal);
+    let mut choosing = Choosing::commands(&bindings(Mode::Normal), &terminal);
     mark_everything(&mut frame);
     draw_list(&mut frame, &mut terminal, &mut choosing);
     assert_eq!(repainted_rows(&frame), (0..11).collect::<Vec<u32>>());
@@ -769,7 +771,7 @@ fn the_palette_is_drawn_in_a_pane_too_small_for_most_of_it() {
             return;
         };
         terminal.advance(b"\x1b[?25l");
-        let mut choosing = Choosing::open(&bindings(Mode::Normal), &terminal);
+        let mut choosing = Choosing::commands(&bindings(Mode::Normal), &terminal);
         type_text(&mut choosing, "s");
         draw_list(&mut frame, &mut terminal, &mut choosing);
         assert_eq!(
@@ -795,4 +797,115 @@ fn repainted_rows_of(frame: &Screen) -> Vec<u32> {
     let rows = 0..u32::from(frame.grid_size().rows);
     let shows = |row: &u32| !all(&row_pixels(frame, *row), background());
     rows.filter(shows).collect()
+}
+
+// The list of recordings: the same list with other entries.
+
+/// A recording called `name` in a folder of recordings, with `about` to
+/// say of it.
+fn recording(name: &str, about: &str) -> Found {
+    Found {
+        file: Path::new("recordings").join(name),
+        name: name.to_owned(),
+        about: about.to_owned(),
+    }
+}
+
+/// What choosing the recording called `name` comes to.
+fn plays(name: &str) -> Outcome {
+    Outcome::Play(Path::new("recordings").join(name))
+}
+
+/// Three recordings, as they are listed: the newest first.
+fn recordings() -> Vec<Found> {
+    vec![
+        recording("2026-10-11T14-03-22Z.cast", "37 KB, 12 s ago"),
+        recording("demo.cast", "1.4 MB, 3 h ago"),
+        recording("2026-10-09T08-53-20Z.cast", "1 KB, 2 d ago"),
+    ]
+}
+
+#[test]
+fn the_recordings_are_listed_in_the_order_given_each_with_what_is_said_of_it() {
+    let terminal = Terminal::new(Size::new(60, 8));
+    let mut choosing = Choosing::recordings(recordings(), &terminal);
+    let overlay = shown(&mut choosing, &terminal);
+    // A column of names as wide as the longest, none of keys, and the
+    // rest: nothing here has keys.
+    assert_eq!(
+        rows(&overlay),
+        [
+            "play:",
+            " 2026-10-11T14-03-22Z.cast  37 KB, 12 s ago",
+            " demo.cast                  1.4 MB, 3 h ago",
+            " 2026-10-09T08-53-20Z.cast  1 KB, 2 d ago",
+        ]
+    );
+    // The first is the chosen one, and what is typed comes after the
+    // word that says what choosing does.
+    assert_eq!(chosen(&overlay, 60), [1]);
+    assert_eq!(overlay.cursor, Some((6, 0)));
+    assert!(choosing.takes_text());
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        plays("2026-10-11T14-03-22Z.cast")
+    );
+}
+
+#[test]
+fn a_recording_is_found_by_typing_and_chosen_with_the_keys_of_the_palette() {
+    let terminal = Terminal::new(Size::new(60, 8));
+    let mut choosing = Choosing::recordings(recordings(), &terminal);
+    assert_eq!(press(&mut choosing, Key::Down), Outcome::Stay);
+    assert_eq!(press(&mut choosing, Key::Enter), plays("demo.cast"));
+    assert_eq!(press(&mut choosing, Key::End), Outcome::Stay);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        plays("2026-10-09T08-53-20Z.cast")
+    );
+
+    // By its name, and by what is said of it where no name has it.
+    type_text(&mut choosing, "10-09");
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        ["play: 10-09", " 2026-10-09T08-53-20Z.cast  1 KB, 2 d ago"]
+    );
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        plays("2026-10-09T08-53-20Z.cast")
+    );
+    for _ in 0..5 {
+        assert_eq!(press(&mut choosing, Key::Backspace), Outcome::Stay);
+    }
+    type_text(&mut choosing, "MB");
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        ["play: MB", " demo.cast                  1.4 MB, 3 h ago"]
+    );
+    assert_eq!(press(&mut choosing, Key::Enter), plays("demo.cast"));
+
+    // Nothing is called what is typed: Enter has nothing to play.
+    type_text(&mut choosing, "zz");
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        ["play: MBzz", " no recording is called that"]
+    );
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+}
+
+#[test]
+fn a_name_longer_than_names_are_given_room_for_is_cut_short() {
+    let long = format!("{}.cast", "n".repeat(70));
+    let found = vec![
+        recording(&long, "9 KB, 1 min ago"),
+        recording("b.cast", "1 KB, 1 d ago"),
+    ];
+    let terminal = Terminal::new(Size::new(80, 5));
+    let mut choosing = Choosing::recordings(found, &terminal);
+    let cut = format!(" {}\u{2026}  9 KB, 1 min ago", "n".repeat(39));
+    let short = format!(" {:<40}  1 KB, 1 d ago", "b.cast");
+    assert_eq!(listed(&mut choosing, &terminal), ["play:", &cut, &short]);
+    // What is cut is the picture of it, and the file is the whole name's.
+    assert_eq!(press(&mut choosing, Key::Enter), plays(&long));
 }

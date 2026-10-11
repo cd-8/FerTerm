@@ -76,6 +76,7 @@ pub(super) const ROOT: Keys = &[
     ("scrollback", Takes::Table(SCROLLBACK)),
     ("shell", Takes::Table(SHELL)),
     ("hints", Takes::Table(HINTS)),
+    ("recordings", Takes::Table(RECORDINGS)),
     ("colors", Takes::Table(COLORS)),
     (KEY_BINDINGS, Takes::Table(MODES)),
 ];
@@ -135,6 +136,15 @@ const SHELL: Keys = &[
 const HINTS: Keys = &[(
     "alphabet",
     Takes::Alphabet(2..=64, |settings, keys| settings.hint_alphabet = keys),
+)];
+
+// Whether there is such a folder, or one can be made, is found out when a
+// recording is started or the recordings are listed, and said then.
+const RECORDINGS: Keys = &[(
+    "directory",
+    Takes::Text(|settings, path| {
+        settings.recordings_dir = given(path).map(PathBuf::from);
+    }),
 )];
 
 const COLORS: Keys = &[
@@ -273,6 +283,8 @@ pub(super) mod tests {
                 "shell.args",
                 "hints",
                 "hints.alphabet",
+                "recordings",
+                "recordings.directory",
                 "colors",
                 "colors.foreground",
                 "colors.background",
@@ -421,6 +433,7 @@ pub(super) mod tests {
         assert_eq!(expected("font"), "a table");
         assert_eq!(expected("keys.normal"), "a table");
         assert_eq!(expected("font.family"), "a string");
+        assert_eq!(expected("recordings.directory"), "a string");
         assert_eq!(expected("shell.args"), "an array of strings");
         assert_eq!(
             expected("hints.alphabet"),

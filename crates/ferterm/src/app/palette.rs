@@ -1,11 +1,15 @@
-//! The command palette: every command there is, in a list that narrows as
-//! a user types, each with what it does and the keys that run it. It is how
-//! a command is found whose keys are forgotten, or were never known.
+//! A list that narrows as a user types, to choose one thing from by its
+//! name. The command palette is one: every command there is, each with
+//! what it does and the keys that run it, which is how a command is found
+//! whose keys are forgotten or were never known. The list of the
+//! recordings there are to play is another.
 //!
-//! Nothing here needs a window or a keymap. A [`Palette`] is given its
-//! entries as plain values and changes only with what is typed and with the
-//! moves of its selection. Running the command that is chosen is its
-//! owner's business.
+//! Nothing here needs a window or a keymap, or knows what an entry stands
+//! for. A [`Palette`] is given its entries as plain values and changes only
+//! with what is typed and with the moves of its selection. It says which
+//! entry is chosen by that entry's place among those it was given
+//! ([`Palette::chosen`]); what choosing it comes to is its owner's
+//! business.
 //!
 //! ```text
 //!  > tab                                   what is typed
@@ -50,6 +54,8 @@
 
 mod rank;
 
+use std::borrow::Cow;
+
 use crate::command::Command;
 
 /// How many characters can be typed. No name or description is as long,
@@ -57,24 +63,25 @@ use crate::command::Command;
 /// not be handed a pasted file.
 const LONGEST: usize = 64;
 
-/// A command in the list.
+/// One thing in the list: a command, or whatever else is chosen from one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    pub command: Command,
     /// What it is listed and found as.
-    pub name: &'static str,
-    /// What it does, in a line. It is found by this too.
-    pub description: &'static str,
-    /// The key sequences that run it, each in the notation of bindings.
-    /// None for a command that no key runs.
+    pub name: Cow<'static, str>,
+    /// What it is or does, in a line. It is found by this too.
+    pub description: Cow<'static, str>,
+    /// The key sequences that do without the list what choosing the entry
+    /// does, each in the notation of bindings. None where no key does.
     pub keys: Vec<String>,
 }
 
-/// An entry for every command there is, in the order commands are listed
-/// in, each with the keys that run it according to `bindings`, in the
-/// order they are in there. `bindings` is what `Keymap::bindings` gives for
-/// a mode, or for several modes one after another: keys that are in it
-/// more than once for a command are given once.
+/// The entries of the command palette: one for every command there is, in
+/// the order of [`Command::ALL`], so that the entry at a place is of the
+/// command at that place there. Each has the keys that run its command
+/// according to `bindings`, in the order they are in there. `bindings` is
+/// what `Keymap::bindings` gives for a mode, or for several modes one after
+/// another: keys that are in it more than once for a command are given
+/// once.
 pub fn entries(bindings: &[(String, Command)]) -> Vec<Entry> {
     let entry = |&command: &Command| {
         let mut keys: Vec<String> = Vec::new();
@@ -84,9 +91,8 @@ pub fn entries(bindings: &[(String, Command)]) -> Vec<Entry> {
             }
         }
         Entry {
-            command,
-            name: command.name(),
-            description: command.description(),
+            name: command.name().into(),
+            description: command.description().into(),
             keys,
         }
     };
@@ -162,7 +168,9 @@ struct Listed {
 impl Palette {
     /// A palette of `entries` with nothing typed, the first entry selected
     /// and `height` rows on show. [`entries`] makes the entries for the
-    /// commands of the program.
+    /// commands of the program. Entries of anything else are best given
+    /// with the likeliest first: that is the one selected until something
+    /// is typed.
     pub fn new(entries: Vec<Entry>, height: usize) -> Palette {
         let mut palette = Palette {
             entries,
@@ -243,9 +251,9 @@ impl Palette {
                 (&[], &listed.hits)
             };
             Row {
-                name: entry.name,
+                name: &entry.name,
                 name_hits,
-                description: entry.description,
+                description: &entry.description,
                 description_hits,
                 keys: &entry.keys,
                 selected: index == self.selected,
@@ -253,12 +261,13 @@ impl Palette {
         })
     }
 
-    /// The command of the selected entry: the one to run when the user
+    /// Which entry is selected: its place among the entries the palette
+    /// was made of, counted from 0. It is the one to act on when the user
     /// confirms. `None` if the list is empty, when there is nothing to
     /// confirm.
-    pub fn chosen(&self) -> Option<Command> {
+    pub fn chosen(&self) -> Option<usize> {
         let listed = self.listed.get(self.selected)?;
-        Some(self.entries[listed.entry].command)
+        Some(listed.entry)
     }
 
     /// Makes the list the one for what is typed, in the order the top of
@@ -269,10 +278,10 @@ impl Palette {
         // well, and the length of its name.
         let mut found = Vec::new();
         for (index, entry) in self.entries.iter().enumerate() {
-            let in_name = rank::find(&query, entry.name);
+            let in_name = rank::find(&query, &entry.name);
             let (in_name, at) = match in_name {
                 Some(at) => (true, at),
-                None => match rank::find(&query, entry.description) {
+                None => match rank::find(&query, &entry.description) {
                     Some(at) => (false, at),
                     None => continue,
                 },

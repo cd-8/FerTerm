@@ -26,6 +26,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (INSERT, "ctrl+shift+v",     "paste"),
     (INSERT, "ctrl+shift+h",     "hint_copy"),
     (INSERT, "ctrl+shift+o",     "hint_open"),
+    // A recording is started with a shell in front of one, about to do what
+    // is to be recorded there.
+    (INSERT, "ctrl+shift+r",     "toggle_recording"),
 
     (ANY,    "ctrl+=",           "increase_font_size"),
     (ANY,    "ctrl+-",           "decrease_font_size"),
@@ -85,6 +88,14 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // with one and `F` for the other.
     (NORMAL, "f",                "hint_copy"),
     (NORMAL, "F",                "hint_open"),
+
+    // Recording and replaying, on the letter they share. Recording makes a
+    // file, so it is the one that takes Shift, which is also the letter of
+    // its chord in insert mode. Each is one key and no new prefix: keys of
+    // two presses would be in the way of a binding that a user has made
+    // for the first of them.
+    (NORMAL, "R",                "toggle_recording"),
+    (NORMAL, "r",                "play_recording"),
 
     // Where vim has its command line.
     (CURSOR, ":",                "command_palette"),
@@ -249,6 +260,10 @@ mod tests {
             (KeyPress::new(Key::Char('V'), ctrl_shift), Command::Paste),
             (KeyPress::new(Key::Char('H'), ctrl_shift), HINT_COPY),
             (KeyPress::new(Key::Char('O'), ctrl_shift), HINT_OPEN),
+            (
+                KeyPress::new(Key::Char('R'), ctrl_shift),
+                Command::ToggleRecording,
+            ),
             (KeyPress::new(Key::Char('P'), ctrl_shift), Command::Palette),
             (
                 KeyPress::new(Key::Char('='), Mods::CTRL),
@@ -306,7 +321,7 @@ mod tests {
         );
     }
 
-    /// Every key under every set of modifiers: only the nine chords are
+    /// Every key under every set of modifiers: only the ten chords are
     /// taken.
     #[test]
     fn insert_mode_binds_nothing_else() {
@@ -316,6 +331,7 @@ mod tests {
             ("ctrl+shift+v", Command::Paste),
             ("ctrl+shift+h", HINT_COPY),
             ("ctrl+shift+o", HINT_OPEN),
+            ("ctrl+shift+r", Command::ToggleRecording),
             ("ctrl+shift+p", Command::Palette),
         ]
         .iter()
@@ -359,9 +375,9 @@ mod tests {
             }
         }
         // Each chord is met once per state of Shift where Shift is dropped
-        // (`C`, `V`, `H`, `O`, `P`, `=`, `-`, `0`) and once where it is
-        // kept (space).
-        assert_eq!(commands, 8 * 2 + 1);
+        // (`C`, `V`, `H`, `O`, `R`, `P`, `=`, `-`, `0`) and once where it
+        // is kept (space).
+        assert_eq!(commands, 9 * 2 + 1);
     }
 
     #[test]
@@ -406,6 +422,46 @@ mod tests {
         );
     }
 
+    /// Recording is on one key in normal mode, and on a chord with the
+    /// same letter where the keys are the shell's.
+    #[test]
+    fn recording_is_toggled_from_normal_mode_and_from_insert_mode() {
+        assert_bound(Mode::Normal, &[("R", Command::ToggleRecording)]);
+        assert_bound(Mode::Insert, &[("ctrl+shift+r", Command::ToggleRecording)]);
+        // A selection is not what is recorded, and nothing is bound there.
+        assert_unbound(Mode::Visual, &["R", "ctrl+shift+r"]);
+        assert_unbound(Mode::Normal, &["ctrl+shift+r"]);
+        // In insert mode the plain chord is still the shell's, to search
+        // its history with, and so is the letter.
+        assert_unbound(Mode::Insert, &["ctrl+r", "R"]);
+    }
+
+    /// The recordings are listed from normal mode alone. In insert mode
+    /// the way to the list is the one to every command, the palette.
+    #[test]
+    fn the_recordings_are_listed_from_normal_mode() {
+        assert_bound(Mode::Normal, &[("r", Command::PlayRecording)]);
+        assert_unbound(Mode::Visual, &["r"]);
+        assert_unbound(Mode::Insert, &["r", "ctrl+r"]);
+    }
+
+    /// A binding that a user has made for one key is refused when the
+    /// built-in ones have a sequence that starts with that key. So what
+    /// was added for recording starts no sequence: the prefixes are the
+    /// three there were.
+    #[test]
+    fn the_keys_for_recording_are_in_the_way_of_no_single_key() {
+        let keymap = Keymap::default();
+        let mut prefixes: Vec<String> = keymap
+            .bindings(Mode::Normal)
+            .into_iter()
+            .filter_map(|(keys, _)| Some(keys.split_once(' ')?.0.to_owned()))
+            .collect();
+        prefixes.sort();
+        prefixes.dedup();
+        assert_eq!(prefixes, ["Z", "ctrl+w", "g"]);
+    }
+
     /// The list of commands is how the others are found, so it is on the
     /// same chord wherever the keyboard is.
     #[test]
@@ -444,6 +500,7 @@ mod tests {
             &[
                 "x",
                 "q",
+                "Q",
                 "s",
                 "t",
                 "T",
