@@ -1,7 +1,7 @@
 //! Glyph bitmaps, and the cell geometry that follows from the font.
 //!
-//! This is the only file that knows how a font file is read and how an
-//! outline becomes a bitmap: `ttf-parser` does the first and
+//! This is the only file that knows how a glyph is read out of a font file
+//! and how its outline becomes a bitmap: `ttf-parser` does the first and
 //! `ab_glyph_rasterizer` the second.
 
 use std::collections::HashMap;
@@ -195,6 +195,14 @@ impl GlyphCache {
             others: HashMap::new(),
             coverage: Vec::new(),
         })
+    }
+
+    /// Fails if `new` would fail for `fonts` at any font size there is.
+    /// Fonts that pass can be drawn with at every size.
+    pub fn check(fonts: &Fonts) -> Result<(), FontError> {
+        // A cell is never smaller at a larger font size, so fonts that give
+        // a grid at the smallest size give one at all of them.
+        GlyphCache::new(fonts.clone(), MIN_FONT_PX).map(drop)
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -623,7 +631,7 @@ fn measure(face: &Face, px: f32) -> Result<(Metrics, i32), FontError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fonts::tests::system_fonts;
+    use super::super::fonts::tests::{blank_font, system_fonts};
     use super::*;
 
     fn system_cache(font_px: f32) -> Option<GlyphCache> {
@@ -681,10 +689,57 @@ mod tests {
             italic: None,
             bold_italic: None,
         };
+        assert!(GlyphCache::check(&fonts).is_err());
         let Err(error) = GlyphCache::new(fonts, 16.0) else {
             panic!("parsed nonsense as a font");
         };
         assert!(error.to_string().starts_with("unusable font: "));
+    }
+
+    /// Fonts whose regular face has nothing to draw and characters `advance`
+    /// thousandths of an em wide, and that have no other face.
+    fn blank_fonts(advance: u16) -> Fonts {
+        Fonts {
+            regular: Font::holding(&blank_font(advance)),
+            bold: None,
+            italic: None,
+            bold_italic: None,
+        }
+    }
+
+    #[test]
+    fn fonts_that_pass_the_check_can_be_drawn_with_at_every_size() {
+        let sizes = [MIN_FONT_PX, 4.5, 7.0, 16.0, 100.0, MAX_FONT_PX];
+        let mut passed = 0;
+        for advance in 0..=600 {
+            let fonts = blank_fonts(advance);
+            if GlyphCache::check(&fonts).is_ok() {
+                passed += 1;
+                for font_px in sizes {
+                    let cache = GlyphCache::new(fonts.clone(), font_px);
+                    assert!(cache.is_ok(), "{advance} at {font_px}");
+                }
+            }
+        }
+        // Most of them pass: every one that is a pixel wide at the smallest
+        // size, where an em is four pixels.
+        assert_eq!(passed, 601 - 125);
+        if let Some(system) = system_fonts() {
+            assert!(GlyphCache::check(&system).is_ok());
+        }
+    }
+
+    #[test]
+    fn fonts_too_narrow_for_the_smallest_size_fail_the_check() {
+        // A tenth of an em is a cell at an everyday size, and none at the
+        // smallest.
+        assert!(GlyphCache::new(blank_fonts(100), 16.0).is_ok());
+        assert!(GlyphCache::new(blank_fonts(100), MIN_FONT_PX).is_err());
+        let Err(error) = GlyphCache::check(&blank_fonts(100)) else {
+            panic!("fonts that are no use at some sizes passed the check");
+        };
+        assert!(error.to_string().ends_with("character width"), "{error}");
+        assert!(GlyphCache::check(&blank_fonts(0)).is_err());
     }
 
     #[test]

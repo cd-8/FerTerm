@@ -27,6 +27,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::glyphs::GlyphCache;
 use names::Member;
 
 mod names;
@@ -81,6 +82,23 @@ impl Font {
     pub fn index(&self) -> u32 {
         self.index
     }
+}
+
+/// Why [`Fonts::find`] did not use the fonts it was asked for.
+///
+/// A reason is worded to follow the name of what it is about, as in "font
+/// file C:\Fonts\Mono.ttf: unusable font: it is cut short or damaged".
+#[derive(Debug, Default)]
+pub struct UnusedFonts {
+    /// Why the file was not used: it could not be read, or what it holds
+    /// is not a font that can be drawn with (`InvalidData`). `None` if it
+    /// was used, or no file was asked for.
+    pub file: Option<io::Error>,
+    /// Why the family was not used: none of its fonts is installed
+    /// (`NotFound`), or they could not be read or drawn with. `None` if it
+    /// was used or no family was asked for, and also if the file was used,
+    /// since the family is then not looked for.
+    pub family: Option<io::Error>,
 }
 
 impl Fonts {
@@ -138,9 +156,52 @@ impl Fonts {
     /// it does have.
     ///
     /// Fails with `io::ErrorKind::NotFound` if no font of that family is
-    /// installed.
+    /// installed. On Windows that is also said of the rare family whose
+    /// fonts are installed under names that do not start with its own.
     pub fn family(name: &str) -> io::Result<Fonts> {
         Fonts::family_among(platform::candidates(name), name)
+    }
+
+    /// Finds the fonts to draw with when a font file, a family, both or
+    /// neither have been asked for. They are the first of these that can be
+    /// used: the file at `file`, as [`Fonts::from_file`] reads it; the
+    /// family called `family`, as [`Fonts::family`] reads it; and the
+    /// platform's usual monospace family.
+    ///
+    /// What was asked for and cannot be used does not make this fail. The
+    /// next in line is used, and the reason is returned beside the fonts
+    /// for the user to be told. Finding no fonts is an error only when
+    /// [`Fonts::system_monospace`] fails as well.
+    ///
+    /// A file or a family is used only if a renderer can draw with it:
+    /// `Renderer::new` does not fail, at any font size, for fonts that came
+    /// from either. The platform's usual fonts are returned as they are
+    /// read, there being nothing to use in their place, and cost what
+    /// `system_monospace` does.
+    pub fn find(file: Option<&Path>, family: Option<&str>) -> (io::Result<Fonts>, UnusedFonts) {
+        let mut unused = UnusedFonts::default();
+        if let Some(path) = file {
+            match Fonts::from_file(path).and_then(Fonts::usable) {
+                Ok(fonts) => return (Ok(fonts), unused),
+                Err(reason) => unused.file = Some(reason),
+            }
+        }
+        if let Some(name) = family {
+            match Fonts::family(name).and_then(Fonts::usable) {
+                Ok(fonts) => return (Ok(fonts), unused),
+                Err(reason) => unused.family = Some(reason),
+            }
+        }
+        (Fonts::system_monospace(), unused)
+    }
+
+    /// These fonts, if a renderer can draw with them at any font size.
+    /// Otherwise an error of the kind `InvalidData` that says why not.
+    fn usable(self) -> io::Result<Fonts> {
+        match GlyphCache::check(&self) {
+            Ok(()) => Ok(self),
+            Err(reason) => Err(io::Error::new(io::ErrorKind::InvalidData, reason)),
+        }
     }
 
     /// Reads the family called `name` from those of `files` that hold fonts
@@ -486,6 +547,30 @@ pub(super) mod tests {
         }
     }
 
+    /// A font file with nothing in it to draw: it has the measurements that
+    /// a grid is laid out by, and one glyph without an outline. An em is a
+    /// thousand units, a line is as high as that, and a character is
+    /// `advance` units wide.
+    pub fn blank_font(advance: u16) -> Vec<u8> {
+        let (mut head, mut hhea) = (vec![0; 54], vec![0; 36]);
+        // The units to an em.
+        head[18..20].copy_from_slice(&1000_u16.to_be_bytes());
+        // How far a line reaches above its baseline, and how far below.
+        hhea[4..6].copy_from_slice(&800_i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-200_i16).to_be_bytes());
+        // For how many glyphs a width is given, and the width of the one.
+        hhea[34..36].copy_from_slice(&1_u16.to_be_bytes());
+        let hmtx = [advance.to_be_bytes(), [0, 0]].concat();
+        // A version of the table, and the number of glyphs.
+        let maxp = vec![0, 0, 0x50, 0, 0, 1];
+        font(&[
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"maxp", maxp),
+        ])
+    }
+
     #[test]
     fn the_system_family_has_a_regular_face() {
         let Some(fonts) = system_fonts() else { return };
@@ -764,6 +849,124 @@ pub(super) mod tests {
             panic!("found a family that nobody makes");
         };
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// The kind of the reason for not using something, if there is one.
+    fn kind(reason: &Option<io::Error>) -> Option<io::ErrorKind> {
+        reason.as_ref().map(io::Error::kind)
+    }
+
+    /// Whether two sets of fonts have the same faces out of the same files.
+    fn same(one: &Fonts, other: &Fonts) -> bool {
+        let faces = |fonts: &Fonts| {
+            let Fonts {
+                regular,
+                bold,
+                italic,
+                bold_italic,
+            } = fonts.clone();
+            let faces = [Some(regular), bold, italic, bold_italic];
+            faces.map(|face| face.map(|face| (face.bytes().to_vec(), face.index())))
+        };
+        faces(one) == faces(other)
+    }
+
+    #[test]
+    fn with_nothing_asked_for_the_usual_fonts_are_found() {
+        let (fonts, unused) = Fonts::find(None, None);
+        assert_eq!((kind(&unused.file), kind(&unused.family)), (None, None));
+        match (fonts, Fonts::system_monospace()) {
+            (Ok(fonts), Ok(usual)) => assert!(same(&fonts, &usual)),
+            (Err(error), Err(usual)) => assert_eq!(error.kind(), usual.kind()),
+            _ => panic!("the usual fonts were found one time and not the other"),
+        }
+    }
+
+    #[test]
+    fn a_file_that_can_be_used_is_used() {
+        let folder = Folder::new("used");
+        folder.put("mono.ttf", &blank_font(500));
+        let file = folder.0.join("mono.ttf");
+
+        // The family is not looked for, whether there is one or not.
+        for family in [None, Some("Consolas"), Some("No Such Family 6b1f")] {
+            let (fonts, unused) = Fonts::find(Some(&file), family);
+            assert!(same(&fonts.unwrap(), &Fonts::from_file(&file).unwrap()));
+            assert_eq!((kind(&unused.file), kind(&unused.family)), (None, None));
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_gives_way_to_the_family() {
+        let Some(family) = installed("Consolas") else {
+            return;
+        };
+        let folder = Folder::new("gives-way");
+        folder.put("words.ttf", b"not a font");
+        // A font with characters of no width, which no grid can be made of.
+        folder.put("thin.ttf", &blank_font(0));
+        for (file, why, said) in [
+            ("missing.ttf", io::ErrorKind::NotFound, ""),
+            ("words.ttf", io::ErrorKind::InvalidData, "unusable font: "),
+            ("thin.ttf", io::ErrorKind::InvalidData, "unusable font: "),
+        ] {
+            let (fonts, unused) = Fonts::find(Some(&folder.0.join(file)), Some("consolas"));
+            assert!(same(&fonts.unwrap(), &family), "{file}");
+            assert_eq!(
+                (kind(&unused.file), kind(&unused.family)),
+                (Some(why), None)
+            );
+            let reason = unused.file.unwrap().to_string();
+            assert!(reason.starts_with(said), "{file}: {reason}");
+        }
+    }
+
+    #[test]
+    fn a_family_that_is_not_installed_gives_way_to_the_usual_fonts() {
+        let Some(usual) = system_fonts() else { return };
+        let (fonts, unused) = Fonts::find(None, Some("No Such Family 6b1f"));
+        assert!(same(&fonts.unwrap(), &usual));
+        assert_eq!(kind(&unused.file), None);
+        assert_eq!(kind(&unused.family), Some(io::ErrorKind::NotFound));
+        let reason = unused.family.unwrap().to_string();
+        assert!(reason.contains("\"No Such Family 6b1f\""), "{reason}");
+    }
+
+    #[test]
+    fn the_reason_is_given_for_each_of_the_two_that_gave_way() {
+        let missing = std::env::temp_dir().join("ferterm-no-such-font.ttf");
+        let (fonts, unused) = Fonts::find(Some(&missing), Some("No Such Family 6b1f"));
+        let found = (kind(&unused.file), kind(&unused.family));
+        let not_found = Some(io::ErrorKind::NotFound);
+        assert_eq!(found, (not_found, not_found));
+        // What is found is no different for it.
+        assert_eq!(fonts.is_ok(), Fonts::system_monospace().is_ok());
+    }
+
+    #[test]
+    fn fonts_found_by_file_or_by_family_can_be_drawn_with() {
+        let folder = Folder::new("drawn");
+        folder.put("narrow.ttf", &blank_font(100));
+        let narrow = folder.0.join("narrow.ttf");
+        // Characters a tenth of an em wide are too narrow for a cell at
+        // the smallest size, so the file is not used although a renderer
+        // could draw with it at an everyday size.
+        assert!(GlyphCache::new(Fonts::from_file(&narrow).unwrap(), 16.0).is_ok());
+        let (_, unused) = Fonts::find(Some(&narrow), None);
+        assert_eq!(kind(&unused.file), Some(io::ErrorKind::InvalidData));
+
+        for family in ["Consolas", "Cascadia Mono", "MS Gothic", "Courier New"] {
+            let (Ok(fonts), unused) = Fonts::find(None, Some(family)) else {
+                continue;
+            };
+            if unused.family.is_some() {
+                eprintln!("skipped: {family} is not installed");
+                continue;
+            }
+            for font_px in [0.0, 9.5, 16.0, 1000.0] {
+                assert!(GlyphCache::new(fonts.clone(), font_px).is_ok(), "{family}");
+            }
+        }
     }
 
     /// The way that the other platforms look for a family, tried on the
