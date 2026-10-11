@@ -359,22 +359,23 @@ impl Screen {
         let top = self.viewport_top();
         let count = self.offset.min(self.page.len());
         // The rows held are for the lines from `on_show_top` on. Those that
-        // the viewport has left behind go. All of them go when it moved the
-        // other way, to older lines.
+        // the viewport has left behind are of no use, and none is when it
+        // moved the other way, to older lines. They go to the end, where
+        // their memory serves for the lines that come into view.
         let behind = top.checked_sub(self.on_show_top);
         let behind = behind.and_then(|lines| usize::try_from(lines).ok());
         let behind = behind.unwrap_or(usize::MAX).min(self.on_show.len());
-        self.on_show.drain(..behind);
-        self.on_show.truncate(count);
+        self.on_show.rotate_left(behind);
+        let kept = self.on_show.len() - behind;
+        self.on_show.resize_with(count, Row::default);
         self.on_show_top = top;
 
         let first = self.history.len().saturating_sub(self.offset);
-        for index in first + self.on_show.len()..first + count {
-            let mut row = Row::default();
-            if let Some(line) = self.history.get(index) {
-                line.unpack(&mut row);
+        for (index, row) in self.on_show.iter_mut().enumerate().skip(kept) {
+            match self.history.get(first + index) {
+                Some(line) => line.unpack(row),
+                None => row.reset(self.cols, Cell::default()),
             }
-            self.on_show.push(row);
         }
     }
 
