@@ -6,10 +6,10 @@
 // A release build on Windows is a window and nothing else: without this, a
 // console would open next to it whenever it is not started from one.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// A few things the modules offer have no caller outside their tests yet. The
-// recording module is waiting for the commands that start and play a
-// recording (M8), and the keymap's account of a key sequence in progress for
-// something that shows it to the user.
+// A few things the modules offer have no caller outside their tests yet:
+// questions that only tests ask of the models, and the keymap's account of
+// a key sequence in progress, which is waiting for something that shows it
+// to the user.
 #![allow(dead_code)]
 
 mod app;
