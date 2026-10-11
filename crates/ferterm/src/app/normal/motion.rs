@@ -467,6 +467,26 @@ mod tests {
     }
 
     #[test]
+    fn word_motions_go_through_scrollback_as_through_the_screen() {
+        // Four lines, of which the first two have scrolled off.
+        let terminal = terminal(8, 2, "one two\r\nthree\r\nfour 世\r\nfive");
+        assert_eq!(terminal.lines(), 0..4);
+        assert_eq!(
+            stops(&terminal, WordForward, (0, 0)),
+            [(0, 4), (1, 0), (2, 0), (2, 5), (3, 0)]
+        );
+        assert_eq!(
+            stops(&terminal, WordBackward, (3, 0)),
+            [(2, 5), (2, 0), (1, 0), (0, 4), (0, 0)]
+        );
+        assert_eq!(
+            stops(&terminal, WordEnd, (0, 0)),
+            [(0, 2), (0, 6), (1, 4), (2, 3), (2, 5), (3, 3)]
+        );
+        assert_eq!(go(&terminal, LineEnd, (1, 0)), (1, 4));
+    }
+
+    #[test]
     fn a_word_motion_with_no_word_to_go_to_stays() {
         let terminal = terminal(8, 3, "  ab");
         assert_eq!(go(&terminal, WordForward, (0, 2)), (0, 2));
