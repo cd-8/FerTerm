@@ -58,7 +58,9 @@ mod tests {
     use std::ops::RangeInclusive;
 
     use super::*;
-    use crate::render::HighlightKind::{CurrentMatch, Match, Selection};
+    use crate::render::HighlightKind::{
+        Chosen, CurrentMatch, Hinted, Label, LabelTyped, Listed, Match, Selection,
+    };
 
     fn run(row: u16, cols: RangeInclusive<u16>, kind: HighlightKind) -> Highlight {
         Highlight { row, cols, kind }
@@ -78,6 +80,11 @@ mod tests {
             Some(Selection) => 's',
             Some(Match) => 'm',
             Some(CurrentMatch) => 'c',
+            Some(Hinted) => 'h',
+            Some(LabelTyped) => 't',
+            Some(Label) => 'l',
+            Some(Listed) => 'r',
+            Some(Chosen) => 'x',
         };
         let rows = (0..3).map(|row| marks.row(row));
         rows.map(|row| row.iter().map(letter).collect()).collect()
@@ -109,6 +116,26 @@ mod tests {
             let expected = ["......", "smcmss", "......"];
             assert_eq!(picture(&marks(&runs)), expected, "{order:?}");
         }
+    }
+
+    /// What hint mode and a list count on: a label shows on the text it
+    /// is put on, whatever else that text is, and a row of a list hides
+    /// whatever is marked under it.
+    #[test]
+    fn a_label_shows_over_what_it_labels_and_a_list_over_everything() {
+        let marks = marks(&[
+            run(0, 0..=5, Selection),
+            run(0, 2..=3, CurrentMatch),
+            run(0, 1..=4, Hinted),
+            run(0, 1..=1, LabelTyped),
+            run(0, 2..=2, Label),
+            run(1, 0..=5, Match),
+            run(1, 0..=5, Listed),
+            run(2, 0..=5, Label),
+            run(2, 0..=5, Chosen),
+            run(2, 0..=5, Listed),
+        ]);
+        assert_eq!(picture(&marks), ["stlhhs", "rrrrrr", "xxxxxx"]);
     }
 
     #[test]
