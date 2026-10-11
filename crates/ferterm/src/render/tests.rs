@@ -1,13 +1,15 @@
 //! Tests of the renderer as a whole: cells in, pixels out.
 //!
 //! They draw with the system font and are skipped, with a message, on a
-//! machine that has none.
+//! machine that has none. The few that are about a character the font lacks
+//! draw with fonts made for them, and need none installed.
 
 use std::path::Path;
 
 use ferterm_core::{Attrs, Cell, Color, CursorShape};
 
-use super::fonts::tests::system_fonts;
+use super::fonts::tests::{font_drawing, system_fonts};
+use super::fonts::{Fallbacks, Font};
 use super::*;
 
 /// A colour that nothing here draws, so that a pixel still holding it has not
@@ -441,6 +443,40 @@ fn a_wide_character_covers_two_cells() {
             !colors.contains(&GREEN),
             "{half:?} was drawn as a cell of its own"
         );
+    }
+}
+
+#[test]
+fn a_character_the_font_lacks_is_borrowed_and_kept_inside_its_cells() {
+    // A family with nothing but its box for what it lacks, and a font to
+    // borrow from whose glyphs are far too large for a cell of 10 by 20:
+    // twice as wide as two cells, reaching well above and below a line.
+    let huge = [-500, -900, 2500, 1900];
+    let lender = font_drawing(500, &[('\u{2713}', 2000, huge), ('\u{4E2D}', 2000, huge)]);
+    let fonts = Fonts {
+        fallbacks: Fallbacks::holding(&[Font::holding(&lender)]),
+        ..Fonts::only(Font::holding(&font_drawing(500, &[])))
+    };
+    let mut renderer = Renderer::new(fonts, 20.0, Theme::default()).expect("a usable font");
+    assert_eq!(renderer.cell_size(), (10, 20));
+
+    let narrow = [colored('\u{2713}', RED, BLUE)];
+    let wide = [
+        with(colored('\u{4E2D}', RED, BLUE), Attrs::WIDE),
+        with(colored(' ', RED, BLUE), Attrs::WIDE_SPACER),
+    ];
+    let missing = [colored('\u{2714}', RED, BLUE)];
+    for (cells, span) in [(&narrow[..], 1), (&wide[..], 2)] {
+        let screen = Screen::showing(&mut renderer, 4, 3, 1, 1, cells);
+        let area = cells_at(&renderer, 1, 1, span);
+        assert!(screen.is_untouched_outside(area), "{span}");
+        // Its ink is made to fit: it reaches both sides of its cells, and
+        // the box that stands for a missing character is not what shows.
+        let colors = screen.colors(area);
+        assert!(!screen.solid_rows(area, RED).is_empty(), "{span}");
+        let boxed = Screen::showing(&mut renderer, 4, 3, 1, 1, &missing);
+        assert_ne!(colors, boxed.colors(area), "{span}");
+        assert!(boxed.solid_rows(area, RED).is_empty());
     }
 }
 

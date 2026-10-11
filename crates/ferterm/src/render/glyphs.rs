@@ -11,7 +11,7 @@ use ab_glyph_rasterizer::{Point, Rasterizer};
 use ttf_parser::{FaceParsingError, GlyphId, OutlineBuilder};
 
 use super::box_drawing::Shape;
-use super::fonts::{Font, Fonts};
+use super::fonts::{Fallbacks, Font, Fonts};
 
 /// Font sizes outside this range, in pixels per em, are moved to its nearest
 /// end. Below it nothing is legible; above it one glyph costs too much memory.
@@ -116,14 +116,21 @@ pub(super) struct Glyph<'a> {
 ///
 /// A character is rasterised the first time it is asked for in a style and
 /// then kept. Nothing is dropped until the cache holds `MAX_CACHED_BYTES`,
-/// and then everything is, to be rasterised again as it is next asked for. A
-/// character the font lacks yields the font's missing-glyph box, or nothing
-/// if it has none.
+/// and then everything is, to be rasterised again as it is next asked for.
+///
+/// A character the family lacks is drawn with the glyph of the first of the
+/// fallback fonts that has it, in every style alike and fitted to the cells
+/// it occupies (see `Outline::fit`). One that none of them has yields the
+/// family's missing-glyph box, or nothing if it has none. Which of these a
+/// character came to is kept with its glyph like any other, so the fonts
+/// are searched when it is first drawn and not again.
 ///
 /// The lines and blocks that `box_drawing` knows are drawn by it, to the
-/// size of their cells, whatever the font has for them.
+/// size of their cells, whatever the fonts have for them.
 pub(super) struct GlyphCache {
     faces: Faces,
+    /// Where a character that the faces lack is looked for.
+    fallbacks: Fallbacks,
     px: f32,
     metrics: Metrics,
     /// Distance from the top of a cell down to the line glyphs sit on.
@@ -179,7 +186,8 @@ impl GlyphCache {
     /// first brought into the supported range.
     ///
     /// This checks that the files are fonts and measures the regular face,
-    /// in microseconds. No glyph is read out of a file before it is drawn.
+    /// in microseconds. No glyph is read out of a file before it is drawn,
+    /// and no fallback font is looked for before a character is missing.
     pub fn new(fonts: Fonts, font_px: f32) -> Result<GlyphCache, FontError> {
         let px = if font_px.is_nan() {
             MIN_FONT_PX
@@ -197,6 +205,7 @@ impl GlyphCache {
                 italic: styled(fonts.italic),
                 bold_italic: styled(fonts.bold_italic),
             },
+            fallbacks: fonts.fallbacks,
             px,
             metrics,
             baseline,
@@ -223,12 +232,15 @@ impl GlyphCache {
     ///
     /// The glyph is centred in those cells. For a font that matches the grid
     /// this changes nothing, because its glyphs are as wide as their cells.
+    /// A glyph borrowed from another font is made to fit them first.
     pub fn glyph(&mut self, ch: char, style: Style, cells: u32) -> Glyph<'_> {
         let cached = match ascii_slot(ch, style) {
             Some(slot) => match self.ascii[slot] {
                 Some(cached) => cached,
                 None => {
-                    let cached = self.rasterize(ch, style, cells);
+                    // Made for the one cell that such a character has. In
+                    // two, which no terminal gives it, it is the same glyph.
+                    let cached = self.rasterize(ch, style, 1);
                     self.ascii[slot] = Some(cached);
                     cached
                 }
@@ -258,11 +270,7 @@ impl GlyphCache {
         if let Some(shape) = Shape::of(ch) {
             return self.draw(shape, cells);
         }
-        let face = self.faces.get(style).parsed();
-        let scale = self.px / f32::from(face.units_per_em());
-        let glyph = glyph_of(&face, ch);
-        let advance = f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
-        let outline = Outline::of(&face, glyph, scale);
+        let (outline, advance) = self.outline(ch, style, cells);
         let extent = outline.extent();
 
         self.make_room(extent.width * extent.height);
@@ -276,6 +284,60 @@ impl GlyphCache {
             top: self.baseline + extent.top,
             advance: advance.round() as i32,
         }
+    }
+
+    /// The outline to draw `ch` with in `style`, and the width in pixels
+    /// that it is to be centred by.
+    ///
+    /// It is the family's own glyph if the family has one. If not, it is
+    /// the glyph of the first fallback font that has one, fitted to `cells`
+    /// cells, and failing that the family's missing-glyph box.
+    fn outline(&self, ch: char, style: Style, cells: u32) -> (Outline, f32) {
+        let own = self.faces.get(style).parsed();
+        let traced = |face: &ttf_parser::Face<'_>, glyph: GlyphId| {
+            let scale = self.px / f32::from(face.units_per_em());
+            let advance = f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
+            (Outline::of(face, glyph, scale), advance)
+        };
+        if let Some(glyph) = own.glyph_index(ch) {
+            return traced(&own, glyph);
+        }
+        let Some((face, glyph)) = self.borrowed(ch) else {
+            return traced(&own, GlyphId(0));
+        };
+
+        let (mut outline, advance) = traced(&face, glyph);
+        let metrics = self.metrics;
+        let span = (cells * metrics.cell_width) as f32;
+        // A glyph that its font gives no more room than the cells have is
+        // placed as the family's own are, which keeps the letters of a
+        // script in line with each other.
+        if advance <= span {
+            return (outline, advance);
+        }
+        let above = self.baseline as f32;
+        outline.fit(advance, span, above, metrics.cell_height as f32 - above);
+        (outline, span)
+    }
+
+    /// The first of the fallback fonts that has a glyph for `ch`, and the
+    /// glyph. A fallback whose file turns out not to hold a font has none.
+    ///
+    /// Fonts are looked for no further down the list than this goes, and
+    /// not at all for a character of the private use areas. What a font
+    /// draws at such a number is its own affair: the number means what the
+    /// font in use says and nothing else, so another font's picture for it
+    /// would be some other character.
+    fn borrowed(&self, ch: char) -> Option<(ttf_parser::Face<'_>, GlyphId)> {
+        let private = matches!(ch, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}');
+        if private {
+            return None;
+        }
+        let mut faces = self.fallbacks.fonts().filter_map(|font| parse(font).ok());
+        faces.find_map(|face| {
+            let glyph = face.glyph_index(ch)?;
+            Some((face, glyph))
+        })
     }
 
     /// Draws `shape` to the size of `cells` cells and appends its bitmap to
@@ -369,18 +431,8 @@ impl Face {
     /// Fails, with the reason, if the file of `font` does not hold a font
     /// where `font` says it does.
     fn new(font: Font) -> Result<Face, &'static str> {
-        // The parser takes on trust how many fonts a collection says it
-        // holds, and a build with debug assertions stops on a number that
-        // is beyond all reason. Where each font is takes four bytes.
-        let bytes = font.bytes();
-        let fonts = ttf_parser::fonts_in_collection(bytes).unwrap_or(0);
-        if fonts as usize > bytes.len() / 4 {
-            return Err(reason(FaceParsingError::MalformedFont));
-        }
-        match ttf_parser::Face::parse(bytes, font.index()) {
-            Ok(_) => Ok(Face(font)),
-            Err(error) => Err(reason(error)),
-        }
+        parse(&font).map_err(reason)?;
+        Ok(Face(font))
     }
 
     /// The file as a font whose tables can be read.
@@ -392,6 +444,20 @@ impl Face {
         ttf_parser::Face::parse(self.0.bytes(), self.0.index())
             .expect("these bytes parsed in `Face::new`")
     }
+}
+
+/// The file of `font` as a font whose tables can be read, if it holds one
+/// where `font` says it does.
+fn parse(font: &Font) -> Result<ttf_parser::Face<'_>, FaceParsingError> {
+    // The parser takes on trust how many fonts a collection says it holds,
+    // and a build with debug assertions stops on a number that is beyond
+    // all reason. Where each font is takes four bytes.
+    let bytes = font.bytes();
+    let fonts = ttf_parser::fonts_in_collection(bytes).unwrap_or(0);
+    if fonts as usize > bytes.len() / 4 {
+        return Err(FaceParsingError::MalformedFont);
+    }
+    ttf_parser::Face::parse(bytes, font.index())
 }
 
 /// Why a file is not a font, to follow "unusable font: ".
@@ -509,6 +575,27 @@ impl Outline {
     /// from the baseline, so the same edge of a stem, and the foot of every
     /// letter, is as sharp in one glyph as in the next.
     fn extent(&self) -> Extent {
+        let (least, greatest) = self.bounds();
+        let (left, top) = (least.x.floor(), least.y.floor());
+        // Neither is above zero if there are no lines.
+        let width = (greatest.x.ceil() - left) as usize;
+        let height = (greatest.y.ceil() - top) as usize;
+        match width.checked_mul(height) {
+            Some(1..=MAX_GLYPH_PIXELS) => Extent {
+                left: left as i32,
+                top: top as i32,
+                width,
+                height,
+            },
+            _ => Extent::default(),
+        }
+    }
+
+    /// The corners of the smallest upright rectangle around the outline:
+    /// the least of its points each way, and the greatest. With no lines
+    /// the least are beyond every number upwards, and the greatest
+    /// downwards.
+    fn bounds(&self) -> (Point, Point) {
         let mut least = Point {
             x: f32::INFINITY,
             y: f32::INFINITY,
@@ -527,18 +614,51 @@ impl Outline {
                 y: greatest.y.max(point.y),
             };
         }
-        let (left, top) = (least.x.floor(), least.y.floor());
-        // Neither is above zero if there are no lines.
-        let width = (greatest.x.ceil() - left) as usize;
-        let height = (greatest.y.ceil() - top) as usize;
-        match width.checked_mul(height) {
-            Some(1..=MAX_GLYPH_PIXELS) => Extent {
-                left: left as i32,
-                top: top as i32,
-                width,
-                height,
-            },
-            _ => Extent::default(),
+        (least, greatest)
+    }
+
+    /// Fits a glyph that another font made for more room than there is into
+    /// the cells it is drawn in: `width` pixels across, from `above` pixels
+    /// over the baseline to `below` under it. `advance` is the width its
+    /// font allots it. Afterwards the pen position is the left edge of the
+    /// cells, so the outline is to be centred by `width`.
+    ///
+    /// What is fitted is the ink, and not the room its font leaves around
+    /// it. A font of symbols sets a small arrow in as much room as a large
+    /// circle, and going by the room would shrink the arrow for nothing.
+    ///
+    /// - The glyph is made smaller only until its ink is no wider than the
+    ///   cells and no higher than one, and about the pen position, so that
+    ///   what stands on the baseline goes on standing on it.
+    /// - It is centred as its font centres it, by the room allotted, and
+    ///   then moved no further than brings its ink inside the cells. A
+    ///   glyph that its font sets to one side stays on that side.
+    fn fit(&mut self, advance: f32, width: f32, above: f32, below: f32) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let (least, greatest) = self.bounds();
+        let (ink_width, ink_height) = (greatest.x - least.x, greatest.y - least.y);
+        // Ink with no width or no height fits as it is.
+        let scale = (width / ink_width)
+            .min((above + below) / ink_height)
+            .min(1.0);
+        let spare = (width - ink_width * scale).max(0.0);
+        let left = ((width - advance * scale) / 2.0 + least.x * scale).clamp(0.0, spare);
+        let (top, bottom) = (least.y * scale, greatest.y * scale);
+        let down = if top < -above {
+            -above - top
+        } else {
+            (below - bottom).min(0.0)
+        };
+        let across = left - least.x * scale;
+        // Every point is inside the cells now, but for what the arithmetic
+        // is out by, which would cost a row or a column of empty pixels.
+        for point in self.lines.iter_mut().flat_map(|(from, to)| [from, to]) {
+            *point = Point {
+                x: (point.x * scale + across).clamp(0.0, width),
+                y: (point.y * scale + down).clamp(-above, below),
+            };
         }
     }
 
@@ -675,7 +795,7 @@ fn measure(face: &Face, px: f32) -> Result<(Metrics, i32), FontError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fonts::tests::{blank_font, system_fonts};
+    use super::super::fonts::tests::{MISSING, Sides, blank_font, font_drawing, system_fonts};
     use super::*;
 
     fn system_cache(font_px: f32) -> Option<GlyphCache> {
@@ -727,12 +847,7 @@ mod tests {
 
     #[test]
     fn bytes_that_are_not_a_font_are_refused() {
-        let fonts = Fonts {
-            regular: Font::holding(b"not a font"),
-            bold: None,
-            italic: None,
-            bold_italic: None,
-        };
+        let fonts = Fonts::only(Font::holding(b"not a font"));
         assert!(GlyphCache::check(&fonts).is_err());
         let Err(error) = GlyphCache::new(fonts, 16.0) else {
             panic!("parsed nonsense as a font");
@@ -743,12 +858,7 @@ mod tests {
     /// Fonts whose regular face has nothing to draw and characters `advance`
     /// thousandths of an em wide, and that have no other face.
     fn blank_fonts(advance: u16) -> Fonts {
-        Fonts {
-            regular: Font::holding(&blank_font(advance)),
-            bold: None,
-            italic: None,
-            bold_italic: None,
-        }
+        Fonts::only(Font::holding(&blank_font(advance)))
     }
 
     #[test]
@@ -814,12 +924,7 @@ mod tests {
             &b"ttcf\0\x01\0\0\xFF\xFF\xFF\xFF"[..],
             b"ttcf\0\x01\0\0\0\0\0\x03",
         ] {
-            let fonts = Fonts {
-                regular: Font::holding(file),
-                bold: None,
-                italic: None,
-                bold_italic: None,
-            };
+            let fonts = Fonts::only(Font::holding(file));
             let Err(error) = GlyphCache::new(fonts, 16.0) else {
                 panic!("found a font in the header of a collection");
             };
@@ -920,10 +1025,8 @@ mod tests {
     fn styles_without_a_usable_face_fall_back() {
         let Some(system) = system_fonts() else { return };
         let fonts = Fonts {
-            regular: system.regular,
-            bold: None,
             italic: Some(Font::holding(b"not a font")),
-            bold_italic: None,
+            ..Fonts::only(system.regular)
         };
         let mut cache = GlyphCache::new(fonts, 16.0).expect("the system font is usable");
         let regular = cache.glyph('H', Style::Regular, 1).coverage.to_vec();
@@ -940,10 +1043,8 @@ mod tests {
             return;
         };
         let fonts = Fonts {
-            regular: system.regular,
             bold: Some(bold),
-            italic: None,
-            bold_italic: None,
+            ..Fonts::only(system.regular)
         };
         let mut cache = GlyphCache::new(fonts, 16.0).expect("the system font is usable");
         let bold = cache.glyph('H', Style::Bold, 1).coverage.to_vec();
@@ -979,6 +1080,309 @@ mod tests {
         assert!(times_emptied > 0, "the cache was never full");
         // What was dropped is rasterised again when it is next asked for.
         assert_eq!(cache.glyph('A', Style::Regular, 1).coverage, first);
+    }
+
+    /// A cache that draws at 20 pixels per em with a family of one font,
+    /// which has `own` and is made by `font_drawing`, and that borrows from
+    /// `fallbacks`.
+    ///
+    /// At that size a pixel is 50 of the units that such fonts are made in:
+    /// a cell is 10 pixels by 20, with the baseline 16 pixels down, and a
+    /// rectangle whose sides are multiples of 50 covers whole pixels.
+    fn drawing(own: &[(char, u16, Sides)], fallbacks: Fallbacks) -> GlyphCache {
+        let fonts = Fonts {
+            fallbacks,
+            ..Fonts::only(Font::holding(&font_drawing(500, own)))
+        };
+        let cache = GlyphCache::new(fonts, 20.0).expect("a font that can be drawn with");
+        let metrics = cache.metrics();
+        assert_eq!((metrics.cell_width, metrics.cell_height), (10, 20));
+        assert_eq!(cache.baseline, 16);
+        cache
+    }
+
+    /// Fonts to borrow from, each made by `font_drawing` with these glyphs
+    /// and already found.
+    fn lending(fonts: &[&[(char, u16, Sides)]]) -> Fallbacks {
+        let fonts: Vec<Font> = fonts
+            .iter()
+            .map(|glyphs| Font::holding(&font_drawing(500, glyphs)))
+            .collect();
+        Fallbacks::holding(&fonts)
+    }
+
+    /// Where the ink of `ch` is in the `cells` cells it is drawn in, as
+    /// left, top, right and bottom in pixels from their top-left corner.
+    /// Fails if the glyph is anything but a rectangle that is all ink.
+    fn inked(cache: &mut GlyphCache, ch: char, cells: u32) -> [i32; 4] {
+        let glyph = cache.glyph(ch, Style::Regular, cells);
+        assert!(glyph.width > 0, "{ch:?} has no ink");
+        assert!(glyph.coverage.iter().all(|&amount| amount == 255), "{ch:?}");
+        let height = (glyph.coverage.len() / glyph.width) as i32;
+        let (right, bottom) = (glyph.left + glyph.width as i32, glyph.top + height);
+        [glyph.left, glyph.top, right, bottom]
+    }
+
+    /// Where `MISSING` is drawn in a cell by the family of `drawing`.
+    const MISSING_INK: [i32; 4] = [1, 2, 9, 16];
+
+    #[test]
+    fn a_character_the_family_lacks_is_drawn_from_the_first_fallback_that_has_it() {
+        let own = [('a', 500, [100, 0, 400, 500])];
+        let fallbacks = lending(&[
+            &[('a', 500, [0, 0, 500, 100]), ('b', 500, [0, 0, 250, 250])],
+            &[('x', 500, [100, 100, 300, 600])],
+            &[('x', 500, [0, 0, 500, 800]), ('b', 500, [0, 0, 500, 800])],
+        ]);
+        let mut cache = drawing(&own, fallbacks);
+        assert_eq!(MISSING, [50, 0, 450, 700]);
+        // What the family has is its own, whoever else has it.
+        assert_eq!(inked(&mut cache, 'a', 1), [2, 6, 8, 16]);
+        assert_eq!(inked(&mut cache, 'b', 1), [0, 11, 5, 16]);
+        assert_eq!(inked(&mut cache, 'x', 1), [2, 4, 6, 14]);
+        // And in every style, there being one font to borrow from.
+        for style in [Style::Bold, Style::Italic, Style::BoldItalic] {
+            let glyph = cache.glyph('x', style, 1);
+            assert_eq!((glyph.left, glyph.top, glyph.width), (2, 4, 4), "{style:?}");
+        }
+    }
+
+    #[test]
+    fn a_character_that_no_font_has_is_the_missing_glyph_box_of_the_family() {
+        // Fallbacks whose own box is another, being made for wider cells.
+        let wide = Font::holding(&font_drawing(1000, &[('x', 500, [0, 0, 500, 500])]));
+        let fallbacks = Fallbacks::holding(&[wide.clone(), wide]);
+        let mut cache = drawing(&[], fallbacks);
+        assert_eq!(inked(&mut cache, 'q', 1), MISSING_INK);
+        assert_eq!(inked(&mut cache, '\u{4E2D}', 2), [6, 2, 14, 16]);
+        // With no font to borrow from at all, it is the same.
+        let mut alone = drawing(&[], lending(&[]));
+        assert_eq!(inked(&mut alone, 'q', 1), MISSING_INK);
+    }
+
+    #[test]
+    fn a_file_that_holds_no_font_is_passed_over_as_a_fallback() {
+        let lender = Font::holding(&font_drawing(500, &[('x', 500, [0, 0, 250, 250])]));
+        let fallbacks = Fallbacks::holding(&[
+            Font::holding(b"not a font"),
+            Font::holding(b"ttcf\0\x01\0\0\xFF\xFF\xFF\xFF"),
+            lender.numbered(7),
+            lender,
+        ]);
+        let mut cache = drawing(&[], fallbacks);
+        assert_eq!(inked(&mut cache, 'x', 1), [0, 11, 5, 16]);
+        assert_eq!(inked(&mut cache, 'q', 1), MISSING_INK);
+    }
+
+    #[test]
+    fn a_character_for_private_use_is_never_borrowed() {
+        let private = ['\u{E0B0}', '\u{F8FF}', '\u{F0000}', '\u{10FFFD}'];
+        let lent: Vec<(char, u16, Sides)> = private
+            .iter()
+            .map(|&ch| (ch, 500, [0, 0, 500, 100]))
+            .collect();
+        let mut cache = drawing(&[('\u{E0A0}', 500, [0, 0, 250, 250])], lending(&[&lent]));
+        for ch in private {
+            assert_eq!(inked(&mut cache, ch, 1), MISSING_INK, "{ch:?}");
+        }
+        // The family's own are drawn as it has them.
+        assert_eq!(inked(&mut cache, '\u{E0A0}', 1), [0, 11, 5, 16]);
+        // The characters next to those areas are borrowed like any other.
+        let beside = ['\u{D7FF}', '\u{F900}', '\u{EFFFF}'];
+        let lent: Vec<(char, u16, Sides)> = beside
+            .iter()
+            .map(|&ch| (ch, 500, [0, 0, 500, 100]))
+            .collect();
+        let mut cache = drawing(&[], lending(&[&lent]));
+        for ch in beside {
+            assert_eq!(inked(&mut cache, ch, 1), [0, 14, 10, 16], "{ch:?}");
+        }
+    }
+
+    #[test]
+    fn fallbacks_are_looked_for_when_a_character_is_missing_and_no_sooner() {
+        // Three fonts in files, each with one character of its own.
+        let name = format!("ferterm-lending-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let paths = ['x', 'y', 'z'].map(|ch| {
+            let path = folder.join(format!("{ch}.ttf"));
+            std::fs::write(&path, font_drawing(500, &[(ch, 500, [0, 0, 250, 250])])).unwrap();
+            path
+        });
+        let fallbacks = Fallbacks::at(&paths);
+        let mut cache = drawing(&[('a', 500, [100, 0, 400, 500])], fallbacks.clone());
+        let unread = [None; 3];
+        assert_eq!(fallbacks.looked_for(), unread);
+
+        // Text that the family has, lines and blocks that are drawn by
+        // rule, and a character for private use: none sends for a font.
+        for ch in "a\u{2500}\u{2588}\u{E0B0}".chars() {
+            cache.glyph(ch, Style::Regular, 1);
+            assert_eq!(fallbacks.looked_for(), unread, "{ch:?}");
+        }
+
+        // A character that is missing sends for them, as far down the
+        // list as the first that has it.
+        assert_eq!(inked(&mut cache, 'y', 1), [0, 11, 5, 16]);
+        assert_eq!(fallbacks.looked_for(), [Some(true), Some(true), None]);
+        assert_eq!(inked(&mut cache, 'x', 1), [0, 11, 5, 16]);
+        assert_eq!(fallbacks.looked_for(), [Some(true), Some(true), None]);
+        // One that nobody has sends for all of them.
+        assert_eq!(inked(&mut cache, 'q', 1), MISSING_INK);
+        assert_eq!(fallbacks.looked_for(), [Some(true); 3]);
+        // The files are let go of with the last of what holds them.
+        drop((cache, fallbacks));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_a_search_came_to_is_kept_with_the_glyph() {
+        let mut cache = drawing(&[], lending(&[&[('x', 500, [0, 0, 250, 250])]]));
+        let found = inked(&mut cache, 'x', 1);
+        let lacking = inked(&mut cache, 'q', 1);
+        // Drawn again, neither is looked for: nothing is added to what the
+        // cache holds, as a glyph that is rasterised would be.
+        let held = cache.held();
+        for _ in 0..3 {
+            assert_eq!(inked(&mut cache, 'x', 1), found);
+            assert_eq!(inked(&mut cache, 'q', 1), lacking);
+        }
+        assert_eq!(cache.held(), held);
+        // A cache that was emptied finds them as it did before.
+        cache.clear();
+        assert_eq!(inked(&mut cache, 'x', 1), found);
+        assert_eq!(inked(&mut cache, 'q', 1), lacking);
+        assert_eq!(cache.held(), held);
+    }
+
+    #[test]
+    fn a_borrowed_glyph_with_room_enough_is_placed_as_the_family_places_its_own() {
+        // Its font allots it a cell's width, or two for a wide character,
+        // and it is drawn at its own size where its font puts it: off to
+        // one side, above the cell, or below it.
+        let fallbacks = lending(&[&[
+            ('s', 500, [0, -100, 150, 100]),
+            ('t', 400, [100, 700, 300, 900]),
+            ('\u{4E2D}', 1000, [100, -100, 900, 800]),
+            ('\u{3001}', 1000, [50, -100, 300, 150]),
+        ]]);
+        let mut cache = drawing(&[], fallbacks);
+        assert_eq!(inked(&mut cache, 's', 1), [0, 14, 3, 18]);
+        // A narrower one is centred, as a glyph of the family would be.
+        assert_eq!(inked(&mut cache, 't', 1), [3, -2, 7, 2]);
+        assert_eq!(inked(&mut cache, '\u{4E2D}', 2), [2, 0, 18, 18]);
+        assert_eq!(inked(&mut cache, '\u{3001}', 2), [1, 13, 6, 18]);
+    }
+
+    #[test]
+    fn a_borrowed_glyph_too_wide_for_its_cells_is_made_to_fit_them() {
+        let fallbacks = lending(&[&[
+            // A symbol as wide as it is high, in room for two cells.
+            ('o', 1000, [100, 0, 900, 800]),
+            // Small ink in as much room, in the middle and at either side.
+            ('i', 1000, [400, 0, 600, 500]),
+            ('l', 1000, [0, 0, 200, 500]),
+            ('r', 1000, [800, 0, 1000, 500]),
+            // A picture wider than two cells, and higher than one.
+            ('\u{1F600}', 2000, [200, -200, 1800, 1400]),
+        ]]);
+        let mut cache = drawing(&[], fallbacks);
+        // Made smaller until it is as wide as the cell, on the baseline.
+        assert_eq!(inked(&mut cache, 'o', 1), [0, 6, 10, 16]);
+        // Ink that fits is left at its size, where its font has it, and
+        // brought inside the cell if that is outside it.
+        assert_eq!(inked(&mut cache, 'i', 1), [3, 6, 7, 16]);
+        assert_eq!(inked(&mut cache, 'l', 1), [0, 6, 4, 16]);
+        assert_eq!(inked(&mut cache, 'r', 1), [6, 6, 10, 16]);
+        // The picture is made as wide as both cells, and as high as one.
+        assert_eq!(inked(&mut cache, '\u{1F600}', 2), [0, 0, 20, 20]);
+    }
+
+    #[test]
+    fn a_borrowed_glyph_that_is_fitted_is_brought_inside_its_cell_from_above_and_below() {
+        let fallbacks = lending(&[&[
+            // Higher than a cell: made smaller until it is as high.
+            ('h', 1000, [400, -600, 600, 1000]),
+            // Hanging below the cell, and standing out above it.
+            ('g', 1000, [400, -300, 600, 300]),
+            ('f', 1000, [400, 500, 600, 1000]),
+        ]]);
+        let mut cache = drawing(&[], fallbacks);
+        let glyph = cache.glyph('h', Style::Regular, 1);
+        let height = glyph.coverage.len() / glyph.width;
+        assert_eq!((glyph.top, height), (0, 20));
+        assert!((2..=4).contains(&glyph.width), "{}", glyph.width);
+        assert_eq!(inked(&mut cache, 'g', 1), [3, 8, 7, 20]);
+        assert_eq!(inked(&mut cache, 'f', 1), [3, 0, 7, 10]);
+    }
+
+    #[test]
+    fn a_glyph_is_kept_for_one_cell_and_for_two_apart() {
+        let round = [100, 0, 900, 800];
+        let fallbacks = lending(&[&[('\u{25CF}', 1000, round), ('o', 1000, round)]]);
+        let mut cache = drawing(&[], fallbacks);
+        // Whichever is asked for first, each is fitted to its own cells:
+        // in two there is room for it as it is, and in one there is not.
+        for cells in [2, 1, 2, 1] {
+            let expected = [[0, 6, 10, 16], [2, 0, 18, 16]][cells as usize - 1];
+            assert_eq!(inked(&mut cache, '\u{25CF}', cells), expected);
+        }
+        // So is a line that is drawn by rule.
+        for cells in [1, 2, 1] {
+            let glyph = cache.glyph('\u{2500}', Style::Regular, cells);
+            assert_eq!((glyph.left, glyph.width), (0, 10 * cells as usize));
+        }
+        // A character of printable ASCII has one cell, and its glyph is
+        // made for that: in two it is the same, in the middle of them.
+        for cells in [2, 1, 2] {
+            let left = [0, 5][cells as usize - 1];
+            assert_eq!(inked(&mut cache, 'o', cells), [left, 6, left + 10, 16]);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_characters_that_claude_code_draws_with_are_found_on_windows() {
+        let Some(mut cache) = system_cache(16.0) else {
+            return;
+        };
+        if !std::path::Path::new(r"C:\Windows\Fonts\seguisym.ttf").exists() {
+            eprintln!("skipped: Segoe UI Symbol is not installed");
+            return;
+        }
+        // What is drawn for a character that no font can have.
+        let missing = cache
+            .glyph('\u{10FFFF}', Style::Regular, 1)
+            .coverage
+            .to_vec();
+        assert!(
+            !missing.is_empty(),
+            "the system font has no missing-glyph box"
+        );
+        let sample = "·✢✳✶✻✽⏺⎿❯●◯◉☐☒✓✔✗✘⚠ℹ※∴⧉⎇⚒⏵⏸▶↑↓←→↵⏎⇧…⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+        let metrics = cache.metrics();
+        let (cell_width, cell_height) = (metrics.cell_width as i32, metrics.cell_height as i32);
+        for ch in sample.chars() {
+            let glyph = cache.glyph(ch, Style::Regular, 1);
+            assert!(!glyph.coverage.is_empty(), "{ch:?} is drawn as nothing");
+            assert_ne!(glyph.coverage, missing, "{ch:?} is drawn as the box");
+            // All of its ink is inside its cell.
+            let height = (glyph.coverage.len() / glyph.width) as i32;
+            assert!(
+                glyph.left >= 0 && glyph.left + glyph.width as i32 <= cell_width,
+                "{ch:?}"
+            );
+            assert!(
+                glyph.top >= 0 && glyph.top + height <= cell_height,
+                "{ch:?}"
+            );
+        }
+        for (ch, cells) in [('中', 2), ('あ', 2), ('한', 2), ('😀', 2), ('🫠', 2)] {
+            let glyph = cache.glyph(ch, Style::Regular, cells);
+            assert!(!glyph.coverage.is_empty(), "{ch:?} is drawn as nothing");
+            assert_ne!(glyph.coverage, missing, "{ch:?} is drawn as the box");
+        }
     }
 
     /// The outline of a rectangle with corners at (left, bottom) and

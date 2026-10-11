@@ -22,11 +22,24 @@
 //! - A family has a font for each of four styles at most. Each font says
 //!   itself whether it is the bold or the italic one, and where several
 //!   claim one style, the one meant is told by its weight.
+//!
+//! Where a character comes from that those fonts lack, private to this
+//! module as well:
+//!
+//! - Each platform names a few fonts to borrow from, in the order to try
+//!   them (`platform::FALLBACKS`): the ones it ships for symbols, for
+//!   emoji and for the scripts its usual fonts leave out. Asking every
+//!   installed font instead would find a few characters more, and would
+//!   cost what a search of them all costs, on the thread that draws.
+//! - None of them is looked for until a character is missing, and then
+//!   only as far down the list as it takes to find one that has it. So
+//!   fonts that draw everything they are asked for cost nothing more.
 
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::glyphs::GlyphCache;
 use names::Member;
@@ -42,6 +55,10 @@ mod registry;
 /// usable font, is drawn in the nearest face that is available, ending at
 /// regular.
 ///
+/// With them go the installed fonts that a character is borrowed from when
+/// these faces lack it. None of those is read, or even looked for, before a
+/// character is missing.
+///
 /// A clone shares the files with its original instead of copying them, so
 /// one set of fonts can be read once and a clone handed to every renderer
 /// that draws with it.
@@ -51,6 +68,62 @@ pub struct Fonts {
     pub(super) bold: Option<Font>,
     pub(super) italic: Option<Font>,
     pub(super) bold_italic: Option<Font>,
+    pub(super) fallbacks: Fallbacks,
+}
+
+/// The installed fonts that a character is borrowed from when the fonts in
+/// use lack it, in the order they are tried.
+///
+/// To begin with this is a list of names: no file has been looked for. A
+/// font is found and read when [`Fallbacks::fonts`] first comes to it and
+/// is kept from then on, for every clone at once, since clones share what
+/// any of them has found. One that is not installed is found out to be so
+/// once, and is passed over from then on.
+#[derive(Clone)]
+pub(super) struct Fallbacks(Arc<[Fallback]>);
+
+/// One font to borrow from.
+struct Fallback {
+    /// The name of its file in one of the directories that fonts are
+    /// installed in, or the whole path of a file elsewhere.
+    file: Cow<'static, str>,
+    /// The font, once it has been looked for. `None` if it is not there to
+    /// be read.
+    font: OnceLock<Option<Font>>,
+}
+
+impl Fallbacks {
+    /// The fonts that the platform has for the purpose, none of them looked
+    /// for yet.
+    fn installed() -> Fallbacks {
+        Fallbacks::among(platform::FALLBACKS.iter().copied().map(Cow::Borrowed))
+    }
+
+    /// The fonts in `files`, each named as `Fallback::file` is, none of
+    /// them looked for yet.
+    fn among(files: impl Iterator<Item = Cow<'static, str>>) -> Fallbacks {
+        let unread = |file| Fallback {
+            file,
+            font: OnceLock::new(),
+        };
+        Fallbacks(files.map(unread).collect())
+    }
+
+    /// The fonts that are installed, most preferred first.
+    ///
+    /// Each is looked for when the iteration first comes to it. A caller
+    /// that stops at the first font with what it wants leaves the rest
+    /// unread, which is the point: they are large, and seldom all needed.
+    /// What a file holds is not looked at here, so it may be no font.
+    pub fn fonts(&self) -> impl Iterator<Item = &Font> {
+        let found = |fallback: &Fallback| {
+            let dirs = platform::font_dirs();
+            let read = |dir: &PathBuf| Font::read(&dir.join(&*fallback.file)).ok();
+            dirs.iter().find_map(read)
+        };
+        let fonts = self.0.iter();
+        fonts.filter_map(move |fallback| fallback.font.get_or_init(|| found(fallback)).as_ref())
+    }
 }
 
 /// One face: a font file read into memory, and which of the fonts in the
@@ -115,6 +188,7 @@ impl Fonts {
             bold: None,
             italic: None,
             bold_italic: None,
+            fallbacks: Fallbacks::installed(),
         })
     }
 
@@ -139,6 +213,7 @@ impl Fonts {
                     bold: styled(family.bold),
                     italic: styled(family.italic),
                     bold_italic: styled(family.bold_italic),
+                    fallbacks: Fallbacks::installed(),
                 });
             }
         }
@@ -299,6 +374,7 @@ impl Picked {
             bold,
             italic,
             bold_italic,
+            fallbacks: Fallbacks::installed(),
         }))
     }
 }
@@ -369,6 +445,10 @@ const fn family(
 //
 // For a family that is asked for by name, each says which of the installed
 // font files to ask whether they hold fonts of it.
+//
+// Each also lists the files of the fonts to borrow characters from, most
+// preferred first, which are looked for in the same directories. The first
+// font of a file is the one borrowed from.
 
 #[cfg(windows)]
 mod platform {
@@ -384,6 +464,26 @@ mod platform {
         // A variable font: one file, whose default instance is the regular weight.
         family("CascadiaMono.ttf", "", "", ""),
         family("cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"),
+    ];
+
+    /// Fonts that every Windows since 10 comes with. Between them they have
+    /// all that any installed font has of the blocks of symbols a terminal
+    /// meets (arrows, mathematics, technical signs, shapes, dingbats and
+    /// Braille), of emoji, and of Chinese, Japanese and Korean, on the
+    /// machine this was written on.
+    pub const FALLBACKS: &[&str] = &[
+        // Segoe UI Symbol: symbols, drawn to go with text, and emoji in one
+        // colour. Ahead of the emoji font, whose signs are pictures and
+        // come out small in one cell.
+        "seguisym.ttf",
+        // Segoe UI: the letters of scripts that a monospace font leaves out.
+        "segoeui.ttf",
+        // Segoe UI Emoji: the newer emoji, by their outlines.
+        "seguiemj.ttf",
+        // Microsoft YaHei: Chinese characters, and the Japanese syllabaries.
+        "msyh.ttc",
+        // Malgun Gothic: Korean.
+        "malgun.ttf",
     ];
 
     /// Fonts installed for everyone, then those installed for this user only.
@@ -427,6 +527,11 @@ mod platform {
             "Courier New Bold Italic.ttf",
         ),
     ];
+
+    /// Symbols, then a font with a little of everything. The emoji font of
+    /// this platform is left out: it has pictures and no outlines, and
+    /// would be drawn as nothing.
+    pub const FALLBACKS: &[&str] = &["Apple Symbols.ttf", "Arial Unicode.ttf"];
 
     pub fn font_dirs() -> Vec<PathBuf> {
         let dirs = [
@@ -472,6 +577,12 @@ mod platform {
         ),
     ];
 
+    /// The proportional sibling of the usual family, which has many more
+    /// symbols. It is found where a distribution keeps it beside that
+    /// family, as Debian and Arch do. Fonts for emoji and for the scripts
+    /// of East Asia are in places that differ too much to list here.
+    pub const FALLBACKS: &[&str] = &["DejaVuSans.ttf"];
+
     /// Where Debian, Fedora and Arch respectively put the families above.
     pub fn font_dirs() -> Vec<PathBuf> {
         let dirs = [
@@ -507,6 +618,8 @@ mod platform {
 
     pub const FAMILIES: &[Family] = &[];
 
+    pub const FALLBACKS: &[&str] = &[];
+
     pub fn font_dirs() -> Vec<PathBuf> {
         Vec::new()
     }
@@ -536,6 +649,45 @@ pub(super) mod tests {
                 bytes: self.bytes.clone(),
                 index,
             }
+        }
+    }
+
+    impl Fonts {
+        /// `regular` as the only face, with no font to borrow from.
+        pub(in crate::render) fn only(regular: Font) -> Fonts {
+            Fonts {
+                regular,
+                bold: None,
+                italic: None,
+                bold_italic: None,
+                fallbacks: Fallbacks::holding(&[]),
+            }
+        }
+    }
+
+    impl Fallbacks {
+        /// These fonts, as if each had been looked for and found.
+        pub fn holding(fonts: &[Font]) -> Fallbacks {
+            let found = |font: &Font| Fallback {
+                file: Cow::Borrowed(""),
+                font: OnceLock::from(Some(font.clone())),
+            };
+            Fallbacks(fonts.iter().map(found).collect())
+        }
+
+        /// The fonts in the files at `paths`, none of them looked for yet.
+        pub fn at(paths: &[PathBuf]) -> Fallbacks {
+            let named = |path: &PathBuf| Cow::Owned(path.to_str().unwrap().to_owned());
+            Fallbacks::among(paths.iter().map(named))
+        }
+
+        /// For each font in the list, whether it has been looked for, and
+        /// if it has, whether it was there.
+        pub fn looked_for(&self) -> Vec<Option<bool>> {
+            let fallbacks = self.0.iter();
+            fallbacks
+                .map(|fallback| fallback.font.get().map(Option::is_some))
+                .collect()
         }
     }
 
@@ -571,6 +723,93 @@ pub(super) mod tests {
             (b"head", head),
             (b"hhea", hhea),
             (b"hmtx", hmtx),
+            (b"maxp", maxp),
+        ])
+    }
+
+    /// The sides of a rectangle that a font made by `font_drawing` draws:
+    /// left, bottom, right and top, in units of which a thousand are an em,
+    /// counted rightwards from the pen position and upwards from the
+    /// baseline.
+    pub type Sides = [i16; 4];
+
+    /// What a font made by `font_drawing` draws for a character it lacks.
+    pub const MISSING: Sides = [50, 0, 450, 700];
+
+    /// A font file that draws a rectangle for each of `glyphs`: a character,
+    /// the width it is allotted, and the sides of its rectangle. A character
+    /// that is not among them is `advance` units wide and drawn as
+    /// `MISSING`. The font measures as that of `blank_font` does: an em is a
+    /// thousand units, and a line reaches 800 above its baseline and 200
+    /// below.
+    pub fn font_drawing(advance: u16, glyphs: &[(char, u16, Sides)]) -> Vec<u8> {
+        let mut glyphs = glyphs.to_vec();
+        glyphs.sort_by_key(|&(ch, ..)| ch);
+        // The glyph for what is lacking comes first, as it does in any font.
+        let drawn = [(advance, MISSING)].into_iter();
+        let drawn: Vec<(u16, Sides)> = drawn
+            .chain(glyphs.iter().map(|&(_, advance, sides)| (advance, sides)))
+            .collect();
+        let count = drawn.len() as u16;
+
+        let (mut head, mut hhea) = (vec![0; 54], vec![0; 36]);
+        head[18..20].copy_from_slice(&1000_u16.to_be_bytes());
+        // Where each glyph is in the file is given in four bytes.
+        head[50..52].copy_from_slice(&1_i16.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800_i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-200_i16).to_be_bytes());
+        hhea[34..36].copy_from_slice(&count.to_be_bytes());
+        let maxp = [&[0, 0, 0x50, 0][..], &count.to_be_bytes()].concat();
+
+        let (mut hmtx, mut loca, mut glyf) = (Vec::new(), Vec::new(), Vec::new());
+        for (advance, [left, bottom, right, top]) in drawn {
+            hmtx.extend(advance.to_be_bytes());
+            hmtx.extend(left.to_be_bytes());
+            loca.extend((glyf.len() as u32).to_be_bytes());
+            // One contour, the box around it, and the number of its last
+            // point. No instructions.
+            let header = [1, left, bottom, right, top, 3, 0];
+            glyf.extend(header.iter().flat_map(|field| field.to_be_bytes()));
+            // Four points on the outline, each given by how far it is from
+            // the one before: across for all four, then upwards.
+            glyf.extend([1_u8; 4]);
+            let steps = [
+                left,
+                0,
+                right - left,
+                0,
+                bottom,
+                top - bottom,
+                0,
+                bottom - top,
+            ];
+            glyf.extend(steps.iter().flat_map(|step| step.to_be_bytes()));
+            // A glyph starts at a multiple of four bytes.
+            glyf.extend([0; 2]);
+        }
+        loca.extend((glyf.len() as u32).to_be_bytes());
+
+        // One table of characters, for all of Unicode, in which each
+        // character is a range of its own.
+        let ranges = glyphs.len() as u32;
+        let mut cmap: Vec<u8> = [0_u16, 1, 3, 10]
+            .iter()
+            .flat_map(|n| n.to_be_bytes())
+            .collect();
+        let fields = [12, 12 << 16, 16 + 12 * ranges, 0, ranges];
+        cmap.extend(fields.iter().flat_map(|field| field.to_be_bytes()));
+        for (glyph, &(ch, ..)) in (1_u32..).zip(&glyphs) {
+            let range = [ch as u32, ch as u32, glyph];
+            cmap.extend(range.iter().flat_map(|field| field.to_be_bytes()));
+        }
+
+        font(&[
+            (b"cmap", cmap),
+            (b"glyf", glyf),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
             (b"maxp", maxp),
         ])
     }
@@ -659,6 +898,90 @@ pub(super) mod tests {
     /// The bytes of the file that a face is a font of, if there is the face.
     fn file_of(face: &Option<Font>) -> Option<&[u8]> {
         face.as_ref().map(Font::bytes)
+    }
+
+    #[test]
+    fn a_font_to_borrow_from_is_not_looked_for_until_it_is_come_to() {
+        let folder = Folder::new("come-to");
+        folder.put("first.ttf", b"first");
+        folder.put("third.ttf", b"third");
+        let paths = ["first.ttf", "second.ttf", "third.ttf"].map(|name| folder.0.join(name));
+        let fallbacks = Fallbacks::at(&paths);
+        assert_eq!(fallbacks.looked_for(), [None; 3]);
+
+        // Whoever takes the first leaves the others alone.
+        let first = fallbacks.fonts().next().expect("the first is there");
+        assert_eq!(first.bytes(), b"first");
+        assert_eq!(fallbacks.looked_for(), [Some(true), None, None]);
+
+        // One that is not there is passed over.
+        let all: Vec<&[u8]> = fallbacks.fonts().map(Font::bytes).collect();
+        assert_eq!(all, [&b"first"[..], b"third"]);
+        assert_eq!(
+            fallbacks.looked_for(),
+            [Some(true), Some(false), Some(true)]
+        );
+    }
+
+    #[test]
+    fn a_font_to_borrow_from_is_looked_for_once() {
+        let folder = Folder::new("once");
+        folder.put("there.ttf", b"as it was");
+        let paths = ["there.ttf", "late.ttf"].map(|name| folder.0.join(name));
+        let fallbacks = Fallbacks::at(&paths);
+        let clone = fallbacks.clone();
+        assert_eq!(fallbacks.fonts().count(), 1);
+
+        // What changes afterwards is not seen: neither what a file holds
+        // nor that one has come to be there. A clone has found what its
+        // original has, in the same memory.
+        folder.put("there.ttf", b"changed");
+        folder.put("late.ttf", b"late");
+        for fallbacks in [&fallbacks, &clone] {
+            let found: Vec<&[u8]> = fallbacks.fonts().map(Font::bytes).collect();
+            assert_eq!(found, [b"as it was"]);
+        }
+        let (mut original, mut cloned) = (fallbacks.fonts(), clone.fonts());
+        let (original, cloned) = (original.next().unwrap(), cloned.next().unwrap());
+        assert!(std::ptr::eq(original.bytes(), cloned.bytes()));
+    }
+
+    #[test]
+    fn fonts_are_found_with_none_of_their_fallbacks_looked_for() {
+        let folder = Folder::new("unread");
+        folder.put("mono.ttf", &blank_font(500));
+        let fonts = [
+            Fonts::from_file(&folder.0.join("mono.ttf")).ok(),
+            Fonts::system_monospace().ok(),
+            Fonts::family("Consolas").ok(),
+        ];
+        for fonts in fonts.into_iter().flatten() {
+            let looked_for = fonts.fallbacks.looked_for();
+            assert_eq!(looked_for.len(), platform::FALLBACKS.len());
+            assert!(looked_for.iter().all(Option::is_none), "{looked_for:?}");
+            // Nor does making sure that they can be drawn with look.
+            let fonts = fonts.usable().expect("fonts that can be drawn with");
+            assert!(fonts.fallbacks.looked_for().iter().all(Option::is_none));
+        }
+    }
+
+    #[test]
+    fn the_fallbacks_of_the_platform_that_are_installed_hold_fonts() {
+        let fallbacks = Fallbacks::installed();
+        let found = fallbacks.fonts().count();
+        if found == 0 {
+            eprintln!("skipped: none of the platform's fallback fonts is installed");
+            return;
+        }
+        for font in fallbacks.fonts() {
+            assert!(ttf_parser::Face::parse(font.bytes(), font.index()).is_ok());
+        }
+        let there = fallbacks.looked_for();
+        assert_eq!(
+            there.iter().filter(|&&font| font == Some(true)).count(),
+            found
+        );
+        assert_eq!(there.len(), platform::FALLBACKS.len());
     }
 
     #[test]
@@ -865,6 +1188,7 @@ pub(super) mod tests {
                 bold,
                 italic,
                 bold_italic,
+                ..
             } = fonts.clone();
             let faces = [Some(regular), bold, italic, bold_italic];
             faces.map(|face| face.map(|face| (face.bytes().to_vec(), face.index())))
@@ -986,6 +1310,7 @@ pub(super) mod tests {
                 bold,
                 italic,
                 bold_italic,
+                ..
             } = fonts.clone();
             [Some(regular), bold, italic, bold_italic].map(|face| face.map(|face| styles(&face)))
         };
