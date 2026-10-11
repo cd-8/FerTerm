@@ -161,7 +161,8 @@ struct CachedGlyph {
     /// Distance from the top of the cell to the bitmap's top edge.
     top: i32,
     /// Width the font allots the glyph, which is how wide it expects its
-    /// cells to be.
+    /// cells to be. For a glyph that was made for its cells, a borrowed one
+    /// that was fitted or a shape that was drawn, it is their width.
     advance: i32,
 }
 
