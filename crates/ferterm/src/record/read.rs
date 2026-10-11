@@ -22,8 +22,10 @@ use ferterm_core::Size;
 
 use super::cast::{self, Header, MAX_LINE_BYTES, Times};
 
-/// How much of a file is played. Opening reads this much at most, however
-/// large the file is.
+/// How much of a file is played: four times what a recording made here
+/// can be, for those that other programs made. Opening reads this much at
+/// most, however large the file is, which takes under half a second, and
+/// playing it from start to end takes about two.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// How much of the file is in memory at a time, besides the line and the

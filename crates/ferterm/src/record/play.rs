@@ -202,7 +202,9 @@ impl<R: Read + Seek> Player<R> {
     /// The terminal gets there over the calls of `advance` that follow
     /// (see [`Player`]). Going back takes as long as playing the recording
     /// from its start to `to` at full tilt, because that is what is done:
-    /// a terminal cannot be made to forget.
+    /// a terminal cannot be made to forget. The terminal is blank again
+    /// right after such a seek, with its viewport on the live screen, and
+    /// wants drawing whatever `advance` returns.
     pub fn seek(&mut self, to: Duration) {
         let to = to.min(self.length());
         if to < self.fed_up_to {
