@@ -16,12 +16,16 @@
 //! child's output is being applied. That is why some of what follows is
 //! written with more of an eye on what it costs than is usual here.
 
+use std::iter;
 use std::mem;
 use std::ops::Range;
 use std::str;
 
 use super::row::Row;
 use crate::{Attrs, Cell, Color};
+
+/// The marks of the two halves of a double-width character.
+const PAIR: Attrs = Attrs::WIDE.union(Attrs::WIDE_SPACER);
 
 /// Lines kept one after another, in the order they were added.
 #[derive(Default)]
@@ -175,8 +179,10 @@ impl Lines {
                 narrowed.text.push_str(line.text);
                 narrowed.looks.extend_from_slice(line.looks);
                 narrowed.end_line();
+            } else if line.has_whole_pairs() {
+                line.cut_into(cols, &mut narrowed);
             } else {
-                // How a line is cut is what `row` knows.
+                // How such a line is cut is for `row` to know.
                 let whole = Line {
                     cols: width,
                     ..line
@@ -634,6 +640,89 @@ impl<'a> Line<'a> {
         Widths::new(self.runs()).skip(self.text.chars().count())
     }
 
+    /// True unless some cell of the line is marked as half of a double-width
+    /// character without being one. A row has no such cell, but a line keeps
+    /// whatever cells it is given.
+    fn has_whole_pairs(&self) -> bool {
+        let mut runs = self.runs();
+        iter::from_fn(|| Run::take(&mut runs)).all(|(tells, _, bytes)| {
+            // The attributes are the last of what a run keeps. A character
+            // that is kept as double-width has no mark left in them.
+            let attrs = bytes.last_chunk().filter(|_| tells & Run::ATTRS != 0);
+            attrs.is_none_or(|&bits| u16::from_le_bytes(bits) & PAIR.bits() == 0)
+        })
+    }
+
+    /// Adds to `lines` what the line is once it is cut off after `cols`
+    /// cells, as `Row::set_cols` cuts a row. For a line that
+    /// `has_whole_pairs` and that has more cells than that.
+    ///
+    /// Nothing is unpacked for it: the text and the runs that stay are
+    /// taken as they are.
+    fn cut_into(&self, cols: usize, lines: &mut Lines) {
+        let looks_before = lines.looks.len();
+        lines.looks.push(self.looks.first().copied().unwrap_or(0));
+        // Where the plain characters begin that the line ends with so far,
+        // in its text and in its runs: nowhere while it ends with others.
+        let mut plain_end = None;
+
+        let mut text = self.text;
+        let mut runs = self.runs();
+        let mut room = cols;
+        while room > 0 && !text.is_empty() {
+            // The characters after the last run are plain, however many
+            // there are, and have no run to keep.
+            let run = Run::take(&mut runs);
+            let (tells, len, look) = run.unwrap_or((0, usize::MAX, &[]));
+            let each = if tells & Run::WIDE != 0 { 2 } else { 1 };
+            // As many characters of the run as fit whole. And if a
+            // double-width one lies across the cut, what is left of its
+            // first half: a blank cell of its look.
+            let whole = len.min(room / each);
+            room -= whole * each;
+            let half = usize::from(whole < len && room > 0);
+            let mut ends = text.char_indices();
+            let end = ends.nth(whole).map_or(text.len(), |(end, _)| end);
+
+            let stays = [
+                (whole, tells, &text[..end]),
+                (half, tells & !Run::WIDE, " "),
+            ];
+            for (count, tells, chars) in stays {
+                let Some(len) = count.checked_sub(1) else {
+                    continue;
+                };
+                let here = (lines.text.len(), lines.looks.len());
+                plain_end = match tells {
+                    0 => plain_end.or(Some(here)),
+                    _ => None,
+                };
+                lines.text.push_str(chars);
+                if run.is_some() {
+                    lines.looks.extend_from_slice(&[tells, len as u8]);
+                    lines.looks.extend_from_slice(look);
+                }
+            }
+            if whole < len {
+                break;
+            }
+            text = &text[end..];
+        }
+
+        if let Some((text_start, looks_start)) = plain_end {
+            // Blank cells that end a line are not kept, and nor is a run
+            // for the plain characters that it ends with.
+            let kept = lines.text[text_start..].trim_end_matches(' ').len();
+            lines.text.truncate(text_start + kept);
+            lines.looks.truncate(looks_start);
+        }
+        if lines.looks.len() == looks_before + 1 && !self.wrapped() {
+            lines.looks.truncate(looks_before);
+        }
+        lines.widest = lines.widest.max(cols);
+        lines.end_line();
+    }
+
     /// The runs of the line, as they are kept.
     fn runs(&self) -> &'a [u8] {
         self.looks.get(1..).unwrap_or_default()
@@ -795,8 +884,6 @@ mod tests {
             Row::from_cells(cells.collect(), self.below(2) == 0)
         }
     }
-
-    const PAIR: Attrs = Attrs::WIDE.union(Attrs::WIDE_SPACER);
 
     /// A row of `cols` cells that starts with `text` in plain cells.
     fn plain(text: &str, cols: usize) -> Row {
@@ -1046,9 +1133,16 @@ mod tests {
     #[test]
     fn narrowing_cuts_lines_as_rows_are_cut() {
         let mut rng = Lcg(6);
-        for round in 0..300 {
-            let cols = 2 + rng.below(40);
-            let mut rows: Vec<Row> = (0..1 + rng.below(6)).map(|_| rng.row(cols)).collect();
+        for round in 0..600 {
+            let cols = 2 + rng.below(if round % 8 == 0 { 600 } else { 40 });
+            // Rows as the terminal makes them, and now and then rows with
+            // halves of double-width characters where a row has none.
+            let mut rows: Vec<Row> = (0..1 + rng.below(6))
+                .map(|_| match round % 5 {
+                    0 => rng.row_of_anything(cols),
+                    _ => rng.row(cols),
+                })
+                .collect();
             let mut lines = packed(&rows);
             let narrow = 1 + rng.below(cols);
             lines.narrow(narrow);
