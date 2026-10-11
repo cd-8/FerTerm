@@ -1,7 +1,7 @@
 //! Glyph bitmaps, and the cell geometry that follows from the font.
 //!
-//! This is the only file that knows how a font file is read and how an
-//! outline becomes a bitmap: `ttf-parser` does the first and
+//! This is the only file that knows how a glyph is read out of a font file
+//! and how its outline becomes a bitmap: `ttf-parser` does the first and
 //! `ab_glyph_rasterizer` the second.
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use std::fmt;
 use ab_glyph_rasterizer::{Point, Rasterizer};
 use ttf_parser::{FaceParsingError, GlyphId, OutlineBuilder};
 
-use super::fonts::Fonts;
+use super::fonts::{Font, Fonts};
 
 /// Font sizes outside this range, in pixels per em, are moved to its nearest
 /// end. Below it nothing is legible; above it one glyph costs too much memory.
@@ -180,7 +180,7 @@ impl GlyphCache {
         let regular = Face::new(fonts.regular).map_err(|reason| FontError { reason })?;
         let (metrics, baseline) = measure(&regular, px)?;
         // A styled face that is not a usable font is as good as absent.
-        let styled = |bytes: Option<Vec<u8>>| bytes.and_then(|bytes| Face::new(bytes).ok());
+        let styled = |font: Option<Font>| font.and_then(|font| Face::new(font).ok());
         Ok(GlyphCache {
             faces: Faces {
                 regular,
@@ -195,6 +195,14 @@ impl GlyphCache {
             others: HashMap::new(),
             coverage: Vec::new(),
         })
+    }
+
+    /// Fails if `new` would fail for `fonts` at any font size there is.
+    /// Fonts that pass can be drawn with at every size.
+    pub fn check(fonts: &Fonts) -> Result<(), FontError> {
+        // A cell is never smaller at a larger font size, so fonts that give
+        // a grid at the smallest size give one at all of them.
+        GlyphCache::new(fonts.clone(), MIN_FONT_PX).map(drop)
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -311,14 +319,22 @@ impl Faces {
 /// Nothing read out of the file is kept beside it. What a glyph needs is
 /// looked up in the file when the glyph is first drawn, so a face costs the
 /// size of its file however many glyphs it has, and nothing to prepare.
-struct Face(Vec<u8>);
+struct Face(Font);
 
 impl Face {
-    /// Fails, with the reason, if `bytes` are not a font. Of a collection of
-    /// fonts, the first is the one used.
-    fn new(bytes: Vec<u8>) -> Result<Face, &'static str> {
-        match ttf_parser::Face::parse(&bytes, 0) {
-            Ok(_) => Ok(Face(bytes)),
+    /// Fails, with the reason, if the file of `font` does not hold a font
+    /// where `font` says it does.
+    fn new(font: Font) -> Result<Face, &'static str> {
+        // The parser takes on trust how many fonts a collection says it
+        // holds, and a build with debug assertions stops on a number that
+        // is beyond all reason. Where each font is takes four bytes.
+        let bytes = font.bytes();
+        let fonts = ttf_parser::fonts_in_collection(bytes).unwrap_or(0);
+        if fonts as usize > bytes.len() / 4 {
+            return Err(reason(FaceParsingError::MalformedFont));
+        }
+        match ttf_parser::Face::parse(bytes, font.index()) {
+            Ok(_) => Ok(Face(font)),
             Err(error) => Err(reason(error)),
         }
     }
@@ -329,7 +345,8 @@ impl Face {
     /// That is why it is done for every glyph rather than once: the result
     /// borrows the bytes, and keeping the two together would take `unsafe`.
     fn parsed(&self) -> ttf_parser::Face<'_> {
-        ttf_parser::Face::parse(&self.0, 0).expect("these bytes parsed in `Face::new`")
+        ttf_parser::Face::parse(self.0.bytes(), self.0.index())
+            .expect("these bytes parsed in `Face::new`")
     }
 }
 
@@ -337,7 +354,7 @@ impl Face {
 fn reason(error: FaceParsingError) -> &'static str {
     match error {
         FaceParsingError::UnknownMagic => "it is not a TrueType or OpenType file",
-        FaceParsingError::FaceIndexOutOfBounds => "it is a collection with no font in it",
+        FaceParsingError::FaceIndexOutOfBounds => "its file does not hold that many fonts",
         FaceParsingError::MalformedFont => "it is cut short or damaged",
         FaceParsingError::NoHeadTable
         | FaceParsingError::NoHheaTable
@@ -614,7 +631,7 @@ fn measure(face: &Face, px: f32) -> Result<(Metrics, i32), FontError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fonts::tests::system_fonts;
+    use super::super::fonts::tests::{blank_font, system_fonts};
     use super::*;
 
     fn system_cache(font_px: f32) -> Option<GlyphCache> {
@@ -667,15 +684,119 @@ mod tests {
     #[test]
     fn bytes_that_are_not_a_font_are_refused() {
         let fonts = Fonts {
-            regular: b"not a font".to_vec(),
+            regular: Font::holding(b"not a font"),
             bold: None,
             italic: None,
             bold_italic: None,
         };
+        assert!(GlyphCache::check(&fonts).is_err());
         let Err(error) = GlyphCache::new(fonts, 16.0) else {
             panic!("parsed nonsense as a font");
         };
         assert!(error.to_string().starts_with("unusable font: "));
+    }
+
+    /// Fonts whose regular face has nothing to draw and characters `advance`
+    /// thousandths of an em wide, and that have no other face.
+    fn blank_fonts(advance: u16) -> Fonts {
+        Fonts {
+            regular: Font::holding(&blank_font(advance)),
+            bold: None,
+            italic: None,
+            bold_italic: None,
+        }
+    }
+
+    #[test]
+    fn fonts_that_pass_the_check_can_be_drawn_with_at_every_size() {
+        let sizes = [MIN_FONT_PX, 4.5, 7.0, 16.0, 100.0, MAX_FONT_PX];
+        let mut passed = 0;
+        for advance in 0..=600 {
+            let fonts = blank_fonts(advance);
+            if GlyphCache::check(&fonts).is_ok() {
+                passed += 1;
+                for font_px in sizes {
+                    let cache = GlyphCache::new(fonts.clone(), font_px);
+                    assert!(cache.is_ok(), "{advance} at {font_px}");
+                }
+            }
+        }
+        // Most of them pass: every one that is a pixel wide at the smallest
+        // size, where an em is four pixels.
+        assert_eq!(passed, 601 - 125);
+        if let Some(system) = system_fonts() {
+            assert!(GlyphCache::check(&system).is_ok());
+        }
+    }
+
+    #[test]
+    fn fonts_too_narrow_for_the_smallest_size_fail_the_check() {
+        // A tenth of an em is a cell at an everyday size, and none at the
+        // smallest.
+        assert!(GlyphCache::new(blank_fonts(100), 16.0).is_ok());
+        assert!(GlyphCache::new(blank_fonts(100), MIN_FONT_PX).is_err());
+        let Err(error) = GlyphCache::check(&blank_fonts(100)) else {
+            panic!("fonts that are no use at some sizes passed the check");
+        };
+        assert!(error.to_string().ends_with("character width"), "{error}");
+        assert!(GlyphCache::check(&blank_fonts(0)).is_err());
+    }
+
+    #[test]
+    fn a_font_further_into_a_collection_is_drawn_as_itself() {
+        // The file of MS Gothic holds three fonts. Every Latin letter of the
+        // first is half an em wide, and an i of the third is narrower.
+        let gothic = std::path::Path::new(r"C:\Windows\Fonts\msgothic.ttc");
+        let Ok(fonts) = Fonts::from_file(gothic) else {
+            eprintln!("skipped: MS Gothic is not installed");
+            return;
+        };
+        let advance_of_i = |index: u32| {
+            let fonts = Fonts {
+                regular: fonts.regular.numbered(index),
+                ..fonts.clone()
+            };
+            let mut cache = GlyphCache::new(fonts, 16.0).expect("MS Gothic is usable");
+            cache.rasterize('i', Style::Regular).advance
+        };
+        assert_eq!(advance_of_i(0), 8);
+        assert!(advance_of_i(2) < 8, "{}", advance_of_i(2));
+    }
+
+    #[test]
+    fn a_collection_said_to_hold_more_fonts_than_fit_in_its_file_is_refused() {
+        // Four thousand million fonts in twelve bytes, and three in none.
+        for file in [
+            &b"ttcf\0\x01\0\0\xFF\xFF\xFF\xFF"[..],
+            b"ttcf\0\x01\0\0\0\0\0\x03",
+        ] {
+            let fonts = Fonts {
+                regular: Font::holding(file),
+                bold: None,
+                italic: None,
+                bold_italic: None,
+            };
+            let Err(error) = GlyphCache::new(fonts, 16.0) else {
+                panic!("found a font in the header of a collection");
+            };
+            assert!(
+                error.to_string().ends_with("cut short or damaged"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_font_that_its_file_does_not_reach_is_refused() {
+        let Some(system) = system_fonts() else { return };
+        let fonts = Fonts {
+            regular: system.regular.numbered(1000),
+            ..system
+        };
+        let Err(error) = GlyphCache::new(fonts, 16.0) else {
+            panic!("found a thousand fonts in one file");
+        };
+        assert!(error.to_string().ends_with("that many fonts"), "{error}");
     }
 
     #[test]
@@ -757,7 +878,7 @@ mod tests {
         let fonts = Fonts {
             regular: system.regular,
             bold: None,
-            italic: Some(b"not a font".to_vec()),
+            italic: Some(Font::holding(b"not a font")),
             bold_italic: None,
         };
         let mut cache = GlyphCache::new(fonts, 16.0).expect("the system font is usable");

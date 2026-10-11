@@ -39,6 +39,7 @@
 //! of the newest line with anything on it: the rows below a shell's prompt
 //! are often blank, and they are not where the output ends.
 
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 use ferterm_core::{Attrs, Cell, Point, Terminal};
@@ -132,15 +133,14 @@ enum Step {
 
 /// A position that can step to the one after it and the one before it in
 /// reading order, from the first cell held to the last.
-#[derive(Clone, Copy)]
 struct Walker<'a> {
     terminal: &'a Terminal,
     /// The numbers of the first line held and of the last.
     first: u64,
     last: u64,
     line: u64,
-    /// The cells of `line`.
-    cells: &'a [Cell],
+    /// The cells of `line`, read once for all the steps along it.
+    cells: Cow<'a, [Cell]>,
     col: usize,
 }
 
@@ -269,10 +269,10 @@ fn word_edge<'a>(from: Point, terminal: &'a Terminal, step: Stepper<'a>) -> Poin
     }
     let word = walker.class();
     loop {
-        let mut next = walker;
-        match step(&mut next) {
-            Some(Step::Within) if next.class() == word => walker = next,
-            _ => return walker.point(),
+        let reached = walker.point();
+        match step(&mut walker) {
+            Some(Step::Within) if walker.class() == word => {}
+            _ => return reached,
         }
     }
 }
@@ -464,6 +464,26 @@ mod tests {
         assert_eq!(go(&terminal, WordEnd, (0, 1)), (1, 2));
         assert_eq!(go(&terminal, WordBackward, (1, 1)), (0, 0));
         assert_eq!(go(&terminal, WordBackward, (2, 1)), (0, 0));
+    }
+
+    #[test]
+    fn word_motions_go_through_scrollback_as_through_the_screen() {
+        // Four lines, of which the first two have scrolled off.
+        let terminal = terminal(8, 2, "one two\r\nthree\r\nfour 世\r\nfive");
+        assert_eq!(terminal.lines(), 0..4);
+        assert_eq!(
+            stops(&terminal, WordForward, (0, 0)),
+            [(0, 4), (1, 0), (2, 0), (2, 5), (3, 0)]
+        );
+        assert_eq!(
+            stops(&terminal, WordBackward, (3, 0)),
+            [(2, 5), (2, 0), (1, 0), (0, 4), (0, 0)]
+        );
+        assert_eq!(
+            stops(&terminal, WordEnd, (0, 0)),
+            [(0, 2), (0, 6), (1, 4), (2, 3), (2, 5), (3, 3)]
+        );
+        assert_eq!(go(&terminal, LineEnd, (1, 0)), (1, 4));
     }
 
     #[test]

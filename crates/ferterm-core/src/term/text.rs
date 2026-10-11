@@ -4,11 +4,12 @@
 //!
 //! A line that wrapped and the line after it are one line of text, so there
 //! is nothing between them. Any other two lines have a line break between
-//! them. Which cells of a line are characters is the business of `row`.
+//! them. Which cells of a line are characters is the business of `row`, and
+//! `line` reads the lines that are not kept as rows in the same way.
 
 use std::ops::Range;
 
-use super::row::Chars;
+use super::line::Chars;
 use super::screen::Screen;
 use super::{Point, Span};
 
