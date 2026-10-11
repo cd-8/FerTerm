@@ -317,7 +317,15 @@ impl Face {
     /// Fails, with the reason, if the file of `font` does not hold a font
     /// where `font` says it does.
     fn new(font: Font) -> Result<Face, &'static str> {
-        match ttf_parser::Face::parse(font.bytes(), font.index()) {
+        // The parser takes on trust how many fonts a collection says it
+        // holds, and a build with debug assertions stops on a number that
+        // is beyond all reason. Where each font is takes four bytes.
+        let bytes = font.bytes();
+        let fonts = ttf_parser::fonts_in_collection(bytes).unwrap_or(0);
+        if fonts as usize > bytes.len() / 4 {
+            return Err(reason(FaceParsingError::MalformedFont));
+        }
+        match ttf_parser::Face::parse(bytes, font.index()) {
             Ok(_) => Ok(Face(font)),
             Err(error) => Err(reason(error)),
         }
@@ -698,6 +706,29 @@ mod tests {
         };
         assert_eq!(advance_of_i(0), 8);
         assert!(advance_of_i(2) < 8, "{}", advance_of_i(2));
+    }
+
+    #[test]
+    fn a_collection_said_to_hold_more_fonts_than_fit_in_its_file_is_refused() {
+        // Four thousand million fonts in twelve bytes, and three in none.
+        for file in [
+            &b"ttcf\0\x01\0\0\xFF\xFF\xFF\xFF"[..],
+            b"ttcf\0\x01\0\0\0\0\0\x03",
+        ] {
+            let fonts = Fonts {
+                regular: Font::holding(file),
+                bold: None,
+                italic: None,
+                bold_italic: None,
+            };
+            let Err(error) = GlyphCache::new(fonts, 16.0) else {
+                panic!("found a font in the header of a collection");
+            };
+            assert!(
+                error.to_string().ends_with("cut short or damaged"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
