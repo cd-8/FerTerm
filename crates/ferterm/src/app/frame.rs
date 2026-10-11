@@ -55,8 +55,8 @@ pub struct PaneView<'a> {
     /// leaves the rest of the area blank.
     pub area: Area,
     /// What is shown over the terminal. Its positions are cells of this
-    /// pane, from the pane's own top-left cell, and its prompt takes the
-    /// pane's bottom row.
+    /// pane, from the pane's own top-left cell, and its prompt and its
+    /// notice take the pane's bottom rows.
     pub overlay: &'a Overlay,
     /// The keyboard is in this pane. Its cursor is drawn as the shell asks
     /// and that of any other pane as an outline, and the lines between the
@@ -84,6 +84,17 @@ pub struct Overlay {
     /// long as there is a prompt. Text too long for the row loses its start,
     /// and control characters in it are left out.
     pub prompt: Option<String>,
+    /// Lines of text shown on the bottom rows in place of the terminal's,
+    /// one to a row: a notice to the user. The last line is on the bottom
+    /// row, or on the row above the prompt when there is one, and of more
+    /// lines than the pane has rows for, the first ones are left out.
+    ///
+    /// The rows of a notice are drawn in the theme's plain colours the
+    /// other way round, from edge to edge of the pane, and show nothing
+    /// else: no highlight and no cursor. A line too long for its row is cut
+    /// off, with an ellipsis for what is missing, and control characters in
+    /// it are left out.
+    pub notice: Vec<String>,
 }
 
 /// A run of cells on one row that is drawn highlighted: every cell keeps its
@@ -344,7 +355,8 @@ impl Frame {
     /// its title, its marked button or the maximised state is not what was
     /// drawn before, and then nothing below it is for that. Of a pane, the
     /// rows are that its terminal reports and those where its overlay or
-    /// its focus differ from the draw before. The frame remembers what it
+    /// its focus differ from the draw before: a notice that comes or goes
+    /// repaints the rows it takes and no others. The frame remembers what it
     /// drew of each pane by the pane's id, so pass all of every pane's look
     /// every time, never what changed in it, and always the same terminal
     /// for the same id: the damage of one says nothing about what the
@@ -1649,6 +1661,198 @@ mod tests {
         assert!(shown == expected);
     }
 
+    /// An overlay that is a notice and nothing else.
+    fn notice<const N: usize>(lines: [&str; N]) -> Overlay {
+        Overlay {
+            notice: lines.map(str::to_owned).into(),
+            ..Overlay::default()
+        }
+    }
+
+    /// What a terminal has to be sent for one of its rows to look like a
+    /// row of a notice that says `text`, in a grid of `cols` columns: the
+    /// text after a blank, on a row that is all in the plain colours the
+    /// other way round.
+    fn as_notice(text: &str, cols: usize) -> String {
+        let blanks = cols - 1 - text.chars().count();
+        format!("\x1b[7m {text}{}\x1b[0m", " ".repeat(blanks))
+    }
+
+    #[test]
+    fn a_notice_is_shown_on_the_bottom_rows_from_edge_to_edge() {
+        let grid = Size::new(20, 5);
+        // Text on every row, and no cursor.
+        let rows_above = "\x1b[?25l\x1b[1;1Haaaa\x1b[2;1Hbbbb\x1b[3;1Hcccc";
+        let output = format!("{rows_above}\x1b[4;1Hdddddddddd\x1b[5;1Heeee");
+        let Some(shown) = picture(grid, &output, &notice(["one", "and two"])) else {
+            return;
+        };
+        // The same as when the shell has the lines on those rows, in its
+        // plain colours the other way round.
+        let (one, two) = (as_notice("one", 20), as_notice("and two", 20));
+        let typed = format!("{rows_above}\x1b[4;1H{one}\x1b[5;1H{two}");
+        let expected = picture(grid, &typed, &Overlay::default()).unwrap();
+        assert!(shown == expected);
+
+        // Neither a cursor nor a highlight shows on its rows, the shell's
+        // cursor no more than the overlay's.
+        let overlay = Overlay {
+            cursor: Some((2, 4)),
+            highlights: vec![run(3, 0..=19, Match)],
+            ..notice(["one", "and two"])
+        };
+        let shown = picture(grid, &output, &overlay).unwrap();
+        assert!(shown == expected);
+        let on_a_row_of_it = output.replace("\x1b[?25l", "") + "\x1b[4;3H";
+        let shown = picture(grid, &on_a_row_of_it, &notice(["one", "and two"])).unwrap();
+        assert!(shown == expected);
+    }
+
+    #[test]
+    fn a_line_of_a_notice_too_long_for_its_row_ends_in_an_ellipsis() {
+        let grid = Size::new(10, 3);
+        let long = notice(["abcdefghijklmnop", "fits well"]);
+        let Some(shown) = picture(grid, "\x1b[?25l", &long) else {
+            return;
+        };
+        // Ten cells: the blank, eight letters and the ellipsis.
+        let (cut, whole) = (
+            as_notice("abcdefgh\u{2026}", 10),
+            as_notice("fits well", 10),
+        );
+        let typed = format!("\x1b[?25l\x1b[2;1H{cut}\x1b[3;1H{whole}");
+        let expected = picture(grid, &typed, &Overlay::default()).unwrap();
+        assert!(shown == expected);
+
+        // A double-width character that the end of the row would cut in
+        // half goes as a whole.
+        let wide = notice(["abcdefg\u{4e16}\u{754c}"]);
+        let shown = picture(grid, "\x1b[?25l", &wide).unwrap();
+        let typed = format!("\x1b[?25l\x1b[3;1H{}", as_notice("abcdefg \u{2026}", 10));
+        assert!(shown == picture(grid, &typed, &Overlay::default()).unwrap());
+    }
+
+    #[test]
+    fn a_notice_that_comes_or_goes_repaints_its_rows_alone() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 6)) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l\x1b[5;1Hunder it");
+        draw(&mut frame, &mut terminal, &Overlay::default());
+        let before = [row(&frame, 4), row(&frame, 5)];
+
+        mark_everything(&mut frame);
+        let two_lines = notice(["one", "two"]);
+        assert!(is_stale(&frame, &two_lines));
+        draw(&mut frame, &mut terminal, &two_lines);
+        assert_eq!(repainted_rows(&frame), [4, 5]);
+        assert_eq!(frame.painted, [rows_rect(&frame, 4..6)]);
+        assert!(!is_stale(&frame, &two_lines));
+
+        // The same notice again is no change, and another one is, on the
+        // rows that either takes.
+        mark_everything(&mut frame);
+        draw(&mut frame, &mut terminal, &two_lines.clone());
+        assert!(all(&frame.pixels, MARK));
+        assert!(is_stale(&frame, &notice(["one", "2"])));
+        draw(&mut frame, &mut terminal, &notice(["zero", "one", "two"]));
+        assert_eq!(repainted_rows(&frame), [3, 4, 5]);
+        mark_everything(&mut frame);
+        draw(&mut frame, &mut terminal, &notice(["two"]));
+        assert_eq!(repainted_rows(&frame), [3, 4, 5]);
+
+        // Gone, it leaves the terminal's own rows as they were.
+        mark_everything(&mut frame);
+        assert!(is_stale(&frame, &Overlay::default()));
+        draw(&mut frame, &mut terminal, &Overlay::default());
+        assert_eq!(repainted_rows(&frame), [5]);
+        draw(&mut frame, &mut terminal, &two_lines);
+        assert!(row(&frame, 4) != before[0] && row(&frame, 5) != before[1]);
+        draw(&mut frame, &mut terminal, &Overlay::default());
+        assert!([row(&frame, 4), row(&frame, 5)] == before);
+    }
+
+    #[test]
+    fn a_notice_stays_when_the_terminal_changes_the_rows_it_is_on() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l");
+        let overlay = notice(["one", "two"]);
+        draw(&mut frame, &mut terminal, &overlay);
+        let before = [row(&frame, 2), row(&frame, 3)];
+
+        // The rows are painted again, as they were.
+        mark_everything(&mut frame);
+        terminal.advance(b"\x1b[3;1Hcccccccccc\x1b[4;1Hdddddddddd");
+        draw(&mut frame, &mut terminal, &overlay);
+        assert_eq!(repainted_rows(&frame), [2, 3]);
+        assert!([row(&frame, 2), row(&frame, 3)] == before);
+    }
+
+    #[test]
+    fn a_notice_is_above_the_prompt_and_moves_when_that_comes_or_goes() {
+        let grid = Size::new(20, 5);
+        let both = Overlay {
+            prompt: Some("/ab".to_owned()),
+            ..notice(["one", "two"])
+        };
+        let Some(shown) = picture(grid, "", &both) else {
+            return;
+        };
+        let (one, two) = (as_notice("one", 20), as_notice("two", 20));
+        let typed = format!("\x1b[3;1H{one}\x1b[4;1H{two}\x1b[5;1H/ab");
+        let expected = picture(grid, &typed, &Overlay::default()).unwrap();
+        assert!(shown == expected);
+
+        // With the prompt gone the notice is a row further down: three
+        // rows change, the one it leaves among them.
+        let (mut frame, mut terminal) = frame_of(grid).unwrap();
+        terminal.advance(b"\x1b[?25l");
+        draw(&mut frame, &mut terminal, &both);
+        mark_everything(&mut frame);
+        draw(&mut frame, &mut terminal, &notice(["one", "two"]));
+        assert_eq!(repainted_rows(&frame), [2, 3, 4]);
+        assert!(all(&row(&frame, 2), background()));
+        mark_everything(&mut frame);
+        draw(&mut frame, &mut terminal, &both);
+        assert_eq!(repainted_rows(&frame), [2, 3, 4]);
+    }
+
+    #[test]
+    fn a_notice_of_more_lines_than_there_are_rows_shows_its_last_ones() {
+        let grid = Size::new(20, 2);
+        let lines = notice(["one", "two", "three"]);
+        let Some(shown) = picture(grid, "\x1b[?25l", &lines) else {
+            return;
+        };
+        let (two, three) = (as_notice("two", 20), as_notice("three", 20));
+        let typed = format!("\x1b[?25l\x1b[1;1H{two}\x1b[2;1H{three}");
+        assert!(shown == picture(grid, &typed, &Overlay::default()).unwrap());
+
+        // With a prompt on the one row that is left there is none of it.
+        let grid = Size::new(20, 1);
+        let with_prompt = Overlay {
+            prompt: Some("/ab".to_owned()),
+            ..lines
+        };
+        let shown = picture(grid, "", &with_prompt).unwrap();
+        assert!(shown == picture(grid, "", &prompt("/ab")).unwrap());
+    }
+
+    #[test]
+    fn control_characters_in_a_notice_do_nothing() {
+        let grid = Size::new(30, 3);
+        // What would clear the screen, turn the text red, move the cursor
+        // and ring the bell, were it sent to a terminal as it is.
+        let hostile = notice(["a\x1b[2J\x1b[41mb\r\n\tc\u{9b}5D\x07d"]);
+        let Some(shown) = picture(grid, "text", &hostile) else {
+            return;
+        };
+        let expected = picture(grid, "text", &notice(["a[2J[41mbc5Dd"])).unwrap();
+        assert!(shown == expected);
+    }
+
     /// An overlay with something of everything, most of it on few cells.
     fn full_overlay() -> Overlay {
         Overlay {
@@ -1659,6 +1863,7 @@ mod tests {
                 run(2, 1..=1, CurrentMatch),
             ],
             prompt: Some("/a prompt with \u{4e16} in it".to_owned()),
+            notice: vec!["a notice with \u{4e16} in it".to_owned(), "!".to_owned()],
         }
     }
 
@@ -1732,6 +1937,10 @@ mod tests {
             },
             Overlay {
                 prompt: Some("/another".to_owned()),
+                ..full.clone()
+            },
+            Overlay {
+                notice: full.notice[1..].to_vec(),
                 ..full.clone()
             },
         ];

@@ -61,6 +61,7 @@ static NO_OVERLAY: Overlay = Overlay {
     cursor: None,
     highlights: Vec::new(),
     prompt: None,
+    notice: Vec::new(),
 };
 
 /// How far one of the font size commands goes, in pixels per em on a display

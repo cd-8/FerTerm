@@ -416,6 +416,8 @@ fn an_overlay_is_shown_over_its_own_pane_from_that_panes_corner() {
         highlights: vec![run(2, 4..=u16::MAX, Match), run(7, 0..=9, Match)],
         ..cursor_at(3, 1)
     };
+    // A notice with more to say than a row of its pane has room for.
+    tiles[1].overlay = notice(["one", "a second line that goes on and on"]);
     // A run and a prompt, in a pane without the keyboard.
     tiles[3].overlay = Overlay {
         highlights: vec![run(0, 0..=1, Match)],
@@ -423,11 +425,19 @@ fn an_overlay_is_shown_over_its_own_pane_from_that_panes_corner() {
     };
     draw_tiles(&mut frame, &mut tiles);
 
-    let [first, .., last] = QUARTERS;
+    let [first, second, _, last] = QUARTERS;
     assert!(all(&cell_of(&frame, first, 3, 1), cursor_color()));
     assert!(all(&cell_of(&frame, first, 3, 2), background()));
     assert!(all(&cell_of(&frame, first, 4, 2), found));
     assert!(all(&cell_of(&frame, first, 19, 2), found));
+    // The notice has the bottom rows of its pane, from edge to edge: the
+    // cell before its text and the one after are all the colour of text.
+    let light = pixel(Theme::default().foreground);
+    assert!(all(&cell_of(&frame, second, 0, 2), light));
+    assert!(all(&cell_of(&frame, second, 19, 2), light));
+    assert!(all(&cell_of(&frame, second, 0, 3), light));
+    assert!(!all(&cell_of(&frame, second, 19, 3), light));
+    assert!(!all(&row_of(&frame, second, 1), light));
     // The prompt has the bottom row of its pane: its text, then its cursor.
     assert!(!all(&cell_of(&frame, last, 0, 3), background()));
     assert!(is_outline(&frame, &cell_of(&frame, last, 3, 3)));
@@ -447,11 +457,12 @@ fn an_overlay_is_shown_over_its_own_pane_from_that_panes_corner() {
     // An overlay that changes repaints its rows in its pane and no other.
     mark_everything(&mut frame);
     tiles[0].overlay = cursor_at(3, 0);
+    tiles[1].overlay = Overlay::default();
     tiles[3].overlay = prompt("/abc");
     draw_tiles(&mut frame, &mut tiles);
     assert_eq!(
         repainted(&frame, &tiles),
-        [vec![0, 1, 2], NONE, NONE, vec![0, 3]]
+        [vec![0, 1, 2], vec![2, 3], NONE, vec![0, 3]]
     );
 }
 
