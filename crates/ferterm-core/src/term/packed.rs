@@ -370,11 +370,6 @@ impl Look {
             }
         }
     }
-
-    /// How many cells a character of this look stands for.
-    fn cells(self) -> usize {
-        if self.wide { 2 } else { 1 }
-    }
 }
 
 /// Characters in a row that look alike.
@@ -449,20 +444,34 @@ impl Run {
         }
     }
 
+    /// Takes the first run off `looks`, as it is kept: what its first byte
+    /// tells, how many characters it has, and the bytes after these two.
+    /// `None` when there is no run, or not a whole one.
+    fn take<'a>(looks: &mut &'a [u8]) -> Option<(u8, usize, &'a [u8])> {
+        let (&[tells, len], rest) = looks.split_first_chunk()?;
+        // How many bytes a colour takes, by how it is kept.
+        let kept = |colour: u8| [0, 1, 3, 0][usize::from(colour & 3)];
+        let attrs = if tells & Self::ATTRS != 0 { 2 } else { 0 };
+        let bytes = kept(tells) + kept(tells >> Self::BG_SHIFT) + attrs;
+        let (bytes, rest) = rest.split_at_checked(bytes)?;
+        *looks = rest;
+        Some((tells, usize::from(len) + 1, bytes))
+    }
+
     /// Takes the first run off `looks`. `None` when there is none, or not a
     /// whole one.
     fn read(looks: &mut &[u8]) -> Option<Run> {
-        let (&[tells, len], mut rest) = looks.split_first_chunk()?;
+        let (tells, len, mut bytes) = Self::take(looks)?;
         let mut colour = |kept_as: u8| {
             Some(match kept_as & 3 {
                 Self::INDEXED => {
-                    let (&[index], after) = rest.split_first_chunk()?;
-                    rest = after;
+                    let (&[index], rest) = bytes.split_first_chunk()?;
+                    bytes = rest;
                     Color::Indexed(index)
                 }
                 Self::RGB => {
-                    let (&[r, g, b], after) = rest.split_first_chunk()?;
-                    rest = after;
+                    let (&[r, g, b], rest) = bytes.split_first_chunk()?;
+                    bytes = rest;
                     Color::Rgb(r, g, b)
                 }
                 _ => Color::Default,
@@ -470,70 +479,50 @@ impl Run {
         };
         let fg = colour(tells)?;
         let bg = colour(tells >> Self::BG_SHIFT)?;
-        let attrs = if tells & Self::ATTRS != 0 {
-            let (&bits, after) = rest.split_first_chunk()?;
-            rest = after;
-            Attrs::from_bits_retain(u16::from_le_bytes(bits))
-        } else {
-            Attrs::empty()
+        let attrs = match bytes.first_chunk() {
+            Some(&bits) if tells & Self::ATTRS != 0 => u16::from_le_bytes(bits),
+            _ => 0,
         };
-        *looks = rest;
         Some(Run {
             look: Look {
                 fg,
                 bg,
-                attrs,
+                attrs: Attrs::from_bits_retain(attrs),
                 wide: tells & Self::WIDE != 0,
             },
-            len: usize::from(len) + 1,
+            len,
         })
     }
 }
 
-/// The looks of a line's characters, one after another.
+/// How many cells each character of a line stands for, one character after
+/// another. This is all that reading the text of a line needs of its looks.
 #[derive(Clone)]
-struct Looks<'a> {
+struct Widths<'a> {
     /// The runs not yet begun.
     rest: &'a [u8],
-    /// The look of the run being read, and how many of its characters are
-    /// still to come.
-    look: Look,
+    /// How many cells a character of the run being read stands for, and how
+    /// many of its characters are still to come.
+    cells: usize,
     left: usize,
 }
 
-impl<'a> Looks<'a> {
+impl<'a> Widths<'a> {
     fn new(runs: &'a [u8]) -> Self {
         Self {
             rest: runs,
-            look: PLAIN,
+            cells: 1,
             left: 0,
         }
     }
 
-    /// The look of the next character.
-    fn next(&mut self) -> Look {
-        self.next_run(1).look
-    }
-
-    /// The next characters that look alike, `most` of them at most: their
-    /// look and how many they are.
-    fn next_run(&mut self, most: usize) -> Run {
+    /// How many cells the next character stands for.
+    fn next(&mut self) -> usize {
         if self.left == 0 {
-            // The characters after the last run are plain, however many
-            // there are.
-            let plain = Run {
-                look: PLAIN,
-                len: usize::MAX,
-            };
-            let run = Run::read(&mut self.rest).unwrap_or(plain);
-            (self.look, self.left) = (run.look, run.len);
+            self.begin_run();
         }
-        let len = self.left.min(most);
-        self.left -= len;
-        Run {
-            look: self.look,
-            len,
-        }
+        self.left -= 1;
+        self.cells
     }
 
     /// Passes over the next `count` characters. Returns how many cells they
@@ -541,11 +530,25 @@ impl<'a> Looks<'a> {
     fn skip(&mut self, mut count: usize) -> usize {
         let mut cells = 0;
         while count > 0 {
-            let run = self.next_run(count);
-            cells += run.len * run.look.cells();
-            count -= run.len;
+            if self.left == 0 {
+                self.begin_run();
+            }
+            let passed = count.min(self.left);
+            cells += passed * self.cells;
+            self.left -= passed;
+            count -= passed;
         }
         cells
+    }
+
+    /// Goes on to the next run. The characters after the last run are
+    /// plain, however many there are.
+    fn begin_run(&mut self) {
+        (self.cells, self.left) = match Run::take(&mut self.rest) {
+            Some((tells, len, _)) if tells & Run::WIDE != 0 => (2, len),
+            Some((_, len, _)) => (1, len),
+            None => (1, usize::MAX),
+        };
     }
 }
 
@@ -571,9 +574,14 @@ impl<'a> Line<'a> {
         cells.clear();
         cells.reserve_exact(self.cols);
         let mut chars = self.text.chars();
-        let mut looks = self.looks();
+        let mut runs = self.runs();
         while !chars.as_str().is_empty() {
-            let Run { look, len } = looks.next_run(usize::MAX);
+            // The characters after the last run are plain, however many
+            // there are.
+            let (look, len) = match Run::read(&mut runs) {
+                Some(run) => (run.look, run.len),
+                None => (PLAIN, usize::MAX),
+            };
             let Look { fg, bg, attrs, .. } = look;
             let cell = |ch, attrs| Cell { ch, fg, bg, attrs };
             if look.wide {
@@ -603,7 +611,7 @@ impl<'a> Line<'a> {
         };
         let mut chars = Chars {
             text: text.chars(),
-            looks: self.looks(),
+            widths: Widths::new(self.runs()),
             col: 0,
             end: cols.end.min(self.cols),
             blank_after: wrapped,
@@ -623,11 +631,12 @@ impl<'a> Line<'a> {
     /// How many cells the row that the line was made from had before the
     /// blank ones that ended it.
     fn width(&self) -> usize {
-        self.looks().skip(self.text.chars().count())
+        Widths::new(self.runs()).skip(self.text.chars().count())
     }
 
-    fn looks(&self) -> Looks<'a> {
-        Looks::new(self.looks.get(1..).unwrap_or_default())
+    /// The runs of the line, as they are kept.
+    fn runs(&self) -> &'a [u8] {
+        self.looks.get(1..).unwrap_or_default()
     }
 }
 
@@ -637,15 +646,15 @@ impl<'a> Line<'a> {
 pub(super) struct Chars<'a> {
     /// The characters still to be read of those that were kept.
     text: str::Chars<'a>,
-    /// The looks of those characters.
-    looks: Looks<'a>,
+    /// How many cells each of those characters stands for.
+    widths: Widths<'a>,
     /// The column of the next character.
     col: usize,
     /// The column that reading stops before.
     end: usize,
     /// Blank cells follow the characters that were kept, up to `end`.
     blank_after: bool,
-    /// How many characters were passed over without their looks: `looks`
+    /// How many characters were passed over without their widths: `widths`
     /// and `col` are that many characters behind `text`. Finding the column
     /// of a character takes going through the runs before it, which is not
     /// worth doing for a line that a search finds nothing on.
@@ -680,12 +689,12 @@ impl Iterator for Chars<'_> {
         if ch.is_none() && !self.blank_after {
             return None;
         }
-        self.col += self.looks.skip(mem::take(&mut self.passed));
+        self.col += self.widths.skip(mem::take(&mut self.passed));
         if self.col >= self.end {
             return None;
         }
         let width = match ch {
-            Some(_) => self.looks.next().cells(),
+            Some(_) => self.widths.next(),
             None => 1,
         };
         let cols = self.col..self.col + width;
