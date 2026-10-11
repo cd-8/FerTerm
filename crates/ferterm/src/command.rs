@@ -136,6 +136,10 @@ pub enum Command {
     /// the one whose label is typed next.
     Hint(HintAction),
 
+    /// Start recording what the focused pane shows from now on, to a new
+    /// file, or stop the recording that is being made of it.
+    ToggleRecording,
+
     /// Divide the focused pane and start a shell in the new half.
     Split(Axis),
     /// Move the focus to the neighbouring pane in the given direction.
@@ -228,6 +232,8 @@ command_names! {
     "hint_copy"             => Hint(HintAction::Copy),
     "hint_open"             => Hint(HintAction::Open),
 
+    "toggle_recording"      => ToggleRecording,
+
     "split_horizontal"      => Split(Axis::Horizontal),
     "split_vertical"        => Split(Axis::Vertical),
     "focus_pane_left"       => FocusPane(Direction::Left),
@@ -297,6 +303,8 @@ impl Command {
 
             Hint(HintAction::Copy) => "Label addresses, paths and hashes to copy one of them",
             Hint(HintAction::Open) => "Label web addresses to open one of them in the browser",
+
+            ToggleRecording => "Record what the focused pane shows to a file, or stop",
 
             Split(Axis::Horizontal) => "Split the pane in two, the new one below",
             Split(Axis::Vertical) => "Split the pane in two, the new one on the right",
@@ -425,6 +433,7 @@ mod tests {
                 "search_previous",
                 "hint_copy",
                 "hint_open",
+                "toggle_recording",
                 "split_horizontal",
                 "split_vertical",
                 "focus_pane_left",

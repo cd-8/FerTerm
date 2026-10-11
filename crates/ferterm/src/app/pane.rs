@@ -473,7 +473,9 @@ fn forward(mut reader: impl Read, queue: SyncSender<Vec<u8>>, notify: impl Fn())
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::recordings::tests::TempDir;
-    use super::tap::tests::played;
+    #[cfg(windows)]
+    pub use super::tap::tests::fail_writes_to;
+    pub use super::tap::tests::played;
     use super::*;
     use crate::record::{Player, Recording};
     use ferterm_core::{Cell, Cursor};

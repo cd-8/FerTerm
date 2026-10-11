@@ -103,6 +103,7 @@ use winit::window::WindowId;
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Spawn};
+use self::recordings::Recordings;
 use self::session::Session;
 use self::setup::Setup;
 use self::window::{Request, View};
@@ -447,7 +448,9 @@ impl Ui {
         };
         let spawn = spawner(starter.clone(), pane);
         let keymap = setup.keymap();
-        let mut session = Session::new(grid, spawn, keymap, font_px, setup.hint_alphabet())?;
+        let recordings = Recordings::new(setup.recordings_dir());
+        let alphabet = setup.hint_alphabet();
+        let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
         // Whatever the first shell printed before there was an event loop
         // to wake has asked for nothing, so it is looked for unasked.
         session.woken(FIRST_PANE);

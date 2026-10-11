@@ -21,6 +21,7 @@
 //! ends them all before the process exits.
 
 use std::collections::VecDeque;
+use std::mem;
 use std::time::{Duration, Instant};
 
 use ferterm_core::Size;
@@ -96,10 +97,12 @@ impl Panes {
     }
 
     /// Closes `pane` and tells its shell to end, without waiting for the
-    /// shell to be gone. Does nothing if no such pane is open.
-    pub fn end(&mut self, pane: PaneId) {
+    /// shell to be gone, nor for a recording of the pane to be complete.
+    /// Returns what the user should be told of the end, which is where
+    /// that recording is. Does nothing if no such pane is open.
+    pub fn end(&mut self, pane: PaneId) -> Vec<String> {
         let Some(index) = self.index(pane) else {
-            return;
+            return Vec::new();
         };
         let open = self.open.remove(index);
         self.waiting.retain(|&waiting| waiting != pane);
@@ -107,7 +110,10 @@ impl Panes {
         // waiting for, so the list is of the shells on their way out and
         // not of every shell there ever was.
         self.ending.retain(|ending| !ending.wait(Duration::ZERO));
-        self.ending.push(open.pane.end());
+        let mut ending = open.pane.end();
+        let told = mem::take(&mut ending.told);
+        self.ending.push(ending);
+        told
     }
 
     /// The pane with this id, or `None` if none is open.
@@ -147,9 +153,9 @@ impl Panes {
     /// is not overrun by more than a chunk of output, nothing else either.
     ///
     /// `pumped` is called with each pane that had a turn, after the turn:
-    /// its terminal may show something else now, and its shell may have
-    /// exited ([`Pane::has_exited`]).
-    pub fn pump(&mut self, budget: Duration, mut pumped: impl FnMut(&Pane)) -> bool {
+    /// its terminal may show something else now, its shell may have exited
+    /// ([`Pane::has_exited`]), and it may have news ([`Pane::take_news`]).
+    pub fn pump(&mut self, budget: Duration, mut pumped: impl FnMut(&mut Pane)) -> bool {
         let deadline = Instant::now() + budget;
         let turn = budget / self.waiting.len().max(1) as u32;
         while let Some(id) = self.waiting.pop_front() {
@@ -192,13 +198,22 @@ impl Panes {
         open.filter_map(|open| Some((&mut open.pane, open.area?)))
     }
 
+    /// The panes that are being recorded, on show or not.
+    pub fn recorded(&self) -> impl Iterator<Item = PaneId> {
+        let recorded = self.open.iter().filter(|open| open.pane.is_recorded());
+        recorded.map(|open| open.pane.id())
+    }
+
     /// Ends every shell and waits until all of them are gone, those that
-    /// [`Panes::end`] told to go among them. Returns false if that took
-    /// longer than `timeout`.
+    /// [`Panes::end`] told to go among them, and until the recordings of
+    /// all those panes are complete. Returns false if that took longer than
+    /// `timeout`.
     ///
     /// Call this before the process exits. A shell told to end needs a
     /// moment to do so, several seconds if it was still starting, and would
-    /// be left running if the process exited first.
+    /// be left running if the process exited first. A recording needs a
+    /// moment for the last of it to be on the disk, two seconds at the
+    /// most, and they all take that moment at the same time.
     pub fn close(self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         // All of them are told before any is waited for, so that they go

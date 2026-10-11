@@ -26,6 +26,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (INSERT, "ctrl+shift+v",     "paste"),
     (INSERT, "ctrl+shift+h",     "hint_copy"),
     (INSERT, "ctrl+shift+o",     "hint_open"),
+    // A recording is started with a shell in front of one, about to do what
+    // is to be recorded there.
+    (INSERT, "ctrl+shift+r",     "toggle_recording"),
 
     (ANY,    "ctrl+=",           "increase_font_size"),
     (ANY,    "ctrl+-",           "decrease_font_size"),
@@ -85,6 +88,11 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // with one and `F` for the other.
     (NORMAL, "f",                "hint_copy"),
     (NORMAL, "F",                "hint_open"),
+
+    // Recording, where vim records: its `q q` starts recording what is
+    // typed, into the register `q`. Twice, to stop as well: one `q` struck
+    // by accident then leaves no file behind.
+    (NORMAL, "q q",              "toggle_recording"),
 
     // Where vim has its command line.
     (CURSOR, ":",                "command_palette"),
@@ -249,6 +257,10 @@ mod tests {
             (KeyPress::new(Key::Char('V'), ctrl_shift), Command::Paste),
             (KeyPress::new(Key::Char('H'), ctrl_shift), HINT_COPY),
             (KeyPress::new(Key::Char('O'), ctrl_shift), HINT_OPEN),
+            (
+                KeyPress::new(Key::Char('R'), ctrl_shift),
+                Command::ToggleRecording,
+            ),
             (KeyPress::new(Key::Char('P'), ctrl_shift), Command::Palette),
             (
                 KeyPress::new(Key::Char('='), Mods::CTRL),
@@ -306,7 +318,7 @@ mod tests {
         );
     }
 
-    /// Every key under every set of modifiers: only the nine chords are
+    /// Every key under every set of modifiers: only the ten chords are
     /// taken.
     #[test]
     fn insert_mode_binds_nothing_else() {
@@ -316,6 +328,7 @@ mod tests {
             ("ctrl+shift+v", Command::Paste),
             ("ctrl+shift+h", HINT_COPY),
             ("ctrl+shift+o", HINT_OPEN),
+            ("ctrl+shift+r", Command::ToggleRecording),
             ("ctrl+shift+p", Command::Palette),
         ]
         .iter()
@@ -359,9 +372,9 @@ mod tests {
             }
         }
         // Each chord is met once per state of Shift where Shift is dropped
-        // (`C`, `V`, `H`, `O`, `P`, `=`, `-`, `0`) and once where it is
-        // kept (space).
-        assert_eq!(commands, 8 * 2 + 1);
+        // (`C`, `V`, `H`, `O`, `R`, `P`, `=`, `-`, `0`) and once where it
+        // is kept (space).
+        assert_eq!(commands, 9 * 2 + 1);
     }
 
     #[test]
@@ -406,6 +419,20 @@ mod tests {
         );
     }
 
+    /// Recording is on vim's keys for it in normal mode, and on a chord
+    /// where the keys are the shell's. One `q` alone runs nothing.
+    #[test]
+    fn recording_is_toggled_from_normal_mode_and_from_insert_mode() {
+        assert_bound(Mode::Normal, &[("q q", Command::ToggleRecording)]);
+        assert_bound(Mode::Insert, &[("ctrl+shift+r", Command::ToggleRecording)]);
+        // A selection is not what is recorded, and `q` is not bound there.
+        assert_unbound(Mode::Visual, &["q", "ctrl+shift+r"]);
+        assert_unbound(Mode::Normal, &["ctrl+shift+r"]);
+        // In insert mode the plain chord is still the shell's, to search
+        // its history with.
+        assert_unbound(Mode::Insert, &["ctrl+r", "q"]);
+    }
+
     /// The list of commands is how the others are found, so it is on the
     /// same chord wherever the keyboard is.
     #[test]
@@ -443,7 +470,6 @@ mod tests {
             Mode::Normal,
             &[
                 "x",
-                "q",
                 "s",
                 "t",
                 "T",
@@ -459,7 +485,7 @@ mod tests {
     #[test]
     fn esc_backs_out_of_a_half_typed_sequence() {
         let mut keymap = Keymap::default();
-        for prefix in ["ctrl+w", "g", "Z"] {
+        for prefix in ["ctrl+w", "g", "Z", "q"] {
             assert_eq!(
                 keymap.feed(Mode::Normal, prefix.parse().unwrap()),
                 Outcome::Pending

@@ -284,6 +284,35 @@ pub(super) mod tests {
         (rows.collect(), terminal.size())
     }
 
+    /// Makes every write to `file` fail from now on, until what is
+    /// returned is dropped: another handle locks all of the file, which is
+    /// as near as a test gets to a disk that fails.
+    #[cfg(windows)]
+    pub fn fail_writes_to(file: &Path) -> std::fs::File {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx};
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+
+        let reader = std::fs::File::open(file).unwrap();
+        // SAFETY: the handle is that of a file that is open, and the
+        // structure is zeroed, which is the offset zero that the lock
+        // starts at.
+        let locked = unsafe {
+            let mut from_the_start: OVERLAPPED = std::mem::zeroed();
+            let all = u32::MAX;
+            LockFileEx(
+                reader.as_raw_handle(),
+                LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                all,
+                all,
+                &mut from_the_start,
+            )
+        };
+        assert_ne!(locked, 0, "the file could not be locked");
+        reader
+    }
+
     #[test]
     fn a_tap_that_is_off_takes_what_it_is_told_and_has_nothing_to_tell() {
         let (wake, woken) = wake();
@@ -460,41 +489,18 @@ pub(super) mod tests {
         assert!(told.is_empty() && unfinished.is_empty());
     }
 
-    /// A file that cannot be written any more. Another handle locks all of
-    /// it, which on Windows makes every write to it fail: that is as near
-    /// as a test gets to a disk that fails.
+    /// A file that cannot be written any more: the recorder stops by
+    /// itself, and says what the system said.
     #[cfg(windows)]
     #[test]
     fn a_recording_whose_file_fails_stops_and_says_why() {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx};
-        use windows_sys::Win32::System::IO::OVERLAPPED;
-
         let dir = TempDir::missing("tap-failed");
         let (wake, woken) = wake();
         let mut tap = Tap::default();
         let terminal = Terminal::new(Size::new(20, 3));
         tap.start(&dir.recordings(), &terminal, &wake).unwrap();
         let name = dir.names().remove(0);
-
-        let reader = std::fs::File::open(dir.0.join(&name)).unwrap();
-        // SAFETY: the handle is that of a file that is open for as long as
-        // `reader` lives, and the structure is zeroed, which is the offset
-        // zero that the lock starts at.
-        let locked = unsafe {
-            let mut from_the_start: OVERLAPPED = std::mem::zeroed();
-            let handle = reader.as_raw_handle();
-            let all = u32::MAX;
-            LockFileEx(
-                handle,
-                LOCKFILE_EXCLUSIVE_LOCK,
-                0,
-                all,
-                all,
-                &mut from_the_start,
-            )
-        };
-        assert_ne!(locked, 0, "the file could not be locked");
+        let failing = fail_writes_to(&dir.0.join(&name));
 
         tap.output(b"never written");
         let news = news_after_wake(&mut tap, &woken);
@@ -508,6 +514,6 @@ pub(super) mod tests {
         assert_eq!(*place, format!("in {}", dir.0.display()));
         assert!(!tap.is_on());
         assert!(no_news(&mut tap));
-        drop(reader);
+        drop(failing);
     }
 }

@@ -273,7 +273,7 @@ fn backspace_takes_a_key_back_and_then_leaves_hint_mode() {
 /// A session whose labels are made of `keys`.
 fn session_with_keys(keys: &str) -> (Session, Shells) {
     let (spawn, shells) = spawner();
-    let session = Session::new(GRID, spawn, Keymap::default(), FONT_PX, keys);
+    let session = Session::new(GRID, spawn, Keymap::default(), FONT_PX, keys, nowhere());
     (session.unwrap(), shells)
 }
 

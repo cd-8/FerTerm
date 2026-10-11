@@ -163,6 +163,7 @@ bright_white = "#F2F2F2"    # 15
 #   yank copy paste
 #   search_forward search_backward search_next search_previous
 #   hint_copy hint_open
+#   toggle_recording
 #   split_horizontal split_vertical
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
 #   close_pane
@@ -175,6 +176,13 @@ bright_white = "#F2F2F2"    # 15
 # in the mode the list was opened from. While the list is up, and while the
 # labels of hint_copy and hint_open are, every key belongs to it: nothing
 # that is bound here is looked up until it is gone again.
+#
+# toggle_recording records what the focused pane shows from then on: what
+# its shell prints, and never what is typed. It goes to a new file in the
+# folder of [recordings], named after the moment in UTC, until the command
+# is run in that pane again, the pane closes, or the file has grown to
+# 64 MiB. Meanwhile the title of the pane starts with a dot and the size of
+# the file. The file is an asciicast, which asciinema plays too.
 
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]
