@@ -222,6 +222,73 @@ command_names! {
     "quit"                  => Quit,
 }
 
+impl Command {
+    /// What the command does, in one line of plain words, for a list in
+    /// which a user looks for a command whose name or keys they do not
+    /// remember. It starts with a capital letter and has no full stop.
+    ///
+    /// Unlike the names, the wording is free to change.
+    pub fn description(self) -> &'static str {
+        use Command::*;
+        // No arm for whatever is left: a command without a description
+        // fails to compile.
+        match self {
+            EnterMode(Mode::Insert) => "Go to insert mode, where keys go to the shell",
+            EnterMode(Mode::Normal) => "Go to normal mode, to move over the screen and scrollback",
+            EnterMode(Mode::Visual) => "Start selecting characters at the cursor",
+            EnterVisualLine => "Start selecting whole lines at the cursor",
+            Cancel => "Drop the selection and anything half done",
+
+            Move(Motion::Left) => "Move the cursor one cell left",
+            Move(Motion::Down) => "Move the cursor one line down",
+            Move(Motion::Up) => "Move the cursor one line up",
+            Move(Motion::Right) => "Move the cursor one cell right",
+            Move(Motion::WordForward) => "Move the cursor to the start of the next word",
+            Move(Motion::WordBackward) => "Move the cursor back to the start of the word",
+            Move(Motion::WordEnd) => "Move the cursor to the end of the word",
+            Move(Motion::LineStart) => "Move the cursor to the start of the line",
+            Move(Motion::LineEnd) => "Move the cursor to the end of the line",
+            Move(Motion::Top) => "Move the cursor to the oldest line of scrollback",
+            Move(Motion::Bottom) => "Move the cursor to the newest line",
+
+            ScrollUp(ScrollAmount::Line) => "Scroll one line towards older output",
+            ScrollDown(ScrollAmount::Line) => "Scroll one line towards newer output",
+            ScrollUp(ScrollAmount::HalfPage) => "Scroll half a page towards older output",
+            ScrollDown(ScrollAmount::HalfPage) => "Scroll half a page towards newer output",
+            ScrollUp(ScrollAmount::Page) => "Scroll a page towards older output",
+            ScrollDown(ScrollAmount::Page) => "Scroll a page towards newer output",
+
+            Yank => "Copy the selection and return to normal mode",
+            Copy => "Copy the selection to the clipboard",
+            Paste => "Paste the clipboard into the shell",
+
+            SearchForward => "Search for text after the cursor",
+            SearchBackward => "Search for text before the cursor",
+            SearchNext => "Jump to the next match of the search",
+            SearchPrevious => "Jump to the previous match of the search",
+
+            Split(Axis::Horizontal) => "Split the pane in two, the new one below",
+            Split(Axis::Vertical) => "Split the pane in two, the new one on the right",
+            FocusPane(Direction::Left) => "Move the focus to the pane on the left",
+            FocusPane(Direction::Down) => "Move the focus to the pane below",
+            FocusPane(Direction::Up) => "Move the focus to the pane above",
+            FocusPane(Direction::Right) => "Move the focus to the pane on the right",
+            ClosePane => "Close the focused pane and end its shell",
+
+            NewTab => "Open a new tab",
+            NextTab => "Switch to the next tab",
+            PreviousTab => "Switch to the previous tab",
+            CloseTab => "Close the tab and every pane in it",
+
+            IncreaseFontSize => "Make the text bigger",
+            DecreaseFontSize => "Make the text smaller",
+            ResetFontSize => "Return the text to its configured size",
+
+            Quit => "Close every tab and exit",
+        }
+    }
+}
+
 impl FromStr for Command {
     type Err = UnknownCommand;
 
@@ -339,6 +406,55 @@ mod tests {
                 "reset_font_size",
                 "quit",
             ]
+        );
+    }
+
+    /// A description is one row of a list: short, one line, and telling
+    /// its command from every other.
+    #[test]
+    fn every_command_has_a_description_of_one_plain_line() {
+        let mut seen = HashSet::new();
+        for &command in Command::ALL {
+            let (name, description) = (command.name(), command.description());
+            assert!(!description.is_empty(), "`{name}` has no description");
+            assert!(
+                description.chars().count() <= 60,
+                "`{name}` is described at length: {description}"
+            );
+            assert!(
+                !description.chars().any(char::is_control),
+                "the description of `{name}` is more than a line"
+            );
+            assert!(
+                description.starts_with(char::is_uppercase),
+                "the description of `{name}` starts small: {description}"
+            );
+            assert!(
+                description.ends_with(char::is_alphanumeric),
+                "the description of `{name}` does not end on a word: {description}"
+            );
+            assert_eq!(description.trim(), description, "`{name}`");
+            assert!(
+                seen.insert(description),
+                "`{name}` is described as another command is: {description}"
+            );
+            // Plain words: the name is not what describes a command.
+            assert!(!description.contains('_'), "`{name}`: {description}");
+        }
+    }
+
+    #[test]
+    fn a_description_says_what_the_command_is_for() {
+        let described = |name: &str| name.parse::<Command>().unwrap().description();
+        assert_eq!(described("quit"), "Close every tab and exit");
+        assert_eq!(
+            described("split_vertical"),
+            "Split the pane in two, the new one on the right"
+        );
+        assert_eq!(described("move_up"), "Move the cursor one line up");
+        assert_eq!(
+            described("scroll_half_page_down"),
+            "Scroll half a page towards newer output"
         );
     }
 
