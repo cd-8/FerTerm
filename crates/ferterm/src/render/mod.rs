@@ -37,6 +37,7 @@
 //! Fonts are read once for all the renderers that draw with them. A clone
 //! shares the files with its original, so making one costs next to nothing.
 
+mod box_drawing;
 mod canvas;
 mod color;
 mod fonts;
@@ -107,8 +108,19 @@ pub enum HighlightKind {
 /// characters makes the renderer drop them all and rasterise again what is
 /// drawn from then on.
 ///
-/// A character the font lacks is drawn as the font's missing-glyph box; no
-/// other font is consulted.
+/// A character the font lacks is drawn from another installed font that has
+/// it, in every style alike, and made to fit the cells it occupies: smaller
+/// if it must be, on the same baseline, and nowhere outside them. Only one
+/// that none of those fonts has is drawn as the font's missing-glyph box, and
+/// so is every character of the private use areas that the font lacks, since
+/// what such a character looks like is the font's own to say. The other
+/// fonts are looked for when a character is first missing: until then they
+/// cost nothing, and a character costs a search only the first time it is
+/// drawn.
+///
+/// The lines of Box Drawing and the Block Elements (U+2500 to U+259F) come
+/// from no font. The renderer draws them itself to the size of the cell, so
+/// that they meet their neighbours exactly at every font size.
 pub struct Renderer {
     theme: Theme,
     glyphs: GlyphCache,

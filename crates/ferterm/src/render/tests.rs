@@ -1,13 +1,15 @@
 //! Tests of the renderer as a whole: cells in, pixels out.
 //!
 //! They draw with the system font and are skipped, with a message, on a
-//! machine that has none.
+//! machine that has none. The few that are about a character the font lacks
+//! draw with fonts made for them, and need none installed.
 
 use std::path::Path;
 
 use ferterm_core::{Attrs, Cell, Color, CursorShape};
 
-use super::fonts::tests::system_fonts;
+use super::fonts::tests::{font_drawing, system_fonts};
+use super::fonts::{Fallbacks, Font};
 use super::*;
 
 /// A colour that nothing here draws, so that a pixel still holding it has not
@@ -445,6 +447,40 @@ fn a_wide_character_covers_two_cells() {
 }
 
 #[test]
+fn a_character_the_font_lacks_is_borrowed_and_kept_inside_its_cells() {
+    // A family with nothing but its box for what it lacks, and a font to
+    // borrow from whose glyphs are far too large for a cell of 10 by 20:
+    // twice as wide as two cells, reaching well above and below a line.
+    let huge = [-500, -900, 2500, 1900];
+    let lender = font_drawing(500, &[('\u{2713}', 2000, huge), ('\u{4E2D}', 2000, huge)]);
+    let fonts = Fonts {
+        fallbacks: Fallbacks::holding(&[Font::holding(&lender)]),
+        ..Fonts::only(Font::holding(&font_drawing(500, &[])))
+    };
+    let mut renderer = Renderer::new(fonts, 20.0, Theme::default()).expect("a usable font");
+    assert_eq!(renderer.cell_size(), (10, 20));
+
+    let narrow = [colored('\u{2713}', RED, BLUE)];
+    let wide = [
+        with(colored('\u{4E2D}', RED, BLUE), Attrs::WIDE),
+        with(colored(' ', RED, BLUE), Attrs::WIDE_SPACER),
+    ];
+    let missing = [colored('\u{2714}', RED, BLUE)];
+    for (cells, span) in [(&narrow[..], 1), (&wide[..], 2)] {
+        let screen = Screen::showing(&mut renderer, 4, 3, 1, 1, cells);
+        let area = cells_at(&renderer, 1, 1, span);
+        assert!(screen.is_untouched_outside(area), "{span}");
+        // Its ink is made to fit: it reaches both sides of its cells, and
+        // the box that stands for a missing character is not what shows.
+        let colors = screen.colors(area);
+        assert!(!screen.solid_rows(area, RED).is_empty(), "{span}");
+        let boxed = Screen::showing(&mut renderer, 4, 3, 1, 1, &missing);
+        assert_ne!(colors, boxed.colors(area), "{span}");
+        assert!(boxed.solid_rows(area, RED).is_empty());
+    }
+}
+
+#[test]
 fn a_real_wide_glyph_reaches_into_its_second_cell() {
     // The fonts `system_monospace` picks have no double-width glyphs. MS
     // Gothic does, and its Latin glyphs are half as wide as its CJK ones.
@@ -460,6 +496,134 @@ fn a_real_wide_glyph_reaches_into_its_second_cell() {
     assert!(screen.is_untouched_outside(cells_at(&renderer, 1, 1, 2)));
     for half in [cells_at(&renderer, 1, 1, 1), cells_at(&renderer, 2, 1, 1)] {
         assert!(has_ink(&screen.colors(half), BLUE), "{half:?} has no ink");
+    }
+}
+
+/// The sizes that lines and blocks are tried at: whole numbers of pixels and
+/// the ones in between that a display scaled by a quarter or a half gives.
+const JOINING_SIZES: [f32; 9] = [9.0, 12.0, 13.33, 16.0, 17.0, 21.33, 24.0, 28.0, 40.0];
+
+#[test]
+fn a_line_runs_unbroken_from_cell_to_cell_at_every_size() {
+    for font_px in JOINING_SIZES {
+        let Some(mut renderer) = renderer_at(font_px) else {
+            return;
+        };
+        let foreground = renderer.theme().foreground;
+        let (width, height) = renderer.cell_size();
+        for (level, upright) in [('─', '│'), ('━', '┃'), ('═', '║')] {
+            // Three in a row: some rows of pixels are ink all the way.
+            let row = [letter(level); 3];
+            let screen = Screen::showing(&mut renderer, 3, 1, 0, 0, &row);
+            let across = cells_at(&renderer, 0, 0, 3);
+            assert!(
+                !screen.solid_rows(across, foreground).is_empty(),
+                "{level:?} at {font_px}"
+            );
+
+            // Three in a column, each drawn as a run of its own.
+            let mut screen = Screen::new(width, 3 * height);
+            for row in 0..3 {
+                let y = (row * height) as i32;
+                renderer.draw_cells(&mut screen.canvas(), 0, y, &[letter(upright)]);
+            }
+            let down = Area {
+                x: 0,
+                y: 0,
+                width,
+                height: 3 * height,
+            };
+            assert!(
+                !screen.solid_columns(down, foreground).is_empty(),
+                "{upright:?} at {font_px}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rounded_corner_meets_the_straight_lines_beside_and_below_it() {
+    for font_px in JOINING_SIZES {
+        let Some(mut renderer) = renderer_at(font_px) else {
+            return;
+        };
+        let foreground = renderer.theme().foreground;
+        let (width, height) = renderer.cell_size();
+        let mut screen = Screen::new(2 * width, 2 * height);
+        renderer.draw_cells(&mut screen.canvas(), 0, 0, &[letter('╭'), letter('─')]);
+        renderer.draw_cells(&mut screen.canvas(), 0, height as i32, &[letter('│')]);
+
+        // The pixels on either side of each join are the same ones of the
+        // line: where the corner ends, the straight line goes on.
+        let is_ink = |x: u32, y: u32| {
+            screen.colors(Area {
+                x,
+                y,
+                width: 1,
+                height: 1,
+            })[0]
+                == foreground
+        };
+        let level: Vec<u32> = (0..height).filter(|&y| is_ink(width, y)).collect();
+        let corner: Vec<u32> = (0..height).filter(|&y| is_ink(width - 1, y)).collect();
+        assert!(
+            !level.is_empty() && level == corner,
+            "{font_px}: {corner:?} {level:?}"
+        );
+        let upright: Vec<u32> = (0..width).filter(|&x| is_ink(x, height)).collect();
+        let corner: Vec<u32> = (0..width).filter(|&x| is_ink(x, height - 1)).collect();
+        assert!(
+            !upright.is_empty() && upright == corner,
+            "{font_px}: {corner:?} {upright:?}"
+        );
+    }
+}
+
+#[test]
+fn blocks_fill_their_cells_to_the_edge_and_leave_no_seam() {
+    for font_px in JOINING_SIZES {
+        let Some(mut renderer) = renderer_at(font_px) else {
+            return;
+        };
+        let (foreground, background) = (renderer.theme().foreground, renderer.theme().background);
+        let (width, height) = renderer.cell_size();
+        // Two full blocks side by side, twice over: all of it is ink.
+        let mut screen = Screen::new(4 * width, 4 * height);
+        for row in [1, 2] {
+            let (x, y) = (width as i32, (row * height) as i32);
+            renderer.draw_cells(&mut screen.canvas(), x, y, &[letter('█'); 2]);
+        }
+        let blocks = Area {
+            x: width,
+            y: height,
+            width: 2 * width,
+            height: 2 * height,
+        };
+        let colors = screen.colors(blocks);
+        assert!(colors.iter().all(|&pixel| pixel == foreground), "{font_px}");
+        assert!(screen.is_untouched_outside(blocks), "{font_px}");
+
+        // An upper half over a lower half: every pixel is the one or the
+        // other, with no row between them that is partly both.
+        let mut screen = Screen::new(width, 2 * height);
+        renderer.draw_cells(&mut screen.canvas(), 0, 0, &[letter('▄')]);
+        renderer.draw_cells(&mut screen.canvas(), 0, height as i32, &[letter('▀')]);
+        let both = Area {
+            x: 0,
+            y: 0,
+            width,
+            height: 2 * height,
+        };
+        let colors = screen.colors(both);
+        let inked = colors.iter().filter(|&&pixel| pixel == foreground).count();
+        let blank = colors.iter().filter(|&&pixel| pixel == background).count();
+        assert_eq!(inked + blank, colors.len(), "{font_px}");
+        let ink_rows = screen.solid_rows(both, foreground);
+        let joined = ink_rows.windows(2).all(|pair| pair[1] == pair[0] + 1);
+        assert!(
+            joined && ink_rows.len() as u32 >= height - 1,
+            "{font_px}: {ink_rows:?}"
+        );
     }
 }
 
