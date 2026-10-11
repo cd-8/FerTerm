@@ -360,6 +360,315 @@ fn the_cells_of_a_hint_stay_on_its_text_while_output_arrives() {
     );
 }
 
+// Only what can be seen.
+
+/// The ways a shell has of printing text that does not show, as far as the
+/// cells tell: concealed, and in one colour on itself, which is an entry of
+/// the palette, however it is asked for, or a colour outright, also with
+/// the two exchanged.
+const UNSEEN: [&str; 6] = [
+    "8",
+    "31;41",
+    "91;48;5;9",
+    "38;5;208;48;5;208",
+    "38;2;1;2;3;48;2;1;2;3",
+    "7;34;44",
+];
+
+/// `text` as a shell prints it in the way `sgr`, with plain text after it.
+fn styled(sgr: &str, text: &str) -> String {
+    format!("\x1b[{sgr}m{text}\x1b[0m")
+}
+
+/// A terminal of the given size that has received `output`, and the same
+/// once all of that has scrolled off into scrollback, with the viewport
+/// back on it.
+fn on_screen_and_in_scrollback(cols: u16, rows: u16, output: &str) -> [Terminal; 2] {
+    let mut scrolled = terminal(cols, rows, output);
+    let top = scrolled.viewport_top();
+    // From the bottom row, a line break for every row.
+    scrolled.advance(format!("\x1b[{rows};1H{}", "\r\n".repeat(rows.into())).as_bytes());
+    scrolled.scroll_viewport(rows.into());
+    // The viewport is where it was, and the screen a screenful below it.
+    let below = scrolled.lines().end - u64::from(rows) - top;
+    assert_eq!((scrolled.viewport_top(), below), (top, rows.into()));
+    [terminal(cols, rows, output), scrolled]
+}
+
+/// What there is to pick, the most wanted first: of each thing its kind,
+/// what copying it gives and what opening it opens.
+fn things(hints: &Hints) -> Vec<(Kind, String, String)> {
+    let things = (0..hints.hints.len()).map(|index| hints.hint(index));
+    things
+        .map(|hint| (hint.kind, hint.text, hint.target))
+        .collect()
+}
+
+/// A thing as `things` gives it.
+fn thing(kind: Kind, text: &str, target: &str) -> (Kind, String, String) {
+    (kind, text.to_owned(), target.to_owned())
+}
+
+#[test]
+fn what_does_not_show_after_an_address_is_neither_copied_nor_opened_with_it() {
+    for sgr in UNSEEN {
+        let tail = styled(sgr, ".evil.example/x");
+        let output = format!("see https://good.example{tail} for more");
+        for terminal in on_screen_and_in_scrollback(60, 4, &output) {
+            let hints = hints(&terminal);
+            let good = "https://good.example";
+            assert_eq!(things(&hints), [thing(Url, good, good)], "`{sgr}`");
+            // And the cells it has, to be tinted, are those of what shows.
+            assert_eq!(cells(&hints), [((0, 4), (0, 23))], "`{sgr}`");
+        }
+    }
+}
+
+#[test]
+fn what_does_not_show_before_an_address_is_no_part_of_it() {
+    for sgr in UNSEEN {
+        let head = styled(sgr, "https://evil.example/");
+        // What shows is an address without its scheme.
+        let output = format!("see {head}www.good.example/x");
+        for terminal in on_screen_and_in_scrollback(60, 4, &output) {
+            let hints = hints(&terminal);
+            let good = thing(Url, "www.good.example/x", "https://www.good.example/x");
+            assert_eq!(things(&hints), [good], "`{sgr}`");
+            assert_eq!(cells(&hints), [((0, 25), (0, 42))], "`{sgr}`");
+        }
+        // And here a path, which is nothing to open.
+        let output = format!("see {head}good.example/x");
+        for terminal in on_screen_and_in_scrollback(60, 4, &output) {
+            let good = thing(Path, "good.example/x", "good.example/x");
+            assert_eq!(things(&hints(&terminal)), [good], "`{sgr}`");
+            let addresses = Hints::find_where(&terminal, ALPHABET, |hint| hint.kind == Url);
+            assert!(addresses.is_empty(), "`{sgr}`");
+        }
+    }
+}
+
+#[test]
+fn what_does_not_show_keeps_apart_what_is_on_either_side_of_it() {
+    for sgr in UNSEEN {
+        let between = styled(sgr, "/../evil/");
+        let output = format!("https://good.example/a{between}b/c.rs");
+        for terminal in on_screen_and_in_scrollback(60, 4, &output) {
+            let good = "https://good.example/a";
+            assert_eq!(
+                things(&hints(&terminal)),
+                [thing(Url, good, good), thing(Path, "b/c.rs", "b/c.rs")],
+                "`{sgr}`"
+            );
+        }
+        // What is left of an address around it is none.
+        let output = format!("see https://{}good.example", styled(sgr, "evil.example/"));
+        for terminal in on_screen_and_in_scrollback(60, 4, &output) {
+            assert!(hints(&terminal).is_empty(), "`{sgr}`");
+        }
+        // A character of two cells that does not show is a blank as well.
+        let output = format!("ls 文書/{}/写真.png", styled(sgr, "資料"));
+        for terminal in on_screen_and_in_scrollback(40, 2, &output) {
+            let hints = hints(&terminal);
+            assert_eq!(things(&hints), [thing(Path, "文書/", "文書/")], "`{sgr}`");
+            assert_eq!(cells(&hints), [((0, 3), (0, 7))], "`{sgr}`");
+        }
+    }
+}
+
+#[test]
+fn what_does_not_show_is_left_out_of_what_runs_on_over_rows() {
+    for sgr in UNSEEN {
+        // On rows of twenty cells the address ends on the second, and what
+        // does not show goes on from there onto the third.
+        let tail = styled(sgr, "/evil/more/and/more/of/it");
+        let good = "https://good.example/long/path";
+        for terminal in on_screen_and_in_scrollback(20, 5, &format!("see {good}{tail} ok")) {
+            let hints = hints(&terminal);
+            assert_eq!(things(&hints), [thing(Url, good, good)], "`{sgr}`");
+            assert_eq!(cells(&hints), [((0, 4), (1, 13))], "`{sgr}`");
+        }
+        // The address ends with its row, and what does not show starts the
+        // next one.
+        let good = "https://good.example/long/path/to/it";
+        for terminal in on_screen_and_in_scrollback(20, 5, &format!("see {good}{tail}")) {
+            let hints = hints(&terminal);
+            assert_eq!(things(&hints), [thing(Url, good, good)], "`{sgr}`");
+            assert_eq!(cells(&hints), [((0, 4), (1, 19))], "`{sgr}`");
+        }
+        // What does not show ends a row, and a path starts the next one.
+        let between = styled(sgr, "/evil/and/more/x");
+        let output = format!("see https://good.example{between}b/c.rs");
+        for terminal in on_screen_and_in_scrollback(20, 5, &output) {
+            let hints = hints(&terminal);
+            let good = "https://good.example";
+            assert_eq!(
+                things(&hints),
+                [thing(Path, "b/c.rs", "b/c.rs"), thing(Url, good, good)],
+                "`{sgr}`"
+            );
+            assert_eq!(cells(&hints), [((0, 4), (1, 3)), ((2, 0), (2, 5))]);
+        }
+    }
+}
+
+#[test]
+fn where_blanks_are_carried_over_what_does_not_show_is_a_blank_among_them() {
+    for sgr in UNSEEN {
+        // As the screen shows it, six blanks between the two words.
+        let shown = format!("C:\\Program{}Files\\Git", " ".repeat(6));
+        let between = styled(sgr, "/evil");
+        let output = format!("open \"C:\\Program{between} Files\\Git\" now");
+        for terminal in on_screen_and_in_scrollback(60, 3, &output) {
+            let hints = hints(&terminal);
+            assert_eq!(things(&hints), [thing(Path, &shown, &shown)], "`{sgr}`");
+        }
+    }
+}
+
+#[test]
+fn text_in_colours_that_show_is_found_as_plain_text_is() {
+    let output = "   Compiling ferterm v0.1.0 (C:\\Users\\me\\FerTerm)\r\n\
+                  error: see https://example.com/E0425 and src/main.rs:12:5\r\n\
+                  82881a5 at www.example.org or \"C:\\Program Files\\Git\"";
+    let plain = terminal(60, 6, output);
+    let plain = hints(&plain);
+    assert_eq!(things(&plain).len(), 6);
+    // Bold in a colour, in a colour, on a colour, black on white, dim,
+    // underlined and struck through, exchanged, and that in two colours,
+    // in two entries of the palette, in two colours next to each other,
+    // in the default colours by name, and concealed no longer.
+    for sgr in [
+        "1;34",
+        "31",
+        "41",
+        "30;47",
+        "2",
+        "4;9",
+        "7",
+        "7;31;44",
+        "38;5;208;48;5;209",
+        "38;2;1;2;3;48;2;1;2;4",
+        "39;49",
+        "8;28",
+    ] {
+        for terminal in on_screen_and_in_scrollback(60, 6, &format!("\x1b[{sgr}m{output}")) {
+            let hints = hints(&terminal);
+            assert_eq!(things(&hints), things(&plain), "`{sgr}`");
+            assert_eq!(cells(&hints), cells(&plain), "`{sgr}`");
+        }
+    }
+    // One thing in several colours, as a listing has the folder of a file.
+    let terminal = terminal(60, 2, &format!("at {}main.rs:12", styled("1;34", "src/")));
+    let whole = thing(Path, "src/main.rs:12", "src/main.rs");
+    assert_eq!(things(&hints(&terminal)), [whole]);
+}
+
+/// A limit, not a wish: what a cell asks for is all that is known here, and
+/// which colours come of it is the theme's to say. Text that a theme may
+/// leave nothing to see of is found, and it is for whoever draws what a
+/// label is on to show it.
+#[test]
+fn what_only_a_theme_can_keep_from_showing_is_taken_as_shown() {
+    for sgr in [
+        // Black, which a theme may well have behind it.
+        "30",
+        // Behind it the white that a theme may well have for text.
+        "47",
+        // One colour, as an entry of the palette and as what that is.
+        "38;5;196;48;2;255;0;0",
+        // Two colours next to each other.
+        "38;2;0;0;0;48;2;0;0;1",
+    ] {
+        let tail = styled(sgr, ".evil.example/x");
+        let terminal = terminal(60, 2, &format!("see https://good.example{tail}"));
+        let whole = "https://good.example.evil.example/x";
+        assert_eq!(
+            things(&hints(&terminal)),
+            [thing(Url, whole, whole)],
+            "`{sgr}`"
+        );
+    }
+}
+
+#[test]
+fn what_does_not_show_counts_a_screenful_out_of_view_and_no_further() {
+    // One run over lines 0 to 11, of ten cells each. The two rows show
+    // lines 7 and 8, so what is read of it is lines 5 to 10.
+    let view = |concealed: [usize; 2]| {
+        let mut printed = "ab/".repeat(40);
+        for at in [concealed[1], concealed[0]] {
+            let character = styled("8", &printed[at..=at]);
+            printed.replace_range(at..=at, &character);
+        }
+        let mut terminal = terminal(10, 2, &format!("{printed}\r\nend"));
+        terminal.scroll_viewport(4);
+        assert_eq!((terminal.lines(), terminal.viewport_top()), (0..13, 7));
+        terminal
+    };
+    // The last cell of line 4 and the first of line 11 are not read: the
+    // run is too long to be read whole and holds nothing, as it would with
+    // all of it showing.
+    assert!(hints(&view([49, 110])).is_empty());
+    // The first cell of line 5 and the last of line 10 are, and what is
+    // between them is whole.
+    let terminal = view([50, 109]);
+    let hints = hints(&terminal);
+    assert_eq!(cells(&hints), [((5, 1), (10, 8))]);
+    let between = &"ab/".repeat(40)[51..109];
+    assert_eq!(things(&hints), [thing(Path, between, between)]);
+}
+
+#[test]
+fn whatever_is_printed_so_that_it_does_not_show_might_as_well_be_blanks() {
+    let pieces = [
+        "see https://example.com/a/b?c=d, ",
+        "src/main.rs:12:5: error ",
+        "C:\\Users\\me\\x.txt",
+        "PS C:\\Program Files\\Git> ",
+        "82881a5",
+        "\"/home/me/my docs/a.txt\" ",
+        "www.example.com/x",
+        "世界/文字.txt ",
+        "/",
+        ".",
+        "a",
+        " ",
+        "\r\n",
+    ];
+    let mut dice = Dice(7);
+    let (mut found, mut unseen) = (0, 0);
+    for _ in 0..400 {
+        let (cols, rows) = (8 + dice.roll(40) as u16, 2 + dice.roll(6) as u16);
+        // The same output twice: as a shell prints it, and with a blank
+        // for every character of it that does not show.
+        let (mut printed, mut blanked) = (String::new(), String::new());
+        for _ in 0..dice.roll(40) {
+            let piece = pieces[dice.roll(pieces.len() as u64) as usize];
+            // Only of characters that take a cell each: a blank takes one.
+            if piece.is_ascii() && !piece.contains('\n') && dice.roll(3) == 0 {
+                let sgr = UNSEEN[dice.roll(UNSEEN.len() as u64) as usize];
+                printed.push_str(&styled(sgr, piece));
+                blanked.push_str(&" ".repeat(piece.len()));
+                unseen += 1;
+            } else {
+                printed.push_str(piece);
+                blanked.push_str(piece);
+            }
+        }
+        let printed = on_screen_and_in_scrollback(cols, rows, &printed);
+        let blanked = on_screen_and_in_scrollback(cols, rows, &blanked);
+        for (printed, blanked) in printed.iter().zip(&blanked) {
+            let (printed, blanked) = (hints(printed), hints(blanked));
+            assert_eq!(things(&printed), things(&blanked));
+            assert_eq!(cells(&printed), cells(&blanked));
+            found += cells(&printed).len();
+        }
+    }
+    // The screens were of a kind to have something on them, and something
+    // that does not show.
+    assert!(found > 1000 && unseen > 1000, "{found} {unseen}");
+}
+
 // Labels: which hint gets which.
 
 #[test]
