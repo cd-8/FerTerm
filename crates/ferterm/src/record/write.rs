@@ -76,9 +76,9 @@ pub enum State {
     /// The file has grown as large as a recording gets. It holds what was
     /// noted up to there and is a whole recording.
     Full,
-    /// The file could not be written, for the reason given, which is the
-    /// system's and worded for the user. The file plays as far as it was
-    /// written.
+    /// The file could not be written, or not in time, for the reason
+    /// given, which is worded for the user and mostly the system's own. The
+    /// file plays as far as it was written.
     Failed(String),
 }
 
