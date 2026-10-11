@@ -49,6 +49,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 | `ferterm::pty` | `Pty` | ConPTY now, POSIX later |
 | `ferterm::render` | `Renderer` | Fonts, glyph cache, colour resolution, cells to pixels |
 | `ferterm::clipboard` | Text in and out of the system clipboard | The OS clipboard API |
+| `ferterm::open` | Opening a web address in the user's browser | The OS call. Refuses everything but `http` and `https` |
 | `ferterm::record` | `Recorder`, `Recording`, `Player` | The file format of a recording, the thread that writes it, its size cap |
 | `ferterm::command` | `Command`, `Mode` | The stable names of every user action |
 | `ferterm::input` | `Keymap` | Key-sequence matching per mode |
@@ -58,7 +59,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 ### Dependency rule
 
 - `ferterm-core` depends on nothing of ours and does no I/O.
-- `pty`, `render`, `clipboard`, `record`, `input`, `command` and `config` may use the core's types. They do not use each other, except that `input` and `config` use `command`.
+- `pty`, `render`, `clipboard`, `open`, `record`, `input`, `command` and `config` may use the core's types. They do not use each other, except that `input` and `config` use `command`.
 - `app` is the only module that imports all of them.
 - No trait is added for a boundary until a second implementation exists that must be chosen at runtime. ConPTY versus POSIX is chosen at compile time: one file per OS, same type name.
 
@@ -81,7 +82,10 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 
 - **Insert** (default): every key goes to the shell.
 - **Normal**: entered with Ctrl+Shift+Space (rebindable; Esc is not used because programs in the shell need it). `hjkl` moves through scrollback, `v` selects, `y` copies, `/` searches, and a `Ctrl+w` prefix handles splits and pane focus.
-- Later modes: visual, search, hint (label URLs, paths and hashes, pick one by key), command palette.
+- **Visual**: normal mode with a selection.
+- **Hints** (`f` to copy, `F` to open; `ctrl+shift+h` and `ctrl+shift+o` from insert mode): every address, path and hash the pane shows gets a short label, and typing a label picks it. Only `http` and `https` addresses are ever opened.
+- **Command palette** (`:`, or `ctrl+shift+p` from any mode): every command with its description and keys, filtered by typing.
+- The search prompt, hints and the palette are not modes of the keymap: while one is up it takes the keys, and the mode beneath is untouched.
 
 ## Milestones
 
@@ -112,9 +116,9 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Config: a file to settings and warnings, where the file is on each platform, unbinding a key, and `docs/config.example.toml` as the reference.
   - [x] Render: a font by its family name or from a named file, and one loaded copy shared between renderers.
   - [x] App: apply the settings (colours, keys, font, shell, window size, scrollback), `--config`, and show the warnings in a notice over the bottom of the window until the next key press.
-- [ ] **M7 Hint mode and command palette.**
+- [x] **M7 Hint mode and command palette.**
   - [x] Models: find and label the addresses, paths and hashes a pane shows and narrow them by typed keys; list the commands for what is typed, with their keys. Pure, no window.
-  - [ ] App: the commands and keys that open them, drawing the labels and the list, copying a picked hint, opening a picked address in the browser.
+  - [x] App: the commands and keys that open them, drawing the labels and the list, copying a picked hint, opening a picked address in the browser.
 - [ ] **M8 Record and replay.** A session is a log of what the terminal was fed: output bytes and resizes, in the order they were applied, each with a time offset. The screen at any moment is rebuilt by replaying the log.
   - [x] Module: write a recording from a thread of its own with a 64 MiB cap, read one back whatever state the file is in, and play it into a terminal with pause, speed and seeking. Seeking replays from the start: about one second per 100 MiB, so no checkpoints.
   - [ ] Core: the screen as output, so that a recording started in the middle of a session begins with what was on the screen, and a restored pane can be handed its history.
