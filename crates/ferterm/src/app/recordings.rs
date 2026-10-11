@@ -158,8 +158,10 @@ impl Recordings {
             };
             found.push((written, recording));
         }
-        // Of two written to at the same moment, the one named later.
-        found.sort_by(|(written, one), (other_written, other)| {
+        // Of two written to at the same moment, the one named later. No
+        // two are named alike, so no two are in the same place in that
+        // order, and the sort need not be one that keeps equals in theirs.
+        found.sort_unstable_by(|(written, one), (other_written, other)| {
             let by_time = other_written.cmp(written);
             by_time.then_with(|| other.name.cmp(&one.name))
         });

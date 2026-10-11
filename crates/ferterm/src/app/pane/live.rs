@@ -42,7 +42,6 @@ use super::super::recordings::{Bytes, Recordings};
 use super::tap::Tap;
 use super::{RECORDING, UNTITLED, Wake};
 use crate::pty::{Pty, Shell};
-use crate::record::Status;
 
 /// The most output one read takes from the PTY, and so the size of the largest
 /// chunk in the queue.
@@ -259,24 +258,21 @@ impl Live {
         // returns, the queue of output with it, which tells the reader
         // thread that nobody takes what it reads any more.
         drop(pty);
-        let (told, recordings) = tap.end();
-        Ending {
-            reader_over: Some(reader_over),
-            recordings,
-            told,
-        }
+        let (told, mut over) = tap.end();
+        over.push(reader_over);
+        Ending { over, told }
     }
 }
 
 /// A pane that has been ended: a shell that was told to go and may not be
 /// gone yet, and the recordings of the pane that may not be complete yet.
 pub struct Ending {
-    /// Disconnects when the reader thread is over. `None` where there was
-    /// no shell.
-    reader_over: Option<Receiver<()>>,
-    /// One for each recording that was not complete when the pane ended.
-    /// It gets how the recording ended, or disconnects, when it is.
-    recordings: Vec<Receiver<Status>>,
+    /// Each carries nothing, and disconnects when one of the threads is
+    /// over that the pane leaves behind: the one that reads what its shell
+    /// prints, which is over when the shell is gone, and one for each
+    /// recording that was not complete when the pane ended, which is over
+    /// when the recording is.
+    over: Vec<Receiver<()>>,
     /// What the user should be told of the end: where the recording is
     /// that was going when the pane ended. Nothing if none was.
     pub told: Vec<String>,
@@ -286,8 +282,7 @@ impl Ending {
     /// The end of a pane that leaves nothing to wait for.
     pub(super) fn of_nothing() -> Ending {
         Ending {
-            reader_over: None,
-            recordings: Vec::new(),
+            over: Vec::new(),
             told: Vec::new(),
         }
     }
@@ -301,19 +296,14 @@ impl Ending {
     /// already.
     pub fn wait(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let left = || deadline.saturating_duration_since(Instant::now());
-        let gone = |reader_over: &Receiver<()>| {
-            let over = reader_over.recv_timeout(left());
-            matches!(over, Err(RecvTimeoutError::Disconnected))
-        };
-        let complete = |recording: &Receiver<Status>| {
-            // However it ended, and whether or not that was said.
-            !matches!(
-                recording.recv_timeout(left()),
-                Err(RecvTimeoutError::Timeout)
+        let is_over = |thread: &Receiver<()>| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            matches!(
+                thread.recv_timeout(left),
+                Err(RecvTimeoutError::Disconnected)
             )
         };
-        self.reader_over.as_ref().is_none_or(gone) && self.recordings.iter().all(complete)
+        self.over.iter().all(is_over)
     }
 }
 
@@ -349,14 +339,13 @@ pub(super) mod tests {
 
     use super::super::tests::TIMEOUT;
     use super::*;
-    use crate::record::State;
 
     /// An ending that is not over until what comes with it is dropped.
     pub fn ending() -> (Ending, Sender<()>) {
         let (reading, reader_over) = mpsc::channel();
         let ending = Ending {
-            reader_over: Some(reader_over),
-            ..Ending::of_nothing()
+            over: vec![reader_over],
+            told: Vec::new(),
         };
         (ending, reading)
     }
@@ -458,22 +447,31 @@ pub(super) mod tests {
 
     #[test]
     fn an_ending_is_not_over_while_a_recording_is_not_complete() {
-        let (told, outcome) = mpsc::channel();
+        let (finishing, recording_over) = mpsc::channel();
+        let (also_finishing, other_over) = mpsc::channel();
         let (mut ending, reading) = ending();
-        ending.recordings.push(outcome);
-        drop(reading);
+        ending.over.extend([recording_over, other_over]);
+        // The shell gone and one recording complete is not all of it.
+        drop((reading, finishing));
+        assert!(!ending.wait(Duration::ZERO));
         assert!(!ending.wait(Duration::from_millis(20)));
+        drop(also_finishing);
+        assert!(ending.wait(Duration::ZERO));
+    }
 
-        // Complete when it is said how it ended, and when nobody is left
-        // to say it.
-        let status = Status {
-            state: State::Finished,
-            bytes: 9,
-        };
-        told.send(status).unwrap();
-        assert!(ending.wait(Duration::ZERO));
-        drop(told);
-        assert!(ending.wait(Duration::ZERO));
+    /// The time to wait is for all of it together, not for each thing.
+    #[test]
+    fn an_ending_waits_no_longer_than_it_is_given_however_much_it_waits_for() {
+        let (mut ending, _reading) = ending();
+        let mut held = Vec::new();
+        for _ in 0..20 {
+            let (finishing, over) = mpsc::channel();
+            ending.over.push(over);
+            held.push(finishing);
+        }
+        let started = Instant::now();
+        assert!(!ending.wait(Duration::from_millis(50)));
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 
     #[test]

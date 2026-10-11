@@ -24,8 +24,8 @@
 //! either, on the thread that owns it, and looks for news then.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use ferterm_core::{Size, Terminal};
@@ -52,10 +52,12 @@ struct Going {
 /// A recording that was stopped and is being finished on a thread of its
 /// own.
 struct Stopped {
-    /// Gets how the recording ended, once: all of it is in the file by
-    /// then, or it never will be. Disconnects without that if there was no
-    /// thread to be had.
-    outcome: Receiver<Status>,
+    /// How the recording ended, from the moment that is known: all of it
+    /// is in the file by then, or it never will be.
+    outcome: Arc<Mutex<Option<Status>>>,
+    /// Carries nothing, and disconnects when the thread that finishes the
+    /// recording is over, or at once if there was no thread to be had.
+    over: Receiver<()>,
     file: PathBuf,
 }
 
@@ -122,9 +124,8 @@ impl Tap {
     /// which `wake` is called for.
     pub fn stop(&mut self, wake: &Wake) {
         if let Some(Going { recorder, file }) = self.going.take() {
-            let wake = Arc::clone(wake);
-            self.stopped
-                .push(Stopped::of(recorder, file, move || wake()));
+            let wake = Some(Arc::clone(wake));
+            self.stopped.push(Stopped::of(recorder, file, wake));
         }
     }
 
@@ -142,15 +143,16 @@ impl Tap {
             news.extend(ended(&recorder.status(), &file));
         }
         self.stopped.retain(|stopped| {
-            let Stopped { outcome, file } = stopped;
-            match outcome.try_recv() {
-                Ok(status) => news.extend(ended(&status, file)),
-                Err(TryRecvError::Empty) => return true,
+            // In this order: once the thread is over, how the recording
+            // ended is there if it ever will be.
+            let over = stopped.over.try_recv() == Err(TryRecvError::Disconnected);
+            let outcome = stopped.outcome.lock();
+            match (outcome.ok().and_then(|mut known| known.take()), over) {
+                (Some(status), _) => news.extend(ended(&status, &stopped.file)),
+                (None, false) => return true,
                 // Nobody finished it. It was completed all the same, as
                 // far as anyone can tell.
-                Err(TryRecvError::Disconnected) => {
-                    news.extend(recordings::told("recording stopped:", file));
-                }
+                (None, true) => news.extend(recordings::told("recording stopped:", &stopped.file)),
             }
             false
         });
@@ -160,30 +162,40 @@ impl Tap {
     /// one is, without waiting for anything.
     ///
     /// Returns what to tell the user of that, where the file is, and a
-    /// receiver for every recording that is not complete yet. Each gets
-    /// something or disconnects when its recording is: wait for that before
-    /// the process exits, or the end of the recording may be lost.
-    pub fn end(mut self) -> (Vec<String>, Vec<Receiver<Status>>) {
+    /// receiver for every recording that is not complete yet. Each carries
+    /// nothing and disconnects when its recording is complete: wait for
+    /// that before the process exits, or the end of the recording may be
+    /// lost.
+    pub fn end(mut self) -> (Vec<String>, Vec<Receiver<()>>) {
         let mut told = Vec::new();
         if let Some(Going { recorder, file }) = self.going.take() {
             told = recordings::told("the pane that closed was being recorded:", &file);
-            self.stopped.push(Stopped::of(recorder, file, || {}));
+            self.stopped.push(Stopped::of(recorder, file, None));
         }
-        let outcomes = self.stopped.into_iter().map(|stopped| stopped.outcome);
-        (told, outcomes.collect())
+        let over = self.stopped.into_iter().map(|stopped| stopped.over);
+        (told, over.collect())
     }
 }
 
 impl Stopped {
     /// Finishes the recording of `recorder`, which goes to `file`, on a
-    /// thread of its own, and calls `then` on that thread when how it ended
-    /// is there to be had.
-    fn of(recorder: Recorder, file: PathBuf, then: impl FnOnce() + Send + 'static) -> Stopped {
-        let (told, outcome) = mpsc::channel();
+    /// thread of its own, and calls `then` on that thread, if there is
+    /// anyone to wake, when how it ended is there to be had.
+    fn of(recorder: Recorder, file: PathBuf, then: Option<Wake>) -> Stopped {
+        let (finishing, over) = mpsc::channel::<()>();
+        let outcome = Arc::new(Mutex::new(None));
+        let known = Arc::clone(&outcome);
         let finish = move || {
-            // Nobody may be left to hear how it ended.
-            let _ = told.send(recorder.finish());
-            then();
+            let status = recorder.finish();
+            if let Ok(mut known) = known.lock() {
+                *known = Some(status);
+            }
+            if let Some(wake) = then {
+                wake();
+            }
+            // Given up last of all: whoever waits for the recording to be
+            // complete is waiting for this.
+            drop(finishing);
         };
         // Without a thread the recorder is dropped here, with all else
         // that `finish` holds. That finishes the recording too, in the
@@ -191,7 +203,11 @@ impl Stopped {
         let _ = thread::Builder::new()
             .name("record-finish".into())
             .spawn(finish);
-        Stopped { outcome, file }
+        Stopped {
+            outcome,
+            over,
+            file,
+        }
     }
 }
 
@@ -231,6 +247,7 @@ fn ended(status: &Status, file: &Path) -> Vec<String> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::sync::mpsc::RecvTimeoutError::Disconnected;
     use std::sync::mpsc::Sender;
     use std::time::Duration;
 
@@ -412,12 +429,11 @@ pub(super) mod tests {
                 format!("in {}", dir.0.display())
             ]
         );
-        // What there is to wait for gets how the recording ended.
-        let [outcome] = &unfinished[..] else {
+        // What there is to wait for is over when the recording is whole.
+        let [over] = &unfinished[..] else {
             panic!("{} recordings to wait for", unfinished.len());
         };
-        let status = outcome.recv_timeout(TIMEOUT).unwrap();
-        assert_eq!(status.state, State::Finished);
+        assert_eq!(over.recv_timeout(TIMEOUT), Err(Disconnected));
         assert_eq!(played(&dir.0.join(name)).0[0], "kept to the end");
     }
 
@@ -437,14 +453,42 @@ pub(super) mod tests {
         // Neither was going when the tap ended.
         assert_eq!(told, [] as [&str; 0]);
         assert_eq!(unfinished.len(), 2);
-        for outcome in &unfinished {
-            assert_eq!(
-                outcome.recv_timeout(TIMEOUT).unwrap().state,
-                State::Finished
-            );
+        for over in &unfinished {
+            assert_eq!(over.recv_timeout(TIMEOUT), Err(Disconnected));
         }
+        // Each woke its owner for how it ended, which nobody asked about.
         assert_eq!(woken.iter().take(2).count(), 2);
+        for name in dir.names() {
+            played(&dir.0.join(name));
+        }
         assert_eq!(dir.names().len(), 2);
+    }
+
+    #[test]
+    fn a_recording_that_nobody_could_finish_is_told_of_all_the_same() {
+        let dir = TempDir::missing("tap-unfinished");
+        let file = dir.0.join("left.cast");
+        // As it is left when there is no thread to finish it on: nothing
+        // will ever say how it ended.
+        let (finishing, over) = mpsc::channel::<()>();
+        let mut tap = Tap::default();
+        tap.stopped.push(Stopped {
+            outcome: Arc::default(),
+            over,
+            file,
+        });
+        assert!(no_news(&mut tap));
+        drop(finishing);
+        let mut news = Vec::new();
+        tap.take_news(&mut news);
+        assert_eq!(
+            news,
+            [
+                "recording stopped: left.cast".to_owned(),
+                format!("in {}", dir.0.display())
+            ]
+        );
+        assert!(no_news(&mut tap));
     }
 
     /// The file as large as a recording gets: the recorder stops by itself,

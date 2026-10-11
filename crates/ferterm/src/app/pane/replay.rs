@@ -45,8 +45,7 @@
 
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -96,8 +95,8 @@ pub struct Replay {
 }
 
 enum State {
-    /// A thread is reading the file, and sends what comes of it.
-    Opening(Receiver<Opened>),
+    /// A thread is reading the file, and puts here what comes of it.
+    Opening(Arc<Mutex<Option<Opened>>>),
     /// Boxed, as a player is large and the other states hold next to
     /// nothing.
     Playing(Box<Player>),
@@ -119,21 +118,25 @@ impl Replay {
     /// [`Replay::advance`] then has the recording to play, or the reason
     /// why there is none. Nothing here can fail.
     pub fn open(file: &Path, room: Size, scrollback: usize, now: Instant, wake: &Wake) -> Replay {
-        let (opened, result) = mpsc::channel();
-        let (path, woken) = (file.to_owned(), Arc::clone(wake));
+        let result = Arc::new(Mutex::new(None));
+        let (opened, path, woken) = (Arc::clone(&result), file.to_owned(), Arc::clone(wake));
         let read = move || {
             let opened_as = Recording::open(&path).map(|recording| {
                 let problem = recording.problem().map(str::to_owned);
                 (Box::new(Player::new(recording, scrollback)), problem)
             });
-            // Nobody may be left to play it.
-            let _ = opened.send(opened_as);
+            if let Ok(mut opened) = opened.lock() {
+                *opened = Some(opened_as);
+            }
             woken();
         };
         let reading = thread::Builder::new().name("replay-open".into());
         if reading.spawn(read).is_err() {
-            // Nothing will come of it. That is found out on looking, which
-            // this asks for.
+            // Nothing is going to read it. That is what comes of it then,
+            // and it is found as anything else is: on looking.
+            if let Ok(mut opened) = result.lock() {
+                *opened = Some(Err("there was no thread to read it on".to_owned()));
+            }
             wake();
         }
         let name = file.file_name().unwrap_or(file.as_os_str());
@@ -180,12 +183,9 @@ impl Replay {
     pub fn advance(&mut self, now: Instant) -> bool {
         match &mut self.state {
             State::Opening(result) => {
-                let opened = match result.try_recv() {
-                    Ok(opened) => opened,
-                    Err(TryRecvError::Empty) => return false,
-                    Err(TryRecvError::Disconnected) => {
-                        Err("there was no thread to read it on".to_owned())
-                    }
+                let read = result.lock().ok().and_then(|mut opened| opened.take());
+                let Some(opened) = read else {
+                    return false;
                 };
                 self.opened(opened, now);
                 true
