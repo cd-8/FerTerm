@@ -62,6 +62,7 @@ mod normal;
 mod pane;
 mod panes;
 mod session;
+mod setup;
 mod strip;
 mod tabs;
 mod typeface;
