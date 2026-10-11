@@ -163,7 +163,7 @@ bright_white = "#F2F2F2"    # 15
 #   yank copy paste
 #   search_forward search_backward search_next search_previous
 #   hint_copy hint_open
-#   toggle_recording
+#   toggle_recording play_recording
 #   split_horizontal split_vertical
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
 #   close_pane
@@ -183,6 +183,16 @@ bright_white = "#F2F2F2"    # 15
 # is run in that pane again, the pane closes, or the file has grown to
 # 64 MiB. Meanwhile the title of the pane starts with a dot and the size of
 # the file. The file is an asciicast, which asciinema plays too.
+#
+# play_recording lists the recordings in that folder, the newest first, to
+# choose one as a command is chosen from command_palette, and plays it in a
+# new tab. The pane that plays has no shell: in insert mode its keys are
+# the player's, and they are not bound here. Space pauses and plays on,
+# left and right (or h and l) go back and forward by five seconds, home and
+# end (or 0 and $) go to the start and the end, 1 to 9 to that many tenths
+# of the way, + and - (or ] and [) double the speed and halve it, and q
+# closes the pane. In normal mode the pane is like any other: its text can
+# be scrolled through, searched and copied.
 
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]

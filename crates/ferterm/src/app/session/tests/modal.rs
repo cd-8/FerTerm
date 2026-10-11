@@ -18,7 +18,7 @@ const FOUND: &str = "see https://example.com/E0425 and src/main.rs:12:5\r\n";
 /// What the window is to show over the focused pane in place of its
 /// terminal's cells, row by row: each run as its text, without the blanks
 /// it ends with.
-fn patches(session: &mut Session) -> Vec<String> {
+pub(super) fn patches(session: &mut Session) -> Vec<String> {
     let overlay = session.overlay();
     let mut texts = Vec::new();
     for row in 0..200 {
@@ -54,7 +54,7 @@ fn query(session: &mut Session) -> String {
 }
 
 /// True when neither hint mode nor the palette shows anything.
-fn nothing_is_up(session: &mut Session) -> bool {
+pub(super) fn nothing_is_up(session: &mut Session) -> bool {
     session.overlay().patches.is_empty()
 }
 

@@ -33,13 +33,19 @@ fn listed(typed: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// The command that the selected entry stands for, in a palette of the
+/// program's commands: the one at its place among all of them.
+fn chosen(palette: &Palette) -> Option<Command> {
+    palette.chosen().map(|place| Command::ALL[place])
+}
+
 /// The name of the selected entry, which is checked to be on show and the
 /// one that would be run.
 fn selected(palette: &Palette) -> Option<&str> {
     let rows: Vec<Row> = palette.rows().filter(|row| row.selected).collect();
     assert!(rows.len() <= 1, "{rows:?}");
     let name = rows.first().map(|row| row.name);
-    assert_eq!(name, palette.chosen().map(Command::name));
+    assert_eq!(name, chosen(palette).map(Command::name));
     name
 }
 
@@ -47,9 +53,8 @@ fn selected(palette: &Palette) -> Option<&str> {
 /// there are.
 fn entry(name: &'static str, description: &'static str) -> Entry {
     Entry {
-        command: Command::Quit,
-        name,
-        description,
+        name: name.into(),
+        description: description.into(),
         keys: Vec::new(),
     }
 }
@@ -59,11 +64,12 @@ fn entry(name: &'static str, description: &'static str) -> Entry {
 #[test]
 fn there_is_an_entry_for_every_command_with_its_name_and_what_it_does() {
     let entries = commands();
-    let listed: Vec<Command> = entries.iter().map(|entry| entry.command).collect();
-    assert_eq!(listed, Command::ALL);
-    for entry in &entries {
-        assert_eq!(entry.name, entry.command.name());
-        assert_eq!(entry.description, entry.command.description());
+    assert_eq!(entries.len(), Command::ALL.len());
+    // In the order of the commands, which is how an entry is known to be
+    // that of its command.
+    for (entry, command) in entries.iter().zip(Command::ALL) {
+        assert_eq!(entry.name, command.name());
+        assert_eq!(entry.description, command.description());
         assert!(!entry.description.is_empty(), "`{}`", entry.name);
     }
 }
@@ -71,7 +77,7 @@ fn there_is_an_entry_for_every_command_with_its_name_and_what_it_does() {
 #[test]
 fn an_entry_has_the_keys_that_run_its_command() {
     let keys_of = |entries: &[Entry], command: Command| -> Vec<String> {
-        let entry = entries.iter().find(|entry| entry.command == command);
+        let entry = entries.iter().find(|entry| entry.name == command.name());
         entry.unwrap().keys.clone()
     };
     let normal = commands();
@@ -91,9 +97,9 @@ fn an_entry_has_the_keys_that_run_its_command() {
 
     // Every key listed is one that runs the command of its entry.
     let mut keymap = Keymap::new();
-    for entry in &normal {
+    for (entry, &command) in normal.iter().zip(Command::ALL) {
         for keys in &entry.keys {
-            assert_eq!(keymap.bind(Mode::Normal, keys, entry.command), Ok(()));
+            assert_eq!(keymap.bind(Mode::Normal, keys, command), Ok(()));
         }
     }
     assert_eq!(
@@ -110,7 +116,7 @@ fn the_keys_of_several_modes_are_listed_once_each() {
     bindings.extend(keymap.bindings(Mode::Visual));
     let entries = entries(&bindings);
     let keys_of = |command: Command| -> &[String] {
-        let entry = entries.iter().find(|entry| entry.command == command);
+        let entry = entries.iter().find(|entry| entry.name == command.name());
         &entry.unwrap().keys
     };
     // Bound alike in all three, and so there once.
@@ -290,15 +296,16 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
     assert_eq!(rows[0].description, "Close every tab and exit");
     assert_eq!(rows[0].description_hits, [20, 21, 22, 23]);
     assert_eq!(rows[0].name_hits, [] as [usize; 0]);
-    assert_eq!(palette.chosen(), Some(Command::Quit));
+    assert_eq!(chosen(&palette), Some(Command::Quit));
 }
 
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
     // `tab` is a word of four names. Its letters are also, in their order,
-    // in what six other commands do: as a word in the first of them, and
-    // further and further apart in the rest, down to the `t` of `List`,
-    // the `a` of `command` and the `b` of `by`.
+    // in what seven other commands do: as a word in the first two of them,
+    // the one with the shorter name first, and further and further apart
+    // in the rest, down to the `t` of `List`, the `a` of `command` and the
+    // `b` of `by`.
     assert_eq!(
         listed("tab"),
         [
@@ -307,6 +314,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "close_tab",
             "previous_tab",
             "quit",
+            "play_recording",
             "focus_pane_up",
             "enter_normal",
             "focus_pane_down",
@@ -469,8 +477,8 @@ fn no_more_is_typed_than_the_longest_there_is_to_find() {
             .map(|entry| text(&entry).chars().count());
         lengths.max().unwrap()
     };
-    assert!(longest(|entry| entry.name) < LONGEST);
-    assert!(longest(|entry| entry.description) < LONGEST);
+    assert!(longest(|entry| &entry.name) < LONGEST);
+    assert!(longest(|entry| &entry.description) < LONGEST);
 }
 
 // The selection, and the rows on show.
@@ -479,7 +487,7 @@ fn no_more_is_typed_than_the_longest_there_is_to_find() {
 fn the_first_entry_is_selected_to_start_with() {
     let palette = palette(5);
     assert_eq!(selected(&palette), Some("enter_insert"));
-    assert_eq!(palette.chosen(), Some(Command::EnterMode(Mode::Insert)));
+    assert_eq!(chosen(&palette), Some(Command::EnterMode(Mode::Insert)));
     assert_eq!(
         names(&palette),
         [
@@ -599,9 +607,9 @@ fn a_page_is_the_rows_on_show_less_one() {
     for height in [1, 0] {
         let mut palette = self::palette(height);
         palette.select(Step::PageDown);
-        assert_eq!(palette.chosen(), Some(Command::ALL[1]), "{height} rows");
+        assert_eq!(palette.chosen(), Some(1), "{height} rows");
         palette.select(Step::PageUp);
-        assert_eq!(palette.chosen(), Some(Command::ALL[0]), "{height} rows");
+        assert_eq!(palette.chosen(), Some(0), "{height} rows");
     }
 }
 
@@ -635,9 +643,9 @@ fn another_height_keeps_the_selection_and_shows_it() {
     // No rows show nothing, and the selection is what it was.
     palette.set_height(0);
     assert_eq!(palette.rows().count(), 0);
-    assert_eq!(palette.chosen(), Some(Command::ALL[7]));
+    assert_eq!(palette.chosen(), Some(7));
     palette.select(Step::Down);
-    assert_eq!(palette.chosen(), Some(Command::ALL[8]));
+    assert_eq!(palette.chosen(), Some(8));
     palette.set_height(3);
     assert_eq!(first_and_selected(&palette), (8, 8));
 }
@@ -652,7 +660,7 @@ fn whenever_what_is_typed_changes_the_best_find_is_selected() {
 
     palette.type_text("tab");
     assert_eq!(selected(&palette), Some("new_tab"));
-    assert_eq!(palette.chosen(), Some(Command::NewTab));
+    assert_eq!(chosen(&palette), Some(Command::NewTab));
     assert_eq!(
         names(&palette)[..4],
         ["new_tab", "next_tab", "close_tab", "previous_tab"]
@@ -720,7 +728,8 @@ fn assert_sound(palette: &Palette) {
         return;
     }
     assert!(palette.selected < listed);
-    let chosen = palette.entries[palette.listed[palette.selected].entry].command;
+    let chosen = palette.listed[palette.selected].entry;
+    assert!(chosen < palette.entries.len());
     assert_eq!(palette.chosen(), Some(chosen));
     if palette.height > 0 {
         assert_eq!(rows.iter().filter(|row| row.selected).count(), 1);

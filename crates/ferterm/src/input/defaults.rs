@@ -91,8 +91,10 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
 
     // Recording, where vim records: its `q q` starts recording what is
     // typed, into the register `q`. Twice, to stop as well: one `q` struck
-    // by accident then leaves no file behind.
+    // by accident then leaves no file behind. `Q` plays what was recorded
+    // last in Neovim, and here lists what there is to play.
     (NORMAL, "q q",              "toggle_recording"),
+    (NORMAL, "Q",                "play_recording"),
 
     // Where vim has its command line.
     (CURSOR, ":",                "command_palette"),
@@ -431,6 +433,15 @@ mod tests {
         // In insert mode the plain chord is still the shell's, to search
         // its history with.
         assert_unbound(Mode::Insert, &["ctrl+r", "q"]);
+    }
+
+    /// The recordings are listed from normal mode alone. In insert mode
+    /// the way to the list is the one to every command, the palette.
+    #[test]
+    fn the_recordings_are_listed_from_normal_mode() {
+        assert_bound(Mode::Normal, &[("Q", Command::PlayRecording)]);
+        assert_unbound(Mode::Visual, &["Q"]);
+        assert_unbound(Mode::Insert, &["Q", "ctrl+shift+q"]);
     }
 
     /// The list of commands is how the others are found, so it is on the

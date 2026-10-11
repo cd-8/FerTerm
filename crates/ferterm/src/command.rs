@@ -139,6 +139,9 @@ pub enum Command {
     /// Start recording what the focused pane shows from now on, to a new
     /// file, or stop the recording that is being made of it.
     ToggleRecording,
+    /// List the recordings there are, to choose one by typing and play it
+    /// in a tab of its own.
+    PlayRecording,
 
     /// Divide the focused pane and start a shell in the new half.
     Split(Axis),
@@ -233,6 +236,7 @@ command_names! {
     "hint_open"             => Hint(HintAction::Open),
 
     "toggle_recording"      => ToggleRecording,
+    "play_recording"        => PlayRecording,
 
     "split_horizontal"      => Split(Axis::Horizontal),
     "split_vertical"        => Split(Axis::Vertical),
@@ -305,6 +309,7 @@ impl Command {
             Hint(HintAction::Open) => "Label web addresses to open one of them in the browser",
 
             ToggleRecording => "Record what the focused pane shows to a file, or stop",
+            PlayRecording => "Play a recording chosen from a list, in a new tab",
 
             Split(Axis::Horizontal) => "Split the pane in two, the new one below",
             Split(Axis::Vertical) => "Split the pane in two, the new one on the right",
@@ -434,6 +439,7 @@ mod tests {
                 "hint_copy",
                 "hint_open",
                 "toggle_recording",
+                "play_recording",
                 "split_horizontal",
                 "split_vertical",
                 "focus_pane_left",

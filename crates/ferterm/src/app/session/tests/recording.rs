@@ -20,7 +20,7 @@ fn recording_session() -> (Session, Shells, TempDir) {
     recording_session_in(GRID)
 }
 
-fn recording_session_in(grid: Size) -> (Session, Shells, TempDir) {
+pub(super) fn recording_session_in(grid: Size) -> (Session, Shells, TempDir) {
     let dir = TempDir::missing("session");
     let (spawn, shells) = spawner();
     let recordings = dir.recordings();
@@ -48,7 +48,7 @@ fn told(what: &str, dir: &TempDir) -> Vec<String> {
 
 /// Applies output until a notice is up whose first line starts with
 /// `start`, and returns the notice.
-fn wait_for_notice(session: &mut Session, shells: &Shells, start: &str) -> Vec<String> {
+pub(super) fn wait_for_notice(session: &mut Session, shells: &Shells, start: &str) -> Vec<String> {
     let said = |session: &mut Session| {
         let first = notice(session).into_iter().next();
         first.is_some_and(|line| line.starts_with(start))

@@ -21,8 +21,8 @@
 //!
 //! One part of the session has a file of its own:
 //!
-//! - `recording`: what the command that records a pane does, and what a
-//!   tab shows of a recording.
+//! - `recording`: what the commands that record a pane and play a recording
+//!   do, and what a tab shows of a recording.
 //!
 //! # The keyboard and the panes
 //!
@@ -350,6 +350,7 @@ impl Session {
             Command::Palette => self.open_palette(),
 
             Command::ToggleRecording => self.toggle_recording(),
+            Command::PlayRecording => self.choose_recording(),
 
             Command::Split(axis) => self.change(|tabs, new| tabs.split(axis, new)),
             Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
@@ -825,6 +826,10 @@ impl Session {
                 self.notify(vec![what]);
             }
             modal::Outcome::Run(command) => self.execute(command),
+            modal::Outcome::Play(file) => {
+                self.modal = None;
+                self.play(&file);
+            }
         }
         // Whatever it was, the modal may show something else now.
         self.overlay_stale = true;
@@ -850,7 +855,7 @@ impl Session {
             return;
         };
         let bindings = self.keymap.bindings(self.mode());
-        let choosing = Choosing::open(&bindings, pane.terminal());
+        let choosing = Choosing::commands(&bindings, pane.terminal());
         self.modal = Some(Box::new(choosing));
     }
 
@@ -926,6 +931,7 @@ mod tests {
     use std::time::Instant;
 
     mod modal;
+    mod playing;
     mod recording;
 
     const NO_MODS: Mods = Mods::empty();
