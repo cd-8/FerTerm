@@ -13,7 +13,8 @@
 //!   not been opened in a while: 20 milliseconds for them all at best, and
 //!   2.6 seconds at worst. So each platform says which files are worth
 //!   asking (`platform::candidates`). Windows keeps a list to go by, which
-//!   brings a search down to the few files of the family.
+//!   takes a millisecond to read and brings a search down to the few files
+//!   of the family.
 //! - Where there is such a list, a family that is not on it is not looked
 //!   for anywhere else. To be told at once that a family is not installed,
 //!   every time the program starts with a font that is not there, is worth
@@ -436,7 +437,8 @@ mod platform {
     }
 
     /// Every installed font file, whatever the family: those of the system,
-    /// those added for everyone, and those of the user.
+    /// those added for everyone, and those of the user. Nothing is gone by
+    /// here yet that would tell which few of them to ask.
     pub fn candidates(_family: &str) -> Vec<PathBuf> {
         let mut dirs = vec![
             PathBuf::from("/System/Library/Fonts"),
@@ -483,7 +485,8 @@ mod platform {
     }
 
     /// Every installed font file, whatever the family: those that packages
-    /// install, those added for everyone, and those of the user.
+    /// install, those added for everyone, and those of the user. Nothing is
+    /// gone by here yet that would tell which few of them to ask.
     pub fn candidates(_family: &str) -> Vec<PathBuf> {
         let mut dirs = vec![
             PathBuf::from("/usr/share/fonts"),
