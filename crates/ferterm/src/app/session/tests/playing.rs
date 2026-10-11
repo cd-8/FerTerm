@@ -106,7 +106,7 @@ fn the_key_of_normal_mode_lists_the_recordings_and_the_chosen_one_plays_in_a_new
     ];
     let (mut session, shells, _dir) = session_with(GRID, &recordings);
     session.execute(TO_NORMAL);
-    press(&mut session, "Q");
+    press(&mut session, "r");
     // Over the pane, the newest first and selected, each with its size and
     // its age. The mode beneath is what it was, and what is typed is text.
     let rows = patches(&mut session);
@@ -191,7 +191,7 @@ fn the_command_lists_the_recordings_from_every_mode_and_from_the_palette() {
     press(&mut session, "esc");
 
     session.execute(Command::EnterMode(Mode::Visual));
-    press(&mut session, "Q");
+    press(&mut session, "r");
     assert!(nothing_is_up(&mut session));
     session.execute(PLAY);
     assert_eq!(listed(&mut session), ["demo.cast"]);
@@ -211,7 +211,7 @@ fn with_no_recordings_to_list_a_notice_says_so() {
 
     let (mut session, _shells, dir) = session_with(GRID, &[]);
     session.execute(TO_NORMAL);
-    press(&mut session, "Q");
+    press(&mut session, "r");
     let none = [format!("there are no recordings in {}", dir.0.display())];
     assert_eq!(notice(&mut session), none);
     assert!(nothing_is_up(&mut session));
@@ -219,7 +219,7 @@ fn with_no_recordings_to_list_a_notice_says_so() {
     assert!(!dir.0.exists());
     // Files that are not recordings by their names are not listed.
     dir.write("notes.txt", "x");
-    press(&mut session, "Q");
+    press(&mut session, "r");
     assert_eq!(notice(&mut session), none);
     close(session);
 }

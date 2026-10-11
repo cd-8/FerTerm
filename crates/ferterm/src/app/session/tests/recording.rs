@@ -106,18 +106,16 @@ fn the_chord_of_insert_mode_starts_a_recording_and_stops_it() {
 }
 
 #[test]
-fn the_keys_of_normal_mode_start_a_recording_and_stop_it() {
+fn the_key_of_normal_mode_starts_a_recording_and_stops_it() {
     let (mut session, shells, dir) = recording_session();
     session.execute(TO_NORMAL);
-    // One `q` is half of the keys, and does nothing.
-    press(&mut session, "q");
     assert!(!dir.0.exists());
-    press(&mut session, "q");
+    press(&mut session, "R");
     assert_eq!(notice(&mut session), told("recording to", &dir));
     assert_eq!(session.mode(), Mode::Normal);
     assert_eq!(session.title(), format!("{MARK} 1 KB FerTerm [NORMAL]"));
 
-    press(&mut session, "q q");
+    press(&mut session, "R");
     assert_eq!(session.title(), "FerTerm [NORMAL]");
     wait_for_notice(&mut session, &shells, "recorded ");
     assert_eq!(session.mode(), Mode::Normal);
@@ -131,7 +129,7 @@ fn the_command_records_from_visual_mode_and_from_the_palette() {
     // No keys of visual mode run it, and the command does what it does
     // anywhere: the selection stays.
     session.execute(Command::EnterMode(Mode::Visual));
-    press(&mut session, "q q");
+    press(&mut session, "R ctrl+shift+r");
     assert!(!dir.0.exists());
     session.execute(RECORD);
     assert_eq!(notice(&mut session), told("recording to", &dir));

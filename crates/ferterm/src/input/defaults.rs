@@ -89,12 +89,13 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (NORMAL, "f",                "hint_copy"),
     (NORMAL, "F",                "hint_open"),
 
-    // Recording, where vim records: its `q q` starts recording what is
-    // typed, into the register `q`. Twice, to stop as well: one `q` struck
-    // by accident then leaves no file behind. `Q` plays what was recorded
-    // last in Neovim, and here lists what there is to play.
-    (NORMAL, "q q",              "toggle_recording"),
-    (NORMAL, "Q",                "play_recording"),
+    // Recording and replaying, on the letter they share. Recording makes a
+    // file, so it is the one that takes Shift, which is also the letter of
+    // its chord in insert mode. Each is one key and no new prefix: keys of
+    // two presses would be in the way of a binding that a user has made
+    // for the first of them.
+    (NORMAL, "R",                "toggle_recording"),
+    (NORMAL, "r",                "play_recording"),
 
     // Where vim has its command line.
     (CURSOR, ":",                "command_palette"),
@@ -421,27 +422,44 @@ mod tests {
         );
     }
 
-    /// Recording is on vim's keys for it in normal mode, and on a chord
-    /// where the keys are the shell's. One `q` alone runs nothing.
+    /// Recording is on one key in normal mode, and on a chord with the
+    /// same letter where the keys are the shell's.
     #[test]
     fn recording_is_toggled_from_normal_mode_and_from_insert_mode() {
-        assert_bound(Mode::Normal, &[("q q", Command::ToggleRecording)]);
+        assert_bound(Mode::Normal, &[("R", Command::ToggleRecording)]);
         assert_bound(Mode::Insert, &[("ctrl+shift+r", Command::ToggleRecording)]);
-        // A selection is not what is recorded, and `q` is not bound there.
-        assert_unbound(Mode::Visual, &["q", "ctrl+shift+r"]);
+        // A selection is not what is recorded, and nothing is bound there.
+        assert_unbound(Mode::Visual, &["R", "ctrl+shift+r"]);
         assert_unbound(Mode::Normal, &["ctrl+shift+r"]);
         // In insert mode the plain chord is still the shell's, to search
-        // its history with.
-        assert_unbound(Mode::Insert, &["ctrl+r", "q"]);
+        // its history with, and so is the letter.
+        assert_unbound(Mode::Insert, &["ctrl+r", "R"]);
     }
 
     /// The recordings are listed from normal mode alone. In insert mode
     /// the way to the list is the one to every command, the palette.
     #[test]
     fn the_recordings_are_listed_from_normal_mode() {
-        assert_bound(Mode::Normal, &[("Q", Command::PlayRecording)]);
-        assert_unbound(Mode::Visual, &["Q"]);
-        assert_unbound(Mode::Insert, &["Q", "ctrl+shift+q"]);
+        assert_bound(Mode::Normal, &[("r", Command::PlayRecording)]);
+        assert_unbound(Mode::Visual, &["r"]);
+        assert_unbound(Mode::Insert, &["r", "ctrl+r"]);
+    }
+
+    /// A binding that a user has made for one key is refused when the
+    /// built-in ones have a sequence that starts with that key. So what
+    /// was added for recording starts no sequence: the prefixes are the
+    /// three there were.
+    #[test]
+    fn the_keys_for_recording_are_in_the_way_of_no_single_key() {
+        let keymap = Keymap::default();
+        let mut prefixes: Vec<String> = keymap
+            .bindings(Mode::Normal)
+            .into_iter()
+            .filter_map(|(keys, _)| Some(keys.split_once(' ')?.0.to_owned()))
+            .collect();
+        prefixes.sort();
+        prefixes.dedup();
+        assert_eq!(prefixes, ["Z", "ctrl+w", "g"]);
     }
 
     /// The list of commands is how the others are found, so it is on the
@@ -481,6 +499,8 @@ mod tests {
             Mode::Normal,
             &[
                 "x",
+                "q",
+                "Q",
                 "s",
                 "t",
                 "T",
@@ -496,7 +516,7 @@ mod tests {
     #[test]
     fn esc_backs_out_of_a_half_typed_sequence() {
         let mut keymap = Keymap::default();
-        for prefix in ["ctrl+w", "g", "Z", "q"] {
+        for prefix in ["ctrl+w", "g", "Z"] {
             assert_eq!(
                 keymap.feed(Mode::Normal, prefix.parse().unwrap()),
                 Outcome::Pending
