@@ -120,7 +120,8 @@ struct Wake(PaneId);
 /// the program cannot start: no font, no window, or a shell that cannot be
 /// run.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
-    let shell = args::shell(args).map_err(|error| error.to_string())?;
+    let args = args::parse(args).map_err(|error| error.to_string())?;
+    let shell = args.shell.unwrap_or_else(Shell::platform_default);
     let waker = Waker::default();
     // Before anything else, so that it has the whole time the window takes
     // to open to start in.
