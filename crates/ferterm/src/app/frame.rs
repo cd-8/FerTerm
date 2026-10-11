@@ -339,14 +339,16 @@ impl Frame {
     }
 
     /// What the place at (x, y) of the picture is for: an edge of the
-    /// window, a part of the strip, or the terminal. `None` for a place
-    /// outside the picture.
+    /// window, a part of the strip, a pane, or what is between the panes.
+    /// `None` for a place outside the picture.
     ///
     /// The strip is asked as it has been set, with its title or its tabs,
-    /// whether or not that has been drawn yet.
+    /// whether or not that has been drawn yet. The panes are those of the
+    /// last draw, where it put them: what is pointed at is the picture.
     pub fn target_at(&self, x: f64, y: f64) -> Option<Target> {
         let strip = |x, y| self.strip.part_at(x, y);
-        self.layout.target_at(x, y, self.maximized, strip)
+        let panes = self.panes.iter().map(|shown| (shown.id(), shown.area()));
+        self.layout.target_at(x, y, self.maximized, strip, panes)
     }
 
     /// Brings the picture in `pixels` up to date with the strip as it has
@@ -2399,7 +2401,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_place_in_the_picture_is_an_edge_a_part_of_the_strip_or_the_terminal() {
+    fn a_place_in_the_picture_is_an_edge_a_part_of_the_strip_or_below_it() {
         let Some((mut frame, _)) = frame_of(Size::new(60, 6)) else {
             return;
         };
@@ -2408,7 +2410,7 @@ pub(super) mod tests {
         let close = Some(Target::Strip(Part::Button(Button::Close)));
         assert_eq!(at(&frame, 200, 16), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(&frame, right - 20, 16), close);
-        assert_eq!(at(&frame, 200, 100), Some(Target::Terminal));
+        assert_eq!(at(&frame, 200, 100), Some(Target::Between));
         assert_eq!(at(&frame, right, 0), Some(Target::Edge(Edge::TopRight)));
         assert_eq!(at(&frame, 200, bottom), Some(Target::Edge(Edge::Bottom)));
         assert_eq!(at(&frame, right + 1, 16), None);
@@ -2417,7 +2419,7 @@ pub(super) mod tests {
         // A maximised window has no edges.
         frame.set_maximized(true);
         assert_eq!(at(&frame, right, 0), close);
-        assert_eq!(at(&frame, 200, bottom), Some(Target::Terminal));
+        assert_eq!(at(&frame, 200, bottom), Some(Target::Between));
         frame.set_maximized(false);
         assert_eq!(at(&frame, right, 0), Some(Target::Edge(Edge::TopRight)));
 
@@ -2429,7 +2431,7 @@ pub(super) mod tests {
         frame.set_scale(2.0).unwrap();
         assert_eq!(at(&frame, 380, 50), close);
         assert_eq!(at(&frame, 110, 63), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(&frame, 110, 64), Some(Target::Terminal));
+        assert_eq!(at(&frame, 110, 64), Some(Target::Between));
 
         // What is in the strip is where the strip has it, from the moment
         // it is told and before any of it is drawn: the button for a new
@@ -2444,7 +2446,7 @@ pub(super) mod tests {
         assert_eq!(at(&frame, 479, 31), button(Button::Tab(2)));
         assert_eq!(at(&frame, 480, 16), button(Button::NewTab));
         assert_eq!(at(&frame, 512, 16), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(&frame, 479, 32), Some(Target::Terminal));
+        assert_eq!(at(&frame, 479, 32), Some(Target::Between));
         // An edge comes before a tab as before anything else.
         assert_eq!(at(&frame, 200, 2), Some(Target::Edge(Edge::Top)));
         frame.set_tabs(["one"], 0);

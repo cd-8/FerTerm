@@ -825,6 +825,66 @@ fn a_pane_stays_out_of_the_space_around_the_grid_wherever_its_area_is() {
     }
 }
 
+/// What the place in the middle of the cell at (`col`, `row`) of the grid
+/// is for.
+fn target_in(frame: &Screen, col: u16, row: u16) -> Option<Target> {
+    let cell = frame.layout.cells(Area::new(col, row, 1, 1));
+    let x = f64::from(cell.left) + f64::from(cell.width) / 2.0;
+    let y = f64::from(cell.top) + f64::from(cell.height) / 2.0;
+    frame.target_at(x, y)
+}
+
+#[test]
+fn a_place_is_the_panes_that_the_last_draw_put_there() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let pane = |id: u32| Some(Target::Pane(PaneId(id)));
+    // Until something is drawn, no pane is anywhere.
+    assert_eq!(target_in(&frame, 0, 0), Some(Target::Between));
+
+    let mut tiles = quarters();
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    for tile in &tiles {
+        // The corners of each quarter, whichever has the keyboard.
+        let (left, top) = (tile.area.col, tile.area.row);
+        let (right, bottom) = (left + tile.area.cols - 1, top + tile.area.rows - 1);
+        for (col, row) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+            let found = target_in(&frame, col, row);
+            assert_eq!(found, Some(Target::Pane(tile.id)), "({col}, {row})");
+        }
+    }
+    // The cells that the lines between them run through are no pane's.
+    for (col, row) in [(20, 0), (20, 4), (20, 8), (0, 4), (19, 4), (21, 4), (40, 4)] {
+        let found = target_in(&frame, col, row);
+        assert_eq!(found, Some(Target::Between), "({col}, {row})");
+    }
+    // The space around the grid goes with the pane beside it, and the
+    // strip is no pane's.
+    let below_strip = f64::from(frame.layout.strip_height());
+    assert_eq!(frame.target_at(100.0, below_strip), pane(1));
+    let last_row = f64::from(frame.layout.row_top(8));
+    assert_eq!(frame.target_at(6.0, last_row), pane(3));
+    let grip = Some(Target::Strip(Part::Grip));
+    assert_eq!(frame.target_at(100.0, below_strip - 1.0), grip);
+
+    // Other panes are asked about, and the picture still shows these.
+    let mut halves = [Tile::new(7, LEFT), Tile::new(8, RIGHT)];
+    assert!(scene_is_stale(&frame, &halves, &[DOWN]));
+    assert_eq!(target_in(&frame, 0, 8), pane(3));
+    // Drawn, the places are theirs, and so are the cells that were a
+    // line's until then.
+    draw_scene(&mut frame, &mut halves, &[DOWN]);
+    assert_eq!(target_in(&frame, 0, 8), pane(7));
+    assert_eq!(target_in(&frame, 19, 4), pane(7));
+    assert_eq!(target_in(&frame, 40, 0), pane(8));
+    assert_eq!(target_in(&frame, 20, 4), Some(Target::Between));
+    // A pane that is drawn no more is nowhere.
+    draw_scene(&mut frame, &mut halves[..1], &[]);
+    assert_eq!(target_in(&frame, 0, 8), pane(7));
+    assert_eq!(target_in(&frame, 40, 0), Some(Target::Between));
+}
+
 #[test]
 fn panes_that_make_no_sense_together_are_survived() {
     let Some((mut frame, _)) = frame_of(GRID) else {

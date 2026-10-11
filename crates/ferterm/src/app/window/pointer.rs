@@ -99,7 +99,7 @@ impl Pointer {
                 }
             }
             Target::Edge(edge) => Some(Action::Resize(edge)),
-            Target::Terminal => None,
+            Target::Pane(_) | Target::Between => None,
         }
     }
 
@@ -143,6 +143,7 @@ impl Pointer {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::pane::PaneId;
     use super::*;
 
     const MINIMIZE: Option<Target> = Some(Target::Strip(Part::Button(Button::Minimize)));
@@ -150,7 +151,8 @@ mod tests {
     const CLOSE: Option<Target> = Some(Target::Strip(Part::Button(Button::Close)));
     const NEW_TAB: Option<Target> = Some(Target::Strip(Part::Button(Button::NewTab)));
     const GRIP: Option<Target> = Some(Target::Strip(Part::Grip));
-    const TERMINAL: Option<Target> = Some(Target::Terminal);
+    const PANE: Option<Target> = Some(Target::Pane(PaneId(3)));
+    const BETWEEN: Option<Target> = Some(Target::Between);
     const OUTSIDE: Option<Target> = None;
 
     fn tab(index: usize) -> Option<Target> {
@@ -186,7 +188,7 @@ mod tests {
             pointer.moved(target);
             assert_eq!(pointer.marked(), Some((button, Look::Hover)));
         }
-        for elsewhere in [GRIP, TERMINAL, edge(Edge::Top), OUTSIDE] {
+        for elsewhere in [GRIP, PANE, BETWEEN, edge(Edge::Top), OUTSIDE] {
             pointer.moved(CLOSE);
             pointer.moved(elsewhere);
             assert_eq!(pointer.marked(), None, "over {elsewhere:?}");
@@ -236,7 +238,7 @@ mod tests {
     fn a_press_on_one_tab_let_go_of_on_another_selects_neither() {
         let (mut pointer, now) = pointer_over(tab(1));
         pointer.pressed(now, HERE);
-        for elsewhere in [tab(0), tab(2), NEW_TAB, GRIP, CLOSE, TERMINAL, OUTSIDE] {
+        for elsewhere in [tab(0), tab(2), NEW_TAB, GRIP, CLOSE, PANE, BETWEEN, OUTSIDE] {
             // No other tab lights up while this one is held.
             pointer.moved(elsewhere);
             assert_eq!(pointer.marked(), None, "over {elsewhere:?}");
@@ -274,7 +276,7 @@ mod tests {
 
     #[test]
     fn a_click_is_called_off_by_letting_go_elsewhere() {
-        for elsewhere in [MAXIMIZE, GRIP, TERMINAL, edge(Edge::Right), OUTSIDE] {
+        for elsewhere in [MAXIMIZE, GRIP, PANE, BETWEEN, edge(Edge::Right), OUTSIDE] {
             let (mut pointer, now) = pointer_over(CLOSE);
             pointer.pressed(now, HERE);
             pointer.moved(elsewhere);
@@ -357,7 +359,7 @@ mod tests {
 
     #[test]
     fn a_press_elsewhere_in_between_breaks_a_double_click() {
-        for elsewhere in [CLOSE, TERMINAL, edge(Edge::Top), OUTSIDE] {
+        for elsewhere in [CLOSE, PANE, BETWEEN, edge(Edge::Top), OUTSIDE] {
             let (mut pointer, now) = pointer_over(GRIP);
             pointer.pressed(now, HERE);
             pointer.moved(elsewhere);
@@ -400,15 +402,15 @@ mod tests {
             assert_eq!(again, Some(Action::Resize(side)));
         }
         let (mut pointer, _) = pointer_over(edge(Edge::Left));
-        for elsewhere in [GRIP, CLOSE, TERMINAL, OUTSIDE] {
+        for elsewhere in [GRIP, CLOSE, PANE, BETWEEN, OUTSIDE] {
             pointer.moved(elsewhere);
             assert_eq!(pointer.edge(), None, "over {elsewhere:?}");
         }
     }
 
     #[test]
-    fn the_terminal_and_the_outside_take_no_presses() {
-        for nowhere in [TERMINAL, OUTSIDE] {
+    fn what_is_below_the_strip_and_the_outside_take_no_presses() {
+        for nowhere in [PANE, BETWEEN, OUTSIDE] {
             let (mut pointer, now) = pointer_over(nowhere);
             assert_eq!(pointer.pressed(now, HERE), None);
             assert_eq!(pointer.marked(), None);
