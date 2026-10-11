@@ -36,9 +36,22 @@
 //!
 //! Typing, pasting, copying, searching and scrolling all act on the pane
 //! with the focus. The font size is the window's, one for all panes.
+//!
+//! # Notices
+//!
+//! What the program has to tell the user, such as what was wrong with the
+//! config file, is shown as a notice: a few lines over the bottom rows of
+//! the pane with the focus ([`Session::notify`]). It is in nobody's way
+//! there when a window opens, with the shell's prompt at the top.
+//!
+//! A notice stays until the next key press, and that press is not used up
+//! by taking it down: it does what it would have done without a notice. So
+//! nothing that is typed is ever lost to one, also not by somebody who
+//! starts typing before having looked at the window. The price is that a
+//! notice can be gone before it was read. What it said about the config
+//! file is said again at the next start, for as long as it is true.
 
 use std::mem;
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use ferterm_core::{Key, Mods, Size, Terminal};
@@ -51,6 +64,7 @@ use super::panes::{Panes, Spawn};
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
 use crate::command::{Command, Mode, ScrollAmount};
+use crate::config;
 use crate::input::{KeyPress, Keymap, Outcome};
 
 /// What a tab is called until the shell of its focused pane sets a title.
@@ -61,15 +75,16 @@ static NO_OVERLAY: Overlay = Overlay {
     cursor: None,
     highlights: Vec::new(),
     prompt: None,
+    notice: Vec::new(),
 };
 
-/// The font size a session starts with and `ResetFontSize` returns to, in
-/// pixels per em on a display at 100% scale.
-pub const DEFAULT_FONT_PX: f32 = 16.0;
-
-/// The sizes the font size commands stay within, and how far one of them goes.
-const FONT_PX_RANGE: RangeInclusive<f32> = 6.0..=72.0;
+/// How far one of the font size commands goes, in pixels per em on a display
+/// at 100% scale. They stay within the sizes that text can be set to.
 const FONT_PX_STEP: f32 = 1.0;
+
+/// How many lines a notice has at most. A few are read at a glance, and
+/// leave most of a window of any size to the shell.
+const NOTICE_LINES: usize = 6;
 
 /// The tabs of a window with a shell in every pane, and the state of the
 /// keyboard in front of them.
@@ -91,6 +106,8 @@ pub struct Session {
     /// its search. `None` in insert mode: the mode is told by what is here,
     /// so the two cannot disagree.
     normal: Option<Normal>,
+    /// The lines of the notice that is up. None when there is no notice.
+    notice: Vec<String>,
     /// What the window shows over the focused pane, as last worked out.
     overlay: Overlay,
     /// Something `overlay` depends on may have changed since then.
@@ -99,7 +116,10 @@ pub struct Session {
     titles: Vec<String>,
     /// Something `titles` depends on may have changed since then.
     titles_stale: bool,
+    /// The font size the user has chosen, and the one `ResetFontSize`
+    /// returns to, both in pixels per em on a display at 100% scale.
     font_px: f32,
+    usual_font_px: f32,
     /// The user asked to quit.
     quit: bool,
 }
@@ -107,13 +127,16 @@ pub struct Session {
 impl Session {
     /// A session of one tab with one pane, in a window that has `grid`
     /// cells for its panes. `spawn` starts the shell of that pane, as it
-    /// will that of every pane to come. The session is in insert mode and
-    /// has the built-in bindings.
+    /// will that of every pane to come. The session is in insert mode.
+    ///
+    /// `keymap` holds the bindings the keys are matched against. `font_px`
+    /// is the font size the session starts with and `ResetFontSize` returns
+    /// to, in pixels per em on a display at 100% scale.
     ///
     /// # Errors
     ///
     /// Returns the message of `spawn` if the first shell cannot be started.
-    pub fn new(grid: Size, spawn: Spawn) -> Result<Session, String> {
+    pub fn new(grid: Size, spawn: Spawn, keymap: Keymap, font_px: f32) -> Result<Session, String> {
         let mut panes = Panes::new(spawn);
         let first = panes.start(grid)?;
         let mut session = Session {
@@ -121,17 +144,38 @@ impl Session {
             panes,
             grid,
             separators: Vec::new(),
-            keymap: Keymap::default(),
+            keymap,
             normal: None,
+            notice: Vec::new(),
             overlay: Overlay::default(),
             overlay_stale: false,
             titles: Vec::new(),
             titles_stale: true,
-            font_px: DEFAULT_FONT_PX,
+            font_px,
+            usual_font_px: font_px,
             quit: false,
         };
         session.lay_out();
         Ok(session)
+    }
+
+    /// Shows `lines` as a notice over the bottom rows of the pane with the
+    /// focus, in place of the notice that is up, if one is. It stays until
+    /// the next key press or typed text, and follows the focus meanwhile.
+    /// No lines is no notice.
+    ///
+    /// A notice is a few lines. Of more than it can have, the first are
+    /// shown, and in place of the rest one line that says how many more
+    /// there are. A line longer than the pane is wide is cut short where it
+    /// is drawn.
+    pub fn notify(&mut self, mut lines: Vec<String>) {
+        if lines.len() > NOTICE_LINES {
+            let more = lines.len() - (NOTICE_LINES - 1);
+            lines.truncate(NOTICE_LINES - 1);
+            lines.push(format!("and {more} more"));
+        }
+        self.notice = lines;
+        self.overlay_stale = true;
     }
 
     /// Takes a key press. A press that completes a binding runs its command
@@ -142,9 +186,13 @@ impl Session {
     /// While a search is being typed, every press belongs to its prompt and
     /// the bindings are not looked at.
     ///
+    /// A notice that is up goes away with the press, which then does what
+    /// it would have done anyway.
+    ///
     /// `key` and `mods` are a press as the core defines one: a character has
     /// Shift applied and `mods` still reports Shift.
     pub fn key_press(&mut self, key: Key, mods: Mods) {
+        self.drop_notice();
         if self.normal.as_ref().is_some_and(Normal::is_prompting) {
             self.browse(|normal, terminal| normal.prompt_key(key, mods, terminal));
             return;
@@ -165,8 +213,10 @@ impl Session {
     /// Takes text that was not typed as one key press, such as what an input
     /// method commits. It reaches the shell of the focused pane in insert
     /// mode and the prompt while a search is being typed, and nothing
-    /// otherwise; bindings are never matched against it.
+    /// otherwise; bindings are never matched against it. Like a key press,
+    /// it takes down a notice that is up.
     pub fn type_text(&mut self, text: &str) {
+        self.drop_notice();
         match self.focus() {
             Some((pane, None)) => pane.send_text(text),
             _ => self.browse(|normal, _| normal.prompt_text(text)),
@@ -225,7 +275,7 @@ impl Session {
 
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
-            Command::ResetFontSize => self.set_font_px(DEFAULT_FONT_PX),
+            Command::ResetFontSize => self.set_font_px(self.usual_font_px),
 
             Command::Quit => self.quit = true,
         }
@@ -345,14 +395,15 @@ impl Session {
     }
 
     /// What the window should show over the focused pane: the cursor of
-    /// normal mode, the selection, the matches of a search and its prompt.
-    /// Nothing in insert mode.
+    /// normal mode, the selection, the matches of a search and its prompt,
+    /// of which there are none in insert mode, and in any mode the notice
+    /// that is up.
     ///
     /// This is cheap to ask for after every event. The overlay is worked
     /// out again only once something it depends on has changed, which is a
     /// command, a key press in the prompt, output from the pane's shell, a
-    /// resize or the focus moving; otherwise the one from before is handed
-    /// out as it is.
+    /// resize, the focus moving or a notice that comes or goes; otherwise
+    /// the one from before is handed out as it is.
     pub fn overlay(&mut self) -> &Overlay {
         if mem::take(&mut self.overlay_stale) {
             let pane = self.tabs.focused().and_then(|pane| self.panes.get(pane));
@@ -360,6 +411,7 @@ impl Session {
                 (Some(normal), Some(pane)) => normal.overlay(pane.terminal(), &mut self.overlay),
                 _ => self.overlay = Overlay::default(),
             }
+            self.overlay.notice.clone_from(&self.notice);
         }
         &self.overlay
     }
@@ -533,6 +585,14 @@ impl Session {
         self.separators.extend(lines);
     }
 
+    /// Takes down the notice that is up, if one is.
+    fn drop_notice(&mut self) {
+        if !self.notice.is_empty() {
+            self.notice.clear();
+            self.overlay_stale = true;
+        }
+    }
+
     /// The pane the keyboard is for, and with it what normal mode has
     /// there, which is `None` in insert mode: each is changed in view of
     /// the other. No pane at all only once the last one has closed.
@@ -648,7 +708,8 @@ impl Session {
     }
 
     fn set_font_px(&mut self, font_px: f32) {
-        self.font_px = font_px.clamp(*FONT_PX_RANGE.start(), *FONT_PX_RANGE.end());
+        let sizes = config::Font::SIZES;
+        self.font_px = font_px.clamp(*sizes.start(), *sizes.end());
     }
 }
 
@@ -672,8 +733,13 @@ mod tests {
     /// ten cells across and three down.
     const SMALL: Size = Size::new(21, 7);
 
-    /// A session with `cmd.exe` in its one pane, and what its panes are
-    /// started with.
+    /// The font size the sessions of these tests start with.
+    const FONT_PX: f32 = 16.0;
+
+    const TO_NORMAL: Command = Command::EnterMode(Mode::Normal);
+
+    /// A session with `cmd.exe` in its one pane and the built-in bindings,
+    /// and what its panes are started with.
     fn session() -> (Session, Shells) {
         session_in(GRID)
     }
@@ -681,7 +747,8 @@ mod tests {
     /// As `session`, in a window with `grid` cells for its panes.
     fn session_in(grid: Size) -> (Session, Shells) {
         let (spawn, shells) = spawner();
-        (Session::new(grid, spawn).unwrap(), shells)
+        let session = Session::new(grid, spawn, Keymap::default(), FONT_PX);
+        (session.unwrap(), shells)
     }
 
     /// The pane the keyboard is for.
@@ -1267,7 +1334,7 @@ mod tests {
         assert_eq!(session.overlay().prompt.as_deref(), Some("/ivgGZZ"));
         assert_eq!(session.mode(), Mode::Normal);
         assert!(!session.is_over());
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX);
+        assert_eq!(session.font_px(), FONT_PX);
         // And so is text from an input method.
         session.type_text("né");
         assert_eq!(session.overlay().prompt.as_deref(), Some("/ivgGZZné"));
@@ -1440,29 +1507,82 @@ mod tests {
     #[test]
     fn font_size_commands_step_within_a_range_and_reset() {
         let (mut session, _shells) = session();
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX);
+        assert_eq!(session.font_px(), FONT_PX);
         session.execute(Command::IncreaseFontSize);
         session.execute(Command::IncreaseFontSize);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX + 2.0);
+        assert_eq!(session.font_px(), FONT_PX + 2.0);
         session.execute(Command::DecreaseFontSize);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX + 1.0);
+        assert_eq!(session.font_px(), FONT_PX + 1.0);
         session.execute(Command::ResetFontSize);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX);
+        assert_eq!(session.font_px(), FONT_PX);
 
+        // The sizes that text can be set to in the config file.
         for _ in 0..200 {
             session.execute(Command::IncreaseFontSize);
         }
-        assert_eq!(session.font_px(), *FONT_PX_RANGE.end());
+        assert_eq!(session.font_px(), 72.0);
+        assert_eq!(session.font_px(), *config::Font::SIZES.end());
         for _ in 0..200 {
             session.execute(Command::DecreaseFontSize);
         }
-        assert_eq!(session.font_px(), *FONT_PX_RANGE.start());
+        assert_eq!(session.font_px(), 6.0);
+        assert_eq!(session.font_px(), *config::Font::SIZES.start());
 
         // The keys for them work in every mode.
         session.key_press(Key::Char('0'), Mods::CTRL);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX);
+        assert_eq!(session.font_px(), FONT_PX);
         session.key_press(Key::Char('='), Mods::CTRL);
-        assert_eq!(session.font_px(), DEFAULT_FONT_PX + 1.0);
+        assert_eq!(session.font_px(), FONT_PX + 1.0);
+        close(session);
+    }
+
+    #[test]
+    fn the_font_size_a_session_is_given_is_the_one_it_starts_with_and_resets_to() {
+        let (spawn, _shells) = spawner();
+        let mut session = Session::new(GRID, spawn, Keymap::default(), 21.5).unwrap();
+        assert_eq!(session.font_px(), 21.5);
+        session.execute(Command::DecreaseFontSize);
+        session.execute(Command::DecreaseFontSize);
+        assert_eq!(session.font_px(), 19.5);
+        session.execute(Command::ResetFontSize);
+        assert_eq!(session.font_px(), 21.5);
+
+        // The limits are the same wherever it starts.
+        for _ in 0..200 {
+            session.execute(Command::IncreaseFontSize);
+        }
+        assert_eq!(session.font_px(), 72.0);
+        session.execute(Command::ResetFontSize);
+        assert_eq!(session.font_px(), 21.5);
+        close(session);
+    }
+
+    #[test]
+    fn the_keys_run_what_the_keymap_a_session_is_given_binds() {
+        let mut keymap = Keymap::new();
+        keymap
+            .bind(Mode::Insert, "ctrl+t", Command::NewTab)
+            .unwrap();
+        keymap.bind(Mode::Insert, "f2 n", TO_NORMAL).unwrap();
+        keymap.bind(Mode::Normal, "q", Command::Quit).unwrap();
+        let (spawn, _shells) = spawner();
+        let mut session = Session::new(SMALL, spawn, keymap, FONT_PX).unwrap();
+
+        press(&mut session, "ctrl+t");
+        assert_eq!(session.tab_titles().len(), 2);
+        // What only the built-in bindings bind is a key like any other,
+        // which in insert mode is the shell's.
+        press(&mut session, "ctrl+shift+space ctrl+=");
+        assert_eq!(session.mode(), Mode::Insert);
+        assert_eq!(session.font_px(), FONT_PX);
+
+        press(&mut session, "f2 n");
+        assert_eq!(session.mode(), Mode::Normal);
+        press(&mut session, "i j g g Z Z");
+        assert_eq!(session.mode(), Mode::Normal);
+        assert!(!session.is_over());
+        press(&mut session, "q");
+        assert!(session.is_over());
         close(session);
     }
 
@@ -1484,6 +1604,131 @@ mod tests {
         for &command in Command::ALL {
             session.execute(command);
         }
+        close(session);
+    }
+
+    // Notices.
+
+    fn lines<const N: usize>(lines: [&str; N]) -> Vec<String> {
+        lines.map(str::to_owned).to_vec()
+    }
+
+    /// `count` lines, each with its number.
+    fn numbered(count: usize) -> Vec<String> {
+        (1..=count).map(|number| format!("line {number}")).collect()
+    }
+
+    /// The lines of the notice that the window is to show.
+    fn notice(session: &mut Session) -> Vec<String> {
+        session.overlay().notice.clone()
+    }
+
+    #[test]
+    fn a_notice_is_up_until_a_key_is_pressed_and_the_key_is_typed_all_the_same() {
+        let (mut session, shells) = session();
+        assert!(notice(&mut session).is_empty());
+        let said = lines(["In the config file mine.toml:", "line 3: nonsense"]);
+        session.notify(said.clone());
+        assert_eq!(notice(&mut session), said);
+        assert_eq!(session.mode(), Mode::Insert);
+
+        // What the shell prints leaves it up, and so does a window of
+        // another size.
+        print(&mut session, "some output\r\n");
+        session.resize(Size::new(60, 20));
+        assert_eq!(notice(&mut session), said);
+
+        // A line typed without a look at the window arrives whole: its
+        // first key takes the notice down and is typed as well.
+        session.key_press(Key::Char('e'), NO_MODS);
+        assert!(notice(&mut session).is_empty());
+        type_line(&mut session, "cho first-key-1");
+        wait_for_line(&mut session, &shells, "first-key-1");
+        close(session);
+    }
+
+    #[test]
+    fn the_key_that_takes_a_notice_down_does_what_it_is_bound_to() {
+        let mut session = scrolled_session();
+        session.notify(lines(["one"]));
+        press(&mut session, "ctrl+shift+space");
+        assert_eq!(session.mode(), Mode::Normal);
+        assert!(notice(&mut session).is_empty());
+
+        // The first key of a sequence takes it down, and the sequence goes
+        // on from there.
+        session.notify(lines(["two"]));
+        press(&mut session, "g");
+        assert!(notice(&mut session).is_empty());
+        press(&mut session, "g");
+        assert_eq!(top_row(&session), "line-0");
+
+        // So does text that is not a key press, wherever it ends up.
+        session.notify(lines(["three"]));
+        session.type_text("x");
+        assert!(notice(&mut session).is_empty());
+        session.notify(lines(["four"]));
+        press(&mut session, "/");
+        assert_eq!(session.overlay().prompt.as_deref(), Some("/"));
+        session.notify(lines(["five"]));
+        assert_eq!(notice(&mut session), ["five"]);
+        session.type_text("x");
+        assert!(notice(&mut session).is_empty());
+        assert_eq!(session.overlay().prompt.as_deref(), Some("/x"));
+        close(session);
+    }
+
+    #[test]
+    fn a_notice_of_many_lines_shows_the_first_and_counts_the_rest() {
+        let (mut session, _shells) = session();
+        session.notify(numbered(NOTICE_LINES));
+        assert_eq!(notice(&mut session), numbered(6));
+
+        session.notify(numbered(7));
+        let mut expected = numbered(5);
+        expected.push("and 2 more".to_owned());
+        assert_eq!(notice(&mut session), expected);
+        session.notify(numbered(40));
+        expected[5] = "and 35 more".to_owned();
+        assert_eq!(notice(&mut session), expected);
+
+        // One notice takes the place of another, and none that of one.
+        session.notify(lines(["only this"]));
+        assert_eq!(notice(&mut session), ["only this"]);
+        session.notify(Vec::new());
+        assert!(notice(&mut session).is_empty());
+        close(session);
+    }
+
+    #[test]
+    fn a_notice_is_over_the_pane_with_the_focus_and_follows_it() {
+        let (mut session, _shells) = three_panes();
+        session.notify(lines(["one"]));
+        // The panes on show, each with how many lines of notice it has.
+        let noticed = |session: &mut Session, active: bool| -> Vec<(u32, usize)> {
+            let panes = session.scene(active).0;
+            panes
+                .map(|(view, _)| (view.id.0, view.overlay.notice.len()))
+                .collect()
+        };
+        assert_eq!(noticed(&mut session, true), [(0, 0), (1, 0), (2, 1)]);
+        // A window that is not the one typed in shows it as well.
+        assert_eq!(noticed(&mut session, false), [(0, 0), (1, 0), (2, 1)]);
+
+        // What no key asked for leaves it up: a command from elsewhere, a
+        // click on a tab. It goes where the focus goes.
+        session.execute(Command::FocusPane(Up));
+        assert_eq!(noticed(&mut session, true), [(0, 0), (1, 1), (2, 0)]);
+        session.execute(Command::NewTab);
+        assert_eq!(noticed(&mut session, true), [(3, 1)]);
+        session.select_tab(0);
+        assert_eq!(noticed(&mut session, true), [(0, 0), (1, 1), (2, 0)]);
+
+        // In normal mode it is shown along with what that mode shows.
+        session.execute(Command::EnterMode(Mode::Visual));
+        let overlay = session.overlay();
+        assert!(overlay.cursor.is_some() && overlay.highlights.len() == 1);
+        assert_eq!(overlay.notice, ["one"]);
         close(session);
     }
 
@@ -1760,7 +2005,7 @@ mod tests {
         // Without a first shell there is no session.
         let (spawn, shells) = spawner();
         shells.fail();
-        let error = Session::new(GRID, spawn)
+        let error = Session::new(GRID, spawn, Keymap::default(), FONT_PX)
             .err()
             .expect("a session without a shell");
         assert!(error.starts_with("cannot start a shell"), "{error}");

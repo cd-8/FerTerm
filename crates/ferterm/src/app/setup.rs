@@ -1,0 +1,1001 @@
+//! What the program is set up with: the command line and the config file,
+//! each setting handed out as what the part of the program it is for is
+//! made of.
+//!
+//! `config` gives the settings as plain values in its own terms, and knows
+//! nothing of the modules they are for. Here they become a theme, a keymap,
+//! fonts and a program to run. What turns out on the way not to be usable
+//! is added to what was wrong with the file itself, so that the user is
+//! told all of it in one place.
+//!
+//! No setting can keep the program from starting. One that cannot be used
+//! is left at its default, with a warning.
+
+use std::path::PathBuf;
+
+use ferterm_core::Size;
+
+use super::args::Args;
+use crate::config::{self, Binding, Colors, Settings, Warning};
+use crate::input::Keymap;
+use crate::pty::Shell;
+use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
+
+/// The keys of the config file that the warnings made here are about, each
+/// as the file's own warnings name it.
+const FONT_FAMILY: &str = "font.family";
+const FONT_FILE: &str = "font.file";
+const SHELL_PROGRAM: &str = "shell.program";
+
+/// The command line and the user's settings, as one account of how the
+/// program is to be set up.
+///
+/// It is asked for each thing in the terms of whichever part of the program
+/// the thing is for. The asking is cheap but for the fonts, which are
+/// looked for and read, so only what the first shell is started with has
+/// to be asked for before that shell is under way.
+pub struct Setup {
+    /// The program the command line asks for.
+    program: Option<Shell>,
+    /// The config file the settings are from. `None` where the user named
+    /// none and the platform has no place for one.
+    file: Option<PathBuf>,
+    settings: Settings,
+    /// What was wrong with the file, and what of it could not be used.
+    warnings: Vec<Warning>,
+}
+
+impl Setup {
+    /// Reads the settings from the config file that the command line names,
+    /// or else from the one at the platform's place for it.
+    ///
+    /// This cannot fail. Whatever is wrong with the file, down to there
+    /// being none, there are settings to start with, and what was wrong is
+    /// in [`Setup::problems`]. A file at the platform's place that is not
+    /// there is nothing wrong; one that the command line names is.
+    pub fn load(args: Args) -> Setup {
+        Setup::read(args, config::default_path)
+    }
+
+    /// As [`Setup::load`], with `default_path` asked for the platform's
+    /// place for the config file, if that comes to be needed.
+    fn read(args: Args, default_path: impl FnOnce() -> Option<PathBuf>) -> Setup {
+        let Args { config, shell } = args;
+        let (file, (settings, warnings)) = match config {
+            Some(named) => {
+                let loaded = config::load_named(&named);
+                (Some(named), loaded)
+            }
+            None => match default_path() {
+                Some(usual) => {
+                    let loaded = config::load(&usual);
+                    (Some(usual), loaded)
+                }
+                None => (None, (Settings::default(), Vec::new())),
+            },
+        };
+        Setup {
+            program: shell,
+            file,
+            settings,
+            warnings,
+        }
+    }
+
+    /// The program to run in every pane: the one the command line asks for.
+    /// Without that it is the one the settings name, with the arguments
+    /// they give it, or the platform's shell with those arguments where
+    /// they name none.
+    pub fn shell(&self) -> Shell {
+        if let Some(asked_for) = &self.program {
+            return asked_for.clone();
+        }
+        let config::Shell { program, args } = &self.settings.shell;
+        let usual = || Shell::platform_default().program;
+        Shell {
+            program: program.as_ref().map_or_else(usual, Into::into),
+            args: args.iter().map(Into::into).collect(),
+            cwd: None,
+        }
+    }
+
+    /// What to run in place of the program of [`Setup::shell`], which could
+    /// not be started: `why` says so, for the user.
+    ///
+    /// A program that the config file names and that cannot be run is a
+    /// mistake in the file like any other. It becomes a warning, and the
+    /// platform's shell is run instead, as it is where the file names no
+    /// program, without the arguments that were for the other one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `why` if the program was not the config file's: then there
+    /// is nothing else to run.
+    pub fn fall_back(&mut self, why: String) -> Result<Shell, String> {
+        if self.program.is_some() || self.settings.shell.program.is_none() {
+            return Err(why);
+        }
+        let message = format!("{why}; the platform's shell is run instead");
+        self.warnings.push(warning(SHELL_PROGRAM, message));
+        Ok(Shell::platform_default())
+    }
+
+    /// The grid a new window is sized for, in cells.
+    pub fn grid(&self) -> Size {
+        self.settings.grid
+    }
+
+    /// How many lines that have scrolled off the top of its screen the
+    /// terminal of each pane keeps.
+    pub fn scrollback(&self) -> usize {
+        self.settings.scrollback
+    }
+
+    /// The size of the terminals' text that a window starts with, in pixels
+    /// per em on a display at 100% scale.
+    pub fn font_px(&self) -> f32 {
+        self.settings.font.size
+    }
+
+    /// The colours everything is drawn in.
+    pub fn theme(&self) -> Theme {
+        theme(&self.settings.colors)
+    }
+
+    /// The fonts all text is drawn in: those of the file the settings name.
+    /// Where they name none, or it cannot be used, they are those of the
+    /// family the settings name, and where there is none of that either,
+    /// the platform's usual monospace family. What the settings name and
+    /// cannot be used becomes a warning.
+    ///
+    /// The fonts are looked for and read here, which takes a millisecond or
+    /// a few. Ask once: clones of what this returns share the files.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if it comes to the platform's usual
+    /// fonts and none of them is installed.
+    pub fn fonts(&mut self) -> Result<Fonts, String> {
+        let config::Font { family, file, .. } = &self.settings.font;
+        let (fonts, unused) = Fonts::find(file.as_deref(), family.as_deref());
+        let UnusedFonts {
+            file: file_unused,
+            family: family_unused,
+        } = unused;
+        let usual = "the platform's monospace font is used instead";
+        if let (Some(file), Some(reason)) = (file, file_unused) {
+            // The family is next in line, if one is named and can be used.
+            let family_used = family.is_some() && family_unused.is_none();
+            let instead = if family_used {
+                "the family is used instead"
+            } else {
+                usual
+            };
+            let message = format!("{}: {reason}; {instead}", file.display());
+            self.warnings.push(warning(FONT_FILE, message));
+        }
+        if let (Some(family), Some(reason)) = (family, family_unused) {
+            let message = format!("{family:?}: {reason}; {usual}");
+            self.warnings.push(warning(FONT_FAMILY, message));
+        }
+        fonts.map_err(|error| format!("cannot find a font: {error}"))
+    }
+
+    /// The built-in key bindings with the changes that the settings make to
+    /// them, as far as they can be made. A change becomes a warning and is
+    /// left out, while the others are still made, when its keys are not
+    /// valid notation, when they would be in the way of another binding or
+    /// that one in theirs, and when keys to unbind are not bound.
+    pub fn keymap(&mut self) -> Keymap {
+        let mut keymap = Keymap::default();
+        for change in &self.settings.keys {
+            let Binding {
+                mode,
+                keys,
+                command,
+                ..
+            } = change;
+            let refused = match command {
+                Some(command) => {
+                    let bound = keymap.bind(*mode, keys, *command);
+                    bound.err().map(|error| error.to_string())
+                }
+                None => match keymap.unbind(*mode, keys) {
+                    Ok(Some(_)) => None,
+                    Ok(None) => Some("these keys are not bound, so nothing is unbound".to_owned()),
+                    Err(error) => Some(error.to_string()),
+                },
+            };
+            if let Some(problem) = refused {
+                self.warnings.push(Warning::binding(change, problem));
+            }
+        }
+        keymap
+    }
+
+    /// What to tell the user about the config file: a first line that names
+    /// the file, and then a line for each warning, in the order of the
+    /// lines of the file they are about. No lines at all when there is
+    /// nothing to tell.
+    ///
+    /// Ask last. Asking for the fonts and the keymap, and falling back to
+    /// another shell, add warnings.
+    pub fn problems(&self) -> Vec<String> {
+        if self.warnings.is_empty() {
+            return Vec::new();
+        }
+        let about = match &self.file {
+            Some(file) => format!("In the config file {}:", file.display()),
+            None => "In the settings:".to_owned(),
+        };
+        // Those about the file as a whole have no line, and come first.
+        let mut warnings: Vec<&Warning> = self.warnings.iter().collect();
+        warnings.sort_by_key(|warning| warning.line);
+        let lines = warnings.into_iter().map(ToString::to_string);
+        std::iter::once(about).chain(lines).collect()
+    }
+}
+
+/// A warning about the setting at `key` that names no line of the file: by
+/// the time a setting is found out here not to be usable, where it was
+/// written is no longer known.
+fn warning(key: &str, message: String) -> Warning {
+    Warning {
+        line: None,
+        key: key.to_owned(),
+        message,
+    }
+}
+
+/// The settings' colours as the theme that everything is drawn in.
+fn theme(colors: &Colors) -> Theme {
+    let rgb = |[red, green, blue]: config::Rgb| Rgb(red, green, blue);
+    Theme {
+        foreground: rgb(colors.foreground),
+        background: rgb(colors.background),
+        cursor: rgb(colors.cursor),
+        ansi: colors.ansi.map(rgb),
+        selection: rgb(colors.selection),
+        search_match: rgb(colors.search_match),
+        current_match: rgb(colors.current_match),
+        strip: rgb(colors.strip),
+        strip_text: rgb(colors.strip_text),
+        close_hover: rgb(colors.close_hover),
+        separator: rgb(colors.separator),
+        accent: rgb(colors.accent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{env, fs, process};
+
+    use ferterm_core::{Cell, Terminal};
+
+    use super::super::strip::tests::{font_file, usual_fonts};
+    use super::*;
+    use crate::command::{Axis, Command, Mode, Motion, ScrollAmount};
+    use crate::input::{KeyPress, Outcome};
+    use crate::render::{Canvas, Renderer};
+
+    /// The file's reference, which users copy from.
+    const EXAMPLE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/config.example.toml"
+    ));
+
+    /// A config file in the temporary folder that is gone when the test is
+    /// over.
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        /// A path that nothing else uses, with nothing there: not another
+        /// call, whatever its `name`, and not another run of the tests.
+        fn missing(name: &str) -> TempFile {
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let file = format!("ferterm-setup-{}-{number}-{name}.toml", process::id());
+            TempFile(env::temp_dir().join(file))
+        }
+
+        fn holding(name: &str, text: &str) -> TempFile {
+            let file = TempFile::missing(name);
+            fs::write(&file.0, text).unwrap();
+            file
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            // Some were never made.
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    /// No place for a config file, and a test that asks for it has failed.
+    fn no_default() -> Option<PathBuf> {
+        panic!("the platform's place for the file was asked for");
+    }
+
+    /// The setup of a program started with `--config` and a file that holds
+    /// `text`. The name is for whoever finds such a file left behind.
+    fn from_text(name: &str, text: &str) -> Setup {
+        let file = TempFile::holding(name, text);
+        let args = Args {
+            config: Some(file.0.clone()),
+            shell: None,
+        };
+        Setup::read(args, no_default)
+    }
+
+    /// The setup of a program started with no arguments where there is no
+    /// config file at all.
+    fn without_a_file() -> Setup {
+        Setup::read(Args::default(), || None)
+    }
+
+    /// What `setup` has to tell the user, without the line that names the
+    /// file.
+    fn told(setup: &Setup) -> Vec<String> {
+        let mut problems = setup.problems();
+        if !problems.is_empty() {
+            assert!(problems[0].starts_with("In the "), "{problems:?}");
+            problems.remove(0);
+        }
+        problems
+    }
+
+    /// What typing `keys` comes to in `mode`: the outcome of the last
+    /// press, the ones before it having been swallowed.
+    fn typed(keymap: &mut Keymap, mode: Mode, keys: &str) -> Outcome {
+        let mut outcome = Outcome::Unbound;
+        for key in keys.split(' ') {
+            let press: KeyPress = key.parse().unwrap();
+            outcome = keymap.feed(mode, press);
+        }
+        outcome
+    }
+
+    fn runs(command: Command) -> Outcome {
+        Outcome::Command(command)
+    }
+
+    fn program(program: &str, args: &[&str]) -> Shell {
+        Shell {
+            program: program.into(),
+            args: args.iter().map(OsString::from).collect(),
+            cwd: None,
+        }
+    }
+
+    // Where the settings come from.
+
+    #[test]
+    fn without_a_config_file_the_program_is_as_it_was_before_it_read_one() {
+        let mut setup = without_a_file();
+        assert_eq!(setup.grid(), Size::new(100, 30));
+        assert_eq!(setup.font_px(), 16.0);
+        assert_eq!(setup.scrollback(), 10_000);
+        assert_eq!(setup.shell(), Shell::platform_default());
+        assert_eq!(setup.theme(), Theme::default());
+        if let Some(usual) = usual_fonts() {
+            assert!(look(&setup.fonts().unwrap()) == look(&usual));
+        }
+
+        // The built-in bindings: a few of them, and nothing besides.
+        let mut keymap = setup.keymap();
+        let to_normal = runs(Command::EnterMode(Mode::Normal));
+        assert_eq!(
+            typed(&mut keymap, Mode::Insert, "ctrl+shift+space"),
+            to_normal
+        );
+        assert_eq!(typed(&mut keymap, Mode::Normal, "Z Z"), runs(Command::Quit));
+        assert_eq!(
+            typed(&mut keymap, Mode::Normal, "ctrl+w z"),
+            Outcome::Unbound
+        );
+        assert_eq!(
+            typed(&mut keymap, Mode::Insert, "ctrl+shift+t"),
+            Outcome::Unbound
+        );
+
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    /// The default is in the settings and in the core, which cannot see
+    /// each other.
+    #[test]
+    fn the_default_scrollback_is_the_one_a_terminal_has_by_itself() {
+        let size = Size::new(20, 5);
+        let mut by_itself = Terminal::new(size);
+        let mut set_up = Terminal::with_scrollback(size, without_a_file().scrollback());
+        let output = b"line\r\n".repeat(10_100);
+        by_itself.advance(&output);
+        set_up.advance(&output);
+        assert_eq!(by_itself.lines(), set_up.lines());
+        assert_eq!(set_up.lines().count(), 10_000 + 5);
+    }
+
+    #[test]
+    fn the_settings_are_read_from_the_file_the_command_line_names() {
+        let named = TempFile::holding("named", "[window]\ncolumns = 80\nrows = 24\n");
+        let usual = TempFile::holding("usual-unread", "[window]\ncolumns = 132\n");
+        let args = Args {
+            config: Some(named.0.clone()),
+            shell: None,
+        };
+        // The platform's place is not even asked for.
+        let setup = Setup::read(args.clone(), no_default);
+        assert_eq!(setup.grid(), Size::new(80, 24));
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+        let setup = Setup::read(args, || Some(usual.0.clone()));
+        assert_eq!(setup.grid(), Size::new(80, 24));
+    }
+
+    #[test]
+    fn without_a_named_file_the_settings_are_read_from_the_platforms_place() {
+        let usual = TempFile::holding("usual", "[window]\ncolumns = 132\n[font]\nsiez = 3\n");
+        let setup = Setup::read(Args::default(), || Some(usual.0.clone()));
+        assert_eq!(setup.grid(), Size::new(132, 30));
+        let about = format!("In the config file {}:", usual.0.display());
+        let unknown = "line 4: font.siez: unknown key, ignored; did you mean `size`?";
+        assert_eq!(setup.problems(), [about.as_str(), unknown]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_is_worth_a_warning_only_if_it_was_named() {
+        let missing = TempFile::missing("not-there");
+        let setup = Setup::read(Args::default(), || Some(missing.0.clone()));
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+        assert_eq!(setup.grid(), Size::new(100, 30));
+
+        let args = Args {
+            config: Some(missing.0.clone()),
+            shell: None,
+        };
+        let setup = Setup::read(args, no_default);
+        let about = format!("In the config file {}:", missing.0.display());
+        let none = format!(
+            "there is no file {}; the defaults are used",
+            missing.0.display()
+        );
+        assert_eq!(setup.problems(), [about, none]);
+        assert_eq!(setup.grid(), Size::new(100, 30));
+        assert_eq!(setup.theme(), Theme::default());
+    }
+
+    // The example file.
+
+    #[test]
+    fn the_example_file_sets_the_program_up_as_no_file_does() {
+        let mut setup = from_text("example", EXAMPLE);
+        let mut plain = without_a_file();
+        assert_eq!(setup.settings, plain.settings);
+        assert_eq!(setup.grid(), plain.grid());
+        assert_eq!(setup.font_px(), plain.font_px());
+        assert_eq!(setup.scrollback(), plain.scrollback());
+        assert_eq!(setup.shell(), plain.shell());
+        assert_eq!(setup.theme(), Theme::default());
+        if let (Ok(fonts), Ok(plain)) = (setup.fonts(), plain.fonts()) {
+            assert!(look(&fonts) == look(&plain));
+        }
+        setup.keymap();
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    /// The example with the bindings it shows commented out, under each
+    /// table of bindings, made real.
+    fn example_with_its_bindings() -> String {
+        // `# "keys" = "command"` at the start of a line, and no other
+        // comment.
+        let binding = |line: &'static str| {
+            let shown = line.strip_prefix("# ")?;
+            (shown.starts_with('"') && shown.contains("\" = \"")).then_some(shown)
+        };
+        let lines = EXAMPLE.lines().map(|line| binding(line).unwrap_or(line));
+        lines.collect::<Vec<&str>>().join("\n")
+    }
+
+    #[test]
+    fn the_bindings_the_example_shows_change_the_built_in_ones_without_a_warning() {
+        let mut setup = from_text("example-bindings", &example_with_its_bindings());
+        assert_eq!(setup.settings.keys.len(), 4);
+        let mut keymap = setup.keymap();
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+
+        let mut usual = Keymap::default();
+        // Each is new, or takes the place of what the keys did before.
+        let changes = [
+            (Mode::Insert, "ctrl+shift+t", Some(Command::NewTab)),
+            (Mode::Normal, "ctrl+w z", Some(Command::ClosePane)),
+            (Mode::Normal, "Z Z", None),
+            (
+                Mode::Visual,
+                "ctrl+j",
+                Some(Command::ScrollDown(ScrollAmount::Line)),
+            ),
+        ];
+        for (mode, keys, command) in changes {
+            let expected = command.map_or(Outcome::Unbound, Outcome::Command);
+            assert_eq!(typed(&mut keymap, mode, keys), expected, "`{keys}`");
+            assert_ne!(typed(&mut usual, mode, keys), expected, "`{keys}`");
+        }
+        // The built-in ones around them are as they were.
+        assert_eq!(
+            typed(&mut keymap, Mode::Normal, "ctrl+w c"),
+            runs(Command::ClosePane)
+        );
+        assert_eq!(
+            typed(&mut keymap, Mode::Normal, "g g"),
+            typed(&mut usual, Mode::Normal, "g g")
+        );
+    }
+
+    /// What the example says about key bindings, tried on the keymap.
+    #[test]
+    fn the_built_in_bindings_take_changes_as_the_example_file_says() {
+        // "FerTerm comes with bindings for every command."
+        let listed = EXAMPLE
+            .lines()
+            .skip_while(|line| *line != "# The commands:")
+            .skip(2)
+            .map_while(|line| line.strip_prefix("#   "))
+            .flat_map(str::split_whitespace);
+        assert_eq!(listed.count(), Command::ALL.len());
+
+        // "g" and "g g" cannot both be bound. To bind "g" in normal mode,
+        // unbind what starts with it first ("g g", "g t" and "g T"). The
+        // unbinding is done before the binding, whatever order the lines
+        // are in.
+        let mut refused = from_text("example-g", "[keys.normal]\n\"g\" = \"quit\"\n");
+        let mut keymap = refused.keymap();
+        assert_eq!(typed(&mut keymap, Mode::Normal, "g"), Outcome::Pending);
+        let problems = told(&refused);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("line 2: keys.normal.g: `g` conflicts with the binding `g g`")
+        );
+
+        let text = "[keys.normal]\n\"g\" = \"quit\"\n\"g g\" = \"unbind\"\n\
+                    \"g T\" = \"unbind\"\n\"g t\" = \"unbind\"\n";
+        let mut freed = from_text("example-g-freed", text);
+        let mut keymap = freed.keymap();
+        assert_eq!(told(&freed), [] as [&str; 0]);
+        assert_eq!(typed(&mut keymap, Mode::Normal, "g"), runs(Command::Quit));
+        // "A binding that is wanted in two modes is written in both
+        // tables": visual mode still has its own `g g`.
+        assert_eq!(
+            typed(&mut keymap, Mode::Visual, "g g"),
+            runs(Command::Move(Motion::Top))
+        );
+
+        // Unbound keys "are not bound any more: in insert mode they go to
+        // the shell again, in the other modes they do nothing".
+        let text = "[keys.insert]\n\"ctrl+shift+v\" = \"unbind\"\n";
+        let mut unbound = from_text("example-unbound", text);
+        let mut keymap = unbound.keymap();
+        assert_eq!(
+            typed(&mut keymap, Mode::Insert, "ctrl+shift+v"),
+            Outcome::Unbound
+        );
+        assert_eq!(told(&unbound), [] as [&str; 0]);
+    }
+
+    // Each setting.
+
+    #[test]
+    fn the_window_the_scrollback_and_the_font_size_are_the_files() {
+        let text = "[window]\ncolumns = 80\nrows = 24\n[scrollback]\nlines = 0\n\
+                    [font]\nsize = 21.5\n";
+        let setup = from_text("sizes", text);
+        assert_eq!(setup.grid(), Size::new(80, 24));
+        assert_eq!(setup.scrollback(), 0);
+        assert_eq!(setup.font_px(), 21.5);
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    /// The two lists of default colours are in two modules that cannot see
+    /// each other.
+    #[test]
+    fn the_default_colours_are_the_default_theme() {
+        assert_eq!(theme(&Colors::default()), Theme::default());
+    }
+
+    #[test]
+    fn every_colour_reaches_its_place_in_the_theme() {
+        // A colour for each, which says in its red which one it is.
+        let colors = Colors {
+            foreground: [1, 0, 0xF0],
+            background: [2, 0, 0xF0],
+            cursor: [3, 0, 0xF0],
+            ansi: std::array::from_fn(|index| [100 + index as u8, 0, 0xF0]),
+            selection: [4, 0, 0xF0],
+            search_match: [5, 0, 0xF0],
+            current_match: [6, 0, 0xF0],
+            strip: [7, 0, 0xF0],
+            strip_text: [8, 0, 0xF0],
+            close_hover: [9, 0, 0xF0],
+            separator: [10, 0, 0xF0],
+            accent: [11, 0, 0xF0],
+        };
+        let expected = Theme {
+            foreground: Rgb(1, 0, 0xF0),
+            background: Rgb(2, 0, 0xF0),
+            cursor: Rgb(3, 0, 0xF0),
+            ansi: std::array::from_fn(|index| Rgb(100 + index as u8, 0, 0xF0)),
+            selection: Rgb(4, 0, 0xF0),
+            search_match: Rgb(5, 0, 0xF0),
+            current_match: Rgb(6, 0, 0xF0),
+            strip: Rgb(7, 0, 0xF0),
+            strip_text: Rgb(8, 0, 0xF0),
+            close_hover: Rgb(9, 0, 0xF0),
+            separator: Rgb(10, 0, 0xF0),
+            accent: Rgb(11, 0, 0xF0),
+        };
+        assert_eq!(theme(&colors), expected);
+        // All three parts of a colour, each in its place.
+        let colors = Colors {
+            cursor: [0x12, 0x34, 0x56],
+            ..Colors::default()
+        };
+        assert_eq!(theme(&colors).cursor, Rgb(0x12, 0x34, 0x56));
+    }
+
+    #[test]
+    fn the_colours_of_the_file_are_the_theme() {
+        let text = "[colors]\nbackground = \"#102030\"\naccent = \"#FF8000\"\n\
+                    [colors.ansi]\nbright_blue = \"#0000FF\"\n";
+        let theme = from_text("colours", text).theme();
+        let mut ansi = Theme::default().ansi;
+        ansi[12] = Rgb(0, 0, 0xFF);
+        let expected = Theme {
+            background: Rgb(0x10, 0x20, 0x30),
+            accent: Rgb(0xFF, 0x80, 0),
+            ansi,
+            ..Theme::default()
+        };
+        assert_eq!(theme, expected);
+    }
+
+    #[test]
+    fn the_shell_is_the_command_lines_before_the_files_before_the_platforms() {
+        let text = "[shell]\nprogram = \"nu.exe\"\nargs = [\"--login\", \"-n\"]\n";
+        let file = TempFile::holding("shell", text);
+        let from = |shell: Option<Shell>| {
+            let config = Some(file.0.clone());
+            Setup::read(Args { config, shell }, no_default)
+        };
+        // The file's program with its arguments, in the directory the
+        // terminal was started in.
+        assert_eq!(from(None).shell(), program("nu.exe", &["--login", "-n"]));
+        // The command line's, with none of the file's arguments.
+        let asked_for = program("cmd.exe", &["/k", "ver"]);
+        assert_eq!(from(Some(asked_for.clone())).shell(), asked_for);
+        assert_eq!(from(Some(program("cmd.exe", &[]))).shell().args, [""; 0]);
+
+        // Arguments without a program are for the platform's shell.
+        let setup = from_text("shell-args", "[shell]\nargs = [\"-NoLogo\"]\n");
+        let usual = Shell::platform_default();
+        assert_eq!(setup.shell().program, usual.program);
+        assert_eq!(setup.shell().args, ["-NoLogo"]);
+        assert_eq!(setup.shell().cwd, None);
+        // And an empty program is none.
+        let setup = from_text("shell-empty", "[shell]\nprogram = \"\"\nargs = []\n");
+        assert_eq!(setup.shell(), usual);
+    }
+
+    #[test]
+    fn a_shell_of_the_file_that_cannot_be_started_gives_way_to_the_platforms() {
+        let text = "[shell]\nprogram = \"nu.exe\"\nargs = [\"--login\"]\n";
+        let why = "cannot start nu.exe: no such program";
+        let mut setup = from_text("shell-fallback", text);
+        assert_eq!(
+            setup.fall_back(why.to_owned()),
+            Ok(Shell::platform_default())
+        );
+        assert_eq!(
+            told(&setup),
+            [
+                "shell.program: cannot start nu.exe: no such program; the platform's shell \
+              is run instead"
+            ]
+        );
+
+        // The command line's program has nothing behind it, and neither
+        // has the platform's own shell.
+        let file = TempFile::holding("shell-fallback-named", text);
+        let args = Args {
+            config: Some(file.0.clone()),
+            shell: Some(program("no-such.exe", &[])),
+        };
+        let mut asked_for = Setup::read(args, no_default);
+        assert_eq!(asked_for.fall_back(why.to_owned()), Err(why.to_owned()));
+        let mut plain = without_a_file();
+        assert_eq!(plain.fall_back(why.to_owned()), Err(why.to_owned()));
+        let mut only_args = from_text("shell-fallback-args", "[shell]\nargs = [\"-x\"]\n");
+        assert_eq!(only_args.fall_back(why.to_owned()), Err(why.to_owned()));
+        for setup in [&asked_for, &plain, &only_args] {
+            assert_eq!(setup.problems(), [] as [&str; 0]);
+        }
+    }
+
+    // Fonts.
+
+    /// A family that Windows comes with, which is neither the platform's
+    /// usual monospace one nor that of `font_file`.
+    const FAMILY: &str = "Times New Roman";
+
+    /// A family that no machine has.
+    const NO_FAMILY: &str = "No Such Family Of FerTerm";
+
+    /// What a few letters look like in `fonts`, with the size of a cell: by
+    /// this two sets of fonts are found to be the same or told apart.
+    fn look(fonts: &Fonts) -> Vec<u32> {
+        let mut renderer = Renderer::new(fonts.clone(), 20.0, Theme::default()).unwrap();
+        let cells: Vec<Cell> = "Sphinx".chars().map(letter).collect();
+        let (cell_width, height) = renderer.cell_size();
+        let width = cell_width * cells.len() as u32;
+        let mut pixels = vec![0; (width * height) as usize];
+        renderer.draw_cells(&mut Canvas::new(&mut pixels, width, height), 0, 0, &cells);
+        pixels.extend([cell_width, height]);
+        pixels
+    }
+
+    fn letter(ch: char) -> Cell {
+        Cell {
+            ch,
+            ..Cell::default()
+        }
+    }
+
+    /// The looks of the fonts that a test of them needs to compare with:
+    /// the platform's usual ones, those of `font_file` and those of
+    /// `FAMILY`. `None`, after saying why the calling test is skipped, on a
+    /// machine that lacks any of them.
+    fn known_looks() -> Option<[Vec<u32>; 3]> {
+        let (usual, file) = (usual_fonts()?, font_file()?);
+        let family = match Fonts::family(FAMILY) {
+            Ok(family) => family,
+            Err(error) => {
+                eprintln!("skipped: {FAMILY}: {error}");
+                return None;
+            }
+        };
+        let looks = [usual, Fonts::from_file(&file).unwrap(), family];
+        let [usual, file, family] = looks.each_ref().map(look);
+        assert!(usual != file && file != family && usual != family);
+        Some([usual, file, family])
+    }
+
+    /// The look of the fonts that a `[font]` table with these lines sets
+    /// the program up with, and what the user is told about it.
+    fn fonts_of(lines: &str) -> (Vec<u32>, Vec<String>) {
+        let mut setup = from_text("fonts", &format!("[font]\n{lines}\n"));
+        let fonts = setup.fonts().unwrap();
+        (look(&fonts), told(&setup))
+    }
+
+    const USUAL_INSTEAD: &str = "; the platform's monospace font is used instead";
+
+    #[test]
+    fn the_fonts_are_those_of_the_file_or_else_of_the_family_of_the_settings() {
+        let (Some([usual, of_file, of_family]), Some(file)) = (known_looks(), font_file()) else {
+            return;
+        };
+        // A Windows path in single quotes, as the example says to write it.
+        let file = format!("file = '{}'", file.display());
+        let family = format!("family = \"{FAMILY}\"");
+        let no_family = format!("family = \"{NO_FAMILY}\"");
+        // Each with nothing to tell the user.
+        let found = [
+            (file.clone(), &of_file),
+            (family.clone(), &of_family),
+            // The file comes first, and the family is then not even looked
+            // for.
+            (format!("{family}\n{file}"), &of_file),
+            (format!("{file}\n{no_family}"), &of_file),
+            // Neither, which an empty name is too, leaves the platform's.
+            (String::new(), &usual),
+            ("family = \"\"\nfile = \"\"".to_owned(), &usual),
+        ];
+        for (lines, expected) in found {
+            let (look, told) = fonts_of(&lines);
+            assert!(look == *expected, "{lines}");
+            assert_eq!(told, [] as [&str; 0], "{lines}");
+        }
+    }
+
+    #[test]
+    fn a_font_that_cannot_be_used_gives_way_to_the_next_in_line_with_a_warning() {
+        let Some([usual, _, of_family]) = known_looks() else {
+            return;
+        };
+        let missing = env::temp_dir().join("ferterm-setup-no-such-font.ttf");
+        let not_a_font = TempFile::holding("not-a-font", "[font]\n");
+        for path in [missing.as_path(), not_a_font.0.as_path()] {
+            let file = format!("file = '{}'", path.display());
+            let about_file = format!("font.file: {}: ", path.display());
+
+            // Alone, a file gives way to the platform's fonts.
+            let (look, told) = fonts_of(&file);
+            assert!(look == usual);
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].starts_with(&about_file), "{told:?}");
+            assert!(told[0].ends_with(USUAL_INSTEAD), "{told:?}");
+
+            // With a family that is installed, to that.
+            let (look, told) = fonts_of(&format!("{file}\nfamily = \"{FAMILY}\""));
+            assert!(look == of_family);
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].starts_with(&about_file), "{told:?}");
+            assert!(told[0].ends_with("; the family is used instead"));
+
+            // And each of the two is told of when neither can be used.
+            let (look, told) = fonts_of(&format!("family = \"{NO_FAMILY}\"\n{file}"));
+            assert!(look == usual);
+            assert_eq!(told.len(), 2, "{told:?}");
+            assert!(told.iter().all(|line| line.ends_with(USUAL_INSTEAD)));
+            assert!(told.iter().any(|line| line.starts_with(&about_file)));
+        }
+
+        let (look, told) = fonts_of(&format!("family = \"{NO_FAMILY}\"\nsize = 20"));
+        assert!(look == usual);
+        let expected = format!(
+            "font.family: \"{NO_FAMILY}\": no font of that family is installed{USUAL_INSTEAD}"
+        );
+        assert_eq!(told, [expected]);
+    }
+
+    #[test]
+    fn the_rest_of_the_font_table_applies_whatever_the_font() {
+        let text = format!("[font]\nfamily = \"{NO_FAMILY}\"\nsize = 20\n");
+        let mut setup = from_text("font-size", &text);
+        if setup.fonts().is_err() {
+            eprintln!("skipped: no font is installed");
+            return;
+        }
+        assert_eq!(setup.font_px(), 20.0);
+        assert_eq!(told(&setup).len(), 1);
+    }
+
+    /// The keys that the warnings made here name are the ones the file's
+    /// own warnings name: a value that no key takes gets one of those.
+    #[test]
+    fn the_keys_named_here_are_keys_of_the_file() {
+        let text = "[font]\nfamily = 1\nfile = 2\n[shell]\nprogram = 3\n";
+        let file = TempFile::holding("key-names", text);
+        let (_, warnings) = config::load(&file.0);
+        let named: Vec<&str> = warnings
+            .iter()
+            .map(|warning| warning.key.as_str())
+            .collect();
+        assert_eq!(named, [FONT_FAMILY, FONT_FILE, SHELL_PROGRAM]);
+    }
+
+    // Key bindings.
+
+    #[test]
+    fn the_bindings_of_the_file_are_made_on_top_of_the_built_in_ones() {
+        let text = "[keys.insert]\n\"ctrl+shift+t\" = \"new_tab\"\n\"ctrl+shift+space\" = \"unbind\"\n\
+                    \"f2\" = \"enter_normal\"\n\
+                    [keys.normal]\n\"ctrl+w\" = \"close_pane\"\n\"ctrl+w s\" = \"unbind\"\n\
+                    \"ctrl+w v\" = \"unbind\"\n\"ctrl+w h\" = \"unbind\"\n\"ctrl+w j\" = \"unbind\"\n\
+                    \"ctrl+w k\" = \"unbind\"\n\"ctrl+w l\" = \"unbind\"\n\"ctrl+w c\" = \"unbind\"\n\
+                    \"ctrl+w q\" = \"unbind\"\n\"ctrl+w T\" = \"unbind\"\n\"ctrl+w C\" = \"unbind\"\n\
+                    \"j\" = \"move_up\"\n";
+        let mut setup = from_text("bindings", text);
+        let mut keymap = setup.keymap();
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+
+        let to_normal = runs(Command::EnterMode(Mode::Normal));
+        assert_eq!(
+            typed(&mut keymap, Mode::Insert, "ctrl+shift+t"),
+            runs(Command::NewTab)
+        );
+        assert_eq!(
+            typed(&mut keymap, Mode::Insert, "ctrl+shift+space"),
+            Outcome::Unbound
+        );
+        assert_eq!(typed(&mut keymap, Mode::Insert, "f2"), to_normal);
+        // A prefix that the unbinding has freed is bound by itself.
+        assert_eq!(
+            typed(&mut keymap, Mode::Normal, "ctrl+w"),
+            runs(Command::ClosePane)
+        );
+        // A key that was bound runs the other command.
+        let up = runs(Command::Move(Motion::Up));
+        assert_eq!(typed(&mut keymap, Mode::Normal, "j"), up);
+        // In the mode it was written for alone, and the rest is as it was.
+        let down = runs(Command::Move(Motion::Down));
+        assert_eq!(typed(&mut keymap, Mode::Visual, "j"), down);
+        assert_eq!(typed(&mut keymap, Mode::Normal, "Z Z"), runs(Command::Quit));
+        assert_eq!(
+            typed(&mut keymap, Mode::Insert, "ctrl+shift+v"),
+            runs(Command::Paste)
+        );
+    }
+
+    #[test]
+    fn a_binding_the_keymap_refuses_is_a_warning_and_the_others_are_made() {
+        let text = "[keys.normal]\n\
+                    \"g\" = \"quit\"\n\
+                    \"x nope\" = \"quit\"\n\
+                    \"shift+1\" = \"unbind\"\n\
+                    \"q\" = \"unbind\"\n\
+                    \"ctrl+w\" = \"unbind\"\n\
+                    \"Z Z Z\" = \"new_tab\"\n\
+                    \"x\" = \"quit\"\n\
+                    [keys.visual]\n\
+                    \"\" = \"yank\"\n\
+                    \"Y\" = \"yank\"\n";
+        let mut setup = from_text("refused", text);
+        let mut keymap = setup.keymap();
+
+        let told = told(&setup);
+        let starts = [
+            "line 2: keys.normal.g: `g` conflicts with the binding `g g`: one is the start",
+            "line 3: keys.normal.\"x nope\": unknown key `nope`: expected a key name",
+            "line 4: keys.normal.\"shift+1\": `shift+1` depends on the keyboard layout",
+            "line 5: keys.normal.q: these keys are not bound, so nothing is unbound",
+            "line 6: keys.normal.\"ctrl+w\": these keys are not bound, so nothing is unbound",
+            "line 7: keys.normal.\"Z Z Z\": `Z Z Z` conflicts with the binding `Z Z`",
+            "line 10: keys.visual.\"\": no key given",
+        ];
+        assert_eq!(told.len(), starts.len(), "{told:#?}");
+        for (line, start) in told.iter().zip(starts) {
+            assert!(line.starts_with(start), "{line}");
+        }
+
+        // Nothing of a refused one is left behind, and the ones around
+        // them are made.
+        assert_eq!(typed(&mut keymap, Mode::Normal, "x"), runs(Command::Quit));
+        assert_eq!(typed(&mut keymap, Mode::Visual, "Y"), runs(Command::Yank));
+        let top = runs(Command::Move(Motion::Top));
+        assert_eq!(typed(&mut keymap, Mode::Normal, "g g"), top);
+        assert_eq!(typed(&mut keymap, Mode::Normal, "Z Z"), runs(Command::Quit));
+        let split = runs(Command::Split(Axis::Vertical));
+        assert_eq!(typed(&mut keymap, Mode::Normal, "ctrl+w v"), split);
+    }
+
+    // What the user is told.
+
+    #[test]
+    fn the_problems_are_the_files_and_those_found_here_in_the_order_of_its_lines() {
+        let font = Path::new("no-such-font-for-ferterm.ttf");
+        let text = format!(
+            "[keys.normal]\n\"g\" = \"quit\"\n\"q\" = \"unbind\"\n\
+             [font]\nsiez = 3\nfile = '{}'\nfamily = \"{NO_FAMILY}\"\n[colours]\n",
+            font.display()
+        );
+        let file = TempFile::holding("problems", &text);
+        let args = Args {
+            config: Some(file.0.clone()),
+            shell: None,
+        };
+        let mut setup = Setup::read(args, no_default);
+        // Asked in another order than the file has them. Whether there is
+        // a font at all in the end is not what this is about.
+        let _ = setup.fonts();
+        setup.keymap();
+        let problems = setup.problems();
+        let starts = [
+            format!("In the config file {}:", file.0.display()),
+            "font.file: no-such-font-for-ferterm.ttf: ".to_owned(),
+            format!("font.family: \"{NO_FAMILY}\": no font of that family is installed"),
+            "line 2: keys.normal.g: `g` conflicts".to_owned(),
+            "line 3: keys.normal.q: these keys are not bound".to_owned(),
+            "line 5: font.siez: unknown key".to_owned(),
+            "line 8: colours: unknown table".to_owned(),
+        ];
+        assert_eq!(problems.len(), starts.len(), "{problems:#?}");
+        for (line, start) in problems.iter().zip(&starts) {
+            assert!(line.starts_with(start), "{line}");
+        }
+        assert_eq!(problems[0], starts[0]);
+        // One line each, whatever is in them.
+        assert!(problems.iter().all(|line| !line.contains('\n')));
+    }
+}

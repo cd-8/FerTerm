@@ -89,10 +89,11 @@ pub enum Look {
 pub struct Strip {
     metrics: Metrics,
     width: u32,
-    /// The colours it is drawn in.
+    /// The colours it is drawn in, and the fonts of its text.
     theme: Theme,
-    /// Draws the title and the labels of the tabs: the terminals' font at
-    /// the strip's own size, with the strip's colours as its plain ones.
+    fonts: Fonts,
+    /// Draws the title and the labels of the tabs: the fonts at the strip's
+    /// own size, with the strip's colours as its plain ones.
     text: Renderer,
     /// A title or a label as cells.
     line: Line,
@@ -116,18 +117,19 @@ pub struct Strip {
 
 impl Strip {
     /// A strip of no width yet, without a title or tabs, for a display of
-    /// the given scale, in the colours `theme` has for it.
+    /// the given scale, with its text in `fonts` and in the colours `theme`
+    /// has for it.
     ///
     /// # Errors
     ///
-    /// Fails if no monospace font this program knows of is installed, or the
-    /// one found cannot be used.
-    pub fn new(scale: f64, theme: &Theme) -> io::Result<Strip> {
+    /// Fails if the regular face of the fonts cannot be drawn with.
+    pub fn new(scale: f64, fonts: Fonts, theme: &Theme) -> io::Result<Strip> {
         Ok(Strip {
             metrics: Metrics::new(scale),
             width: 0,
             theme: theme.clone(),
-            text: text_renderer(scale, theme)?,
+            text: text_renderer(scale, &fonts, theme)?,
+            fonts,
             line: Line::new(),
             title: String::new(),
             title_width: 0,
@@ -143,9 +145,8 @@ impl Strip {
     /// Changes the scale of the display the strip is drawn for, which
     /// changes [`Strip::metrics`]. On an error the strip stays as it was.
     pub fn set_scale(&mut self, scale: f64) -> io::Result<()> {
-        // The renderer cannot be resized, and it keeps the font files it was
-        // given, so they are read again.
-        self.text = text_renderer(scale, &self.theme)?;
+        // A renderer cannot be resized, so another is made.
+        self.text = text_renderer(scale, &self.fonts, &self.theme)?;
         self.metrics = Metrics::new(scale);
         self.measure_title();
         self.stale = true;
@@ -413,22 +414,24 @@ fn color(Rgb(red, green, blue): Rgb) -> Color {
     Color::Rgb(red, green, blue)
 }
 
-/// A renderer for the strip's text on a display of the given scale: the
-/// system's monospace font, with the strip's colours of `theme` as its plain
-/// ones, so that plain cells come out as the title should.
-fn text_renderer(scale: f64, theme: &Theme) -> io::Result<Renderer> {
+/// A renderer for the strip's text on a display of the given scale: in
+/// `fonts`, whose files it shares, with the strip's colours of `theme` as
+/// its plain ones, so that plain cells come out as the title should.
+fn text_renderer(scale: f64, fonts: &Fonts, theme: &Theme) -> io::Result<Renderer> {
     let theme = Theme {
         foreground: theme.strip_text,
         background: theme.strip,
         ..theme.clone()
     };
-    let fonts = Fonts::system_monospace()?;
-    Renderer::new(fonts, (TITLE_PX * scale) as f32, theme).map_err(io::Error::other)
+    let font_px = (TITLE_PX * scale) as f32;
+    Renderer::new(fonts.clone(), font_px, theme).map_err(io::Error::other)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::env;
     use std::ops::Range;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -439,17 +442,44 @@ mod tests {
     /// nothing is painted there.
     const BELOW: u32 = 5;
 
-    /// A strip for a display of the given scale, or `None` after saying why
-    /// the calling test is skipped: a machine without a known font should
-    /// not fail the tests.
-    fn strip_at(scale: f64) -> Option<Strip> {
-        match Strip::new(scale, &Theme::default()) {
-            Ok(strip) => Some(strip),
+    /// The platform's usual monospace fonts, or `None` after saying why the
+    /// calling test is skipped: a machine without a known font should not
+    /// fail the tests.
+    pub fn usual_fonts() -> Option<Fonts> {
+        match Fonts::system_monospace() {
+            Ok(fonts) => Some(fonts),
             Err(error) => {
                 eprintln!("skipped: {error}");
                 None
             }
         }
+    }
+
+    /// A font file that this machine has and that is not of the platform's
+    /// usual monospace family, or `None` after saying why the calling test
+    /// is skipped.
+    pub fn font_file() -> Option<PathBuf> {
+        let windows = env::var_os("WINDIR").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
+        let files = ["arial.ttf", "times.ttf", "georgia.ttf"];
+        let found = files
+            .iter()
+            .map(|file| windows.join("Fonts").join(file))
+            .find(|path| path.is_file());
+        if found.is_none() {
+            eprintln!("skipped: none of {files:?} is installed");
+        }
+        found
+    }
+
+    /// A strip for a display of the given scale in the usual fonts and the
+    /// default theme, or `None` where there are no such fonts.
+    fn strip_at(scale: f64) -> Option<Strip> {
+        strip_in(scale, &Theme::default())
+    }
+
+    /// As `strip_at`, in another theme.
+    fn strip_in(scale: f64, theme: &Theme) -> Option<Strip> {
+        Some(Strip::new(scale, usual_fonts()?, theme).unwrap())
     }
 
     fn strip() -> Option<Strip> {
@@ -604,6 +634,65 @@ mod tests {
         assert!(count(&strip, ground()) * 10 > strip.len() * 9);
         for (x, y) in [(0, 0), (599, 0), (0, 31), (599, 31)] {
             assert_eq!(drawing.area(x..x + 1, y..y + 1), [ground()]);
+        }
+    }
+
+    #[test]
+    fn the_strip_is_drawn_in_the_colours_its_theme_has_for_it() {
+        let theme = Theme {
+            strip: Rgb(0x30, 0x60, 0x90),
+            strip_text: Rgb(0xF0, 0xF0, 0x10),
+            close_hover: Rgb(0x10, 0xD0, 0x40),
+            ..Theme::default()
+        };
+        let Some(mut strip) = strip_in(1.0, &theme) else {
+            return;
+        };
+        let (behind, text) = (pixel(theme.strip), pixel(theme.strip_text));
+        strip.set_title("FerTerm");
+        // At another scale the text is drawn by another renderer, which
+        // has the same colours.
+        for scale in [1.0, 2.0] {
+            strip.set_scale(scale).unwrap();
+            strip.mark(None);
+            let width = (600.0 * scale) as u32;
+            let drawing = draw(&mut strip, width);
+            assert!(all(&drawing.grip(), behind), "at {scale}");
+            assert!(all(&drawing.gap(), behind), "at {scale}");
+            assert!(count(&drawing.title(), text) > 0, "at {scale}");
+            assert!(count(&drawing.button(Button::Close), text) >= 10);
+            // Nothing is left of the colours of any other theme.
+            assert_eq!(count(&drawing.strip(), ground()), 0, "at {scale}");
+            assert_eq!(count(&drawing.strip(), ink()), 0, "at {scale}");
+
+            strip.mark(Some((Button::Close, Look::Hover)));
+            let hovered = draw(&mut strip, width).button(Button::Close);
+            assert!(count(&hovered, pixel(theme.close_hover)) * 2 > hovered.len());
+        }
+    }
+
+    #[test]
+    fn the_text_of_the_strip_is_in_its_fonts_at_every_scale() {
+        let (Some(file), Some(mut usual)) = (font_file(), strip()) else {
+            return;
+        };
+        let fonts = Fonts::from_file(&file).unwrap();
+        let mut strip = Strip::new(1.0, fonts, &Theme::default()).unwrap();
+        // The letters of another font look different, whatever renderer
+        // draws them. The buttons are the same.
+        for scale in [1.0, 2.0] {
+            let drawn = |strip: &mut Strip| {
+                strip.set_scale(scale).unwrap();
+                strip.set_title("Sphinx of black quartz");
+                draw(strip, (600.0 * scale) as u32)
+            };
+            let (drawing, as_usual) = (drawn(&mut strip), drawn(&mut usual));
+            assert!(drawing.title() != as_usual.title(), "at {scale}");
+            let close = Button::Close;
+            assert!(
+                drawing.button(close) == as_usual.button(close),
+                "at {scale}"
+            );
         }
     }
 

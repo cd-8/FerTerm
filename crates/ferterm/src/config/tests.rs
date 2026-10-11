@@ -60,6 +60,37 @@ fn no_file_is_the_defaults_and_not_worth_a_warning() {
 }
 
 #[test]
+fn a_named_file_that_is_not_there_is_a_warning_that_names_it() {
+    let missing = TempFile::path("named-missing.toml");
+    let (settings, warnings) = load_named(&missing.0);
+    assert_eq!(settings, Settings::default());
+    let [warning] = &warnings[..] else {
+        panic!("{warnings:?}");
+    };
+    assert_eq!((warning.line, warning.key.as_str()), (None, ""));
+    let expected = format!(
+        "there is no file {}; the defaults are used",
+        missing.0.display()
+    );
+    assert_eq!(warning.message, expected);
+}
+
+#[test]
+fn a_named_file_is_read_as_any_other() {
+    let file = TempFile::holding("named.toml", b"[font]\nsize = 20\nsiez = 21\n");
+    assert_eq!(load_named(&file.0), load(&file.0));
+    let (settings, warnings) = load_named(&file.0);
+    assert_eq!(settings.font.size, 20.0);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+    // What cannot be read is no more of a file for having been named.
+    let folder = TempFile::path("named-folder.toml");
+    fs::create_dir(&folder.0).unwrap();
+    assert_eq!(load_named(&folder.0), load(&folder.0));
+    assert!(refused(&folder).message.starts_with("cannot read "));
+}
+
+#[test]
 fn a_file_is_read_into_settings() {
     let file = TempFile::holding(
         "read.toml",

@@ -11,6 +11,8 @@
 //! };
 //! ```
 //!
+//! A file that the user did name is read with [`load_named`].
+//!
 //! Loading cannot fail. Whatever is wrong with the file, down to there
 //! being none, the program starts with settings it can use, and each thing
 //! that was wrong is a warning to show the user. In particular a key this
@@ -46,15 +48,9 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-pub use settings::Settings;
-pub use warning::Warning;
-
-// The rest of what a caller sees. Nothing outside this module names any of
-// it until the app reads a config file.
-#[allow(unused_imports)]
 pub use path::default_path;
-#[allow(unused_imports)]
-pub use settings::{Binding, Colors, Font, Rgb, Shell};
+pub use settings::{Binding, Colors, Font, Rgb, Settings, Shell};
+pub use warning::Warning;
 
 /// The largest file that is read. A config file with every key set and a
 /// comment on each is a few kilobytes.
@@ -84,15 +80,30 @@ pub fn load(path: &Path) -> (Settings, Vec<Warning>) {
     match text_of(path) {
         Ok(Some(text)) => read::read(&text),
         Ok(None) => (Settings::default(), Vec::new()),
-        Err(problem) => {
-            let warning = Warning {
-                line: None,
-                key: String::new(),
-                message: format!("{problem}; the defaults are used"),
-            };
-            (Settings::default(), vec![warning])
-        }
+        Err(problem) => unusable(problem),
     }
+}
+
+/// Reads the settings from a file that the user named, as [`load`] does
+/// from the one at the default path, with one difference: that there is no
+/// such file is worth a warning here, since the user said there was.
+pub fn load_named(path: &Path) -> (Settings, Vec<Warning>) {
+    match text_of(path) {
+        Ok(Some(text)) => read::read(&text),
+        Ok(None) => unusable(format!("there is no file {}", path.display())),
+        Err(problem) => unusable(problem),
+    }
+}
+
+/// What loading gives when nothing in the file applies: the defaults, and
+/// one warning about the file as a whole that says why, which is `problem`.
+fn unusable(problem: String) -> (Settings, Vec<Warning>) {
+    let warning = Warning {
+        line: None,
+        key: String::new(),
+        message: format!("{problem}; the defaults are used"),
+    };
+    (Settings::default(), vec![warning])
 }
 
 /// The text of the file at `path`, or `None` if there is no such file. The

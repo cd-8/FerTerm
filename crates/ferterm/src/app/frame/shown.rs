@@ -2,6 +2,7 @@
 //! a change touches.
 
 use std::mem;
+use std::ops::Range;
 
 use ferterm_core::{Attrs, Cell, Cursor, CursorShape, Damage, Size, Terminal};
 
@@ -44,8 +45,10 @@ pub struct Scratch {
     old_marks: Marks,
     /// The marks of the row being painted.
     row_marks: Vec<Mark>,
-    /// The prompt's text as cells.
-    prompt: Line,
+    /// The prompt's text as cells, or that of a line of the notice.
+    line: Line,
+    /// The cells of a row of the notice.
+    notice: Vec<Cell>,
 }
 
 impl Scratch {
@@ -54,7 +57,8 @@ impl Scratch {
             dirty: Vec::new(),
             old_marks: Marks::default(),
             row_marks: Vec::new(),
-            prompt: Line::new(),
+            line: Line::new(),
+            notice: Vec::new(),
         }
     }
 }
@@ -166,15 +170,26 @@ impl Shown {
             painted,
         } = painter;
         let Extent { cols, rows, .. } = extent;
+        let notice_rows = notice_rows(view.overlay, rows);
         for row in (0..rows).filter(|&row| scratch.dirty[usize::from(row)]) {
             let at = |col: u16| layout.cell(area, col, row);
             // The prompt has the last row to itself.
             let prompt = view.overlay.prompt.as_deref();
             let (cells, cursor) = if let Some(text) = prompt.filter(|_| row + 1 == rows) {
-                let (cells, col) = scratch.prompt.end(text, cols);
+                let (cells, col) = scratch.line.end(text, cols);
                 let (left, top) = at(0);
                 renderer.draw_cells(canvas, left, top, cells);
                 (cells, Some((col, CursorShape::Block)))
+            } else if notice_rows.contains(&row) {
+                // The lines end where the rows do, whichever there are
+                // more of.
+                let notice = &view.overlay.notice;
+                let line = &notice[notice.len() - usize::from(notice_rows.end - row)];
+                let text = scratch.line.start(line, cols.saturating_sub(NOTICE_INSET));
+                let cells = notice_row(text, cols, &mut scratch.notice);
+                let (left, top) = at(0);
+                renderer.draw_cells(canvas, left, top, cells);
+                continue;
             } else {
                 let cells = terminal.row(row);
                 let cells = &cells[..cells.len().min(usize::from(cols))];
@@ -275,16 +290,56 @@ impl Shown {
             mark(rows.saturating_sub(1));
         }
 
+        // A notice is repainted on the rows it had and on those it has.
+        // Which rows those are also changes when a prompt comes or goes.
+        let (old_rows, new_rows) = (notice_rows(&self.overlay, rows), notice_rows(overlay, rows));
+        if overlay.notice != self.overlay.notice || old_rows != new_rows {
+            old_rows.chain(new_rows).for_each(&mut mark);
+        }
+
         // Copied part by part, into the memory the overlay before it used.
         let Overlay {
             cursor,
             highlights,
             prompt,
+            notice,
         } = overlay;
         self.overlay.cursor = *cursor;
         self.overlay.highlights.clone_from(highlights);
         self.overlay.prompt.clone_from(prompt);
+        self.overlay.notice.clone_from(notice);
     }
+}
+
+/// How many cells are left blank before the text of a notice, so that it
+/// does not touch the edge of what it is drawn on.
+const NOTICE_INSET: u16 = 1;
+
+/// The rows of a pane that shows `rows` rows of its terminal which the
+/// notice of `overlay` is on: as many as it has lines, or as there are rows
+/// for, up from the bottom row, or from the row above the prompt.
+fn notice_rows(overlay: &Overlay, rows: u16) -> Range<u16> {
+    let end = rows.saturating_sub(u16::from(overlay.prompt.is_some()));
+    let lines = u16::try_from(overlay.notice.len()).unwrap_or(u16::MAX);
+    end.saturating_sub(lines)..end
+}
+
+/// Fills `cells` with a row of a notice that is `cols` cells across and
+/// says `text`, which is no longer than fits after the inset, and returns
+/// them: every cell in the plain colours the other way round.
+fn notice_row<'a>(text: &[Cell], cols: u16, cells: &'a mut Vec<Cell>) -> &'a [Cell] {
+    let set_apart = |cell: &Cell| Cell {
+        attrs: cell.attrs | Attrs::INVERSE,
+        ..*cell
+    };
+    let blank = set_apart(&Cell::default());
+    cells.clear();
+    cells.resize(usize::from(NOTICE_INSET), blank);
+    cells.extend(text.iter().map(set_apart));
+    // Blanks to the edge, and no cell beyond it in a pane narrower than
+    // the inset.
+    cells.resize(usize::from(cols), blank);
+    cells
 }
 
 /// The cursor to draw on the terminal's rows: the overlay's if it has one,

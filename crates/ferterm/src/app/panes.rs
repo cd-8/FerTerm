@@ -217,7 +217,7 @@ impl Panes {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::pane::tests::{TIMEOUT, ending, rows, shell};
+    use super::super::pane::tests::{SCROLLBACK, TIMEOUT, ending, rows, shell};
     use super::*;
     use crate::pty::Shell;
     use std::cell::RefCell;
@@ -260,7 +260,7 @@ pub(super) mod tests {
                 // The test may be over by the time the shell exits.
                 let _ = sender.send(pane);
             };
-            let pane = Pane::spawn(id, &next.borrow(), size, wake);
+            let pane = Pane::spawn(id, &next.borrow(), size, SCROLLBACK, wake);
             pane.map_err(|error| format!("cannot start a shell: {error}"))
         };
         (Box::new(spawn), Shells { program, wakes })

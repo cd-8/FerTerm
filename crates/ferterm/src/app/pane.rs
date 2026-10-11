@@ -75,7 +75,8 @@ pub struct Pane {
 }
 
 impl Pane {
-    /// Starts `shell` in a terminal of `size` cells.
+    /// Starts `shell` in a terminal of `size` cells that keeps `scrollback`
+    /// lines of what scrolls off its top, or none of it with zero.
     ///
     /// `wake` is called from the pane's reader thread whenever [`Pane::pump`]
     /// has something to do: output is waiting, or the shell has exited. It
@@ -93,20 +94,23 @@ impl Pane {
         id: PaneId,
         shell: &Shell,
         size: Size,
+        scrollback: usize,
         wake: impl Fn(PaneId) + Send + 'static,
     ) -> io::Result<Pane> {
         let (pty, reader) = Pty::spawn(shell, size)?;
-        Pane::around(id, pty, reader, size, wake)
+        let terminal = Terminal::with_scrollback(size, scrollback);
+        Pane::around(id, pty, reader, terminal, wake)
     }
 
-    /// The pane of a shell that has been started in a terminal of `size`
-    /// cells: `pty` is its controlling half and `reader` what it prints.
-    /// [`Pane::spawn`] says the rest.
+    /// The pane of a shell that has been started: `pty` is its controlling
+    /// half, `reader` what it prints and `terminal` what that is drawn on,
+    /// which has the size the shell was started with. [`Pane::spawn`] says
+    /// the rest.
     fn around(
         id: PaneId,
         pty: Pty,
         reader: impl Read + Send + 'static,
-        size: Size,
+        terminal: Terminal,
         wake: impl Fn(PaneId) + Send + 'static,
     ) -> io::Result<Pane> {
         let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
@@ -131,7 +135,7 @@ impl Pane {
             })?;
         Ok(Pane {
             id,
-            terminal: Terminal::new(size),
+            terminal,
             pty,
             output,
             reader_over,
@@ -355,6 +359,10 @@ pub(super) mod tests {
     /// Longer than any step of a test should take, even on a busy machine.
     pub const TIMEOUT: Duration = Duration::from_secs(30);
 
+    /// How many lines of scrollback the terminals of the tests keep, where
+    /// a test is not about that.
+    pub const SCROLLBACK: usize = 10_000;
+
     pub fn shell(program: &str, args: &[&str]) -> Shell {
         Shell {
             program: program.into(),
@@ -376,8 +384,15 @@ pub(super) mod tests {
     /// A pane with no window, and the wakes its reader thread sends.
     pub fn spawn(shell: &Shell) -> (Pane, Receiver<PaneId>) {
         let (wake, wakes) = waker();
-        let pane = Pane::spawn(PaneId(7), shell, Size::new(80, 24), wake).unwrap();
+        let pane = Pane::spawn(PaneId(7), shell, Size::new(80, 24), SCROLLBACK, wake).unwrap();
         (pane, wakes)
+    }
+
+    /// How many lines `pane` holds: those of its screen and those that have
+    /// scrolled off it and are kept.
+    pub fn lines_held(pane: &Pane) -> u64 {
+        let lines = pane.terminal().lines();
+        lines.end - lines.start
     }
 
     /// Pumps `pane` on every wake, the way an event loop does, until `done`
@@ -588,7 +603,8 @@ pub(super) mod tests {
             reads: Arc::clone(&reads),
         };
         let (wake, wakes) = waker();
-        let mut pane = Pane::around(PaneId(7), pty, counted, size, wake).unwrap();
+        let terminal = Terminal::with_scrollback(size, SCROLLBACK);
+        let mut pane = Pane::around(PaneId(7), pty, counted, terminal, wake).unwrap();
 
         // A chunk for every place in the queue has been read, and one more:
         // the queue is full, and the reader waits with that one in hand.
@@ -698,7 +714,30 @@ pub(super) mod tests {
     #[test]
     fn a_shell_that_cannot_be_started_is_an_error() {
         let missing = shell("ferterm-no-such-program.exe", &[]);
-        assert!(Pane::spawn(PaneId(0), &missing, Size::new(80, 24), |_| {}).is_err());
+        let size = Size::new(80, 24);
+        assert!(Pane::spawn(PaneId(0), &missing, size, SCROLLBACK, |_| {}).is_err());
+    }
+
+    #[test]
+    fn the_terminal_keeps_as_much_scrollback_as_the_pane_was_started_with() {
+        let size = Size::new(80, 24);
+        for scrollback in [0, 7, 500] {
+            let program = shell("cmd.exe", &[]);
+            let mut pane = Pane::spawn(PaneId(7), &program, size, scrollback, |_| {}).unwrap();
+            assert_eq!(pane.terminal().size(), size);
+            for line in 0..1000 {
+                pane.terminal.advance(format!("line-{line}\r\n").as_bytes());
+            }
+            // The screen, and above it what was asked for and no more.
+            assert_eq!(lines_held(&pane), 24 + scrollback as u64, "{scrollback}");
+
+            // As far back as the view goes, the top row is the oldest line
+            // that is kept. The screen ends in a blank row, under line-999.
+            pane.scroll(i32::MAX);
+            let oldest = 1000 - 23 - scrollback;
+            assert_eq!(rows(&pane)[0], format!("line-{oldest}"), "{scrollback}");
+            close(pane);
+        }
     }
 
     #[test]

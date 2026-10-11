@@ -7,13 +7,15 @@
 #                    ~/.config/ferterm/config.toml when that is not set
 #
 # and runs with the values below when there is no file, so a copy of this
-# file changes nothing. Keep only the lines you want to change.
+# file changes nothing. Keep only the lines you want to change. To use a
+# file that is somewhere else, start FerTerm with `--config <file>`.
 #
 # The file is TOML (https://toml.io). A mistake in it never stops FerTerm
 # from starting. A table or key that FerTerm does not know is ignored, and a
 # value that a key cannot take leaves that key at its default; each gets a
 # warning that names its line, and the rest of the file still applies. Only
-# a file that is not valid TOML is left out as a whole.
+# a file that is not valid TOML is left out as a whole. The warnings are
+# shown at the bottom of the window when it opens, until the next key press.
 #
 # A Windows path is best written in single quotes, 'C:\Fonts\Mono.ttf'. In
 # double quotes each backslash has to be written twice.
@@ -46,7 +48,8 @@ lines = 10000
 [shell]
 # The program that runs in every pane: a string, either a path or a file
 # name to look for on the PATH. Empty means the platform's usual shell: on
-# Windows that is PowerShell, or the command prompt where there is none.
+# Windows that is PowerShell, or the command prompt where there is none. If
+# the program cannot be started, the usual shell is, without the arguments.
 program = ""
 # What is passed to the program: an array of strings, one for each
 # argument, as in ["-NoLogo", "-NoProfile"].
