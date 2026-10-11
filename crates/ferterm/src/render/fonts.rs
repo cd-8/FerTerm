@@ -2,6 +2,7 @@
 //! font directories.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::{fs, io};
 
 /// The font files to draw with, read into memory.
@@ -10,11 +11,40 @@ use std::{fs, io};
 /// optional: text in a style whose face is absent, or turns out not to be a
 /// usable font, is drawn in the nearest face that is available, ending at
 /// regular.
+///
+/// A clone shares the files with its original instead of copying them, so
+/// one set of fonts can be read once and a clone handed to every renderer
+/// that draws with it.
+#[derive(Clone)]
 pub struct Fonts {
-    pub(super) regular: Vec<u8>,
-    pub(super) bold: Option<Vec<u8>>,
-    pub(super) italic: Option<Vec<u8>>,
-    pub(super) bold_italic: Option<Vec<u8>>,
+    pub(super) regular: Font,
+    pub(super) bold: Option<Font>,
+    pub(super) italic: Option<Font>,
+    pub(super) bold_italic: Option<Font>,
+}
+
+/// One face: a font file, read into memory.
+///
+/// Clones share the bytes. They are a `Vec` behind the `Arc`, although they
+/// never change, because that is what reading a file gives: an `Arc<[u8]>`
+/// would have each file copied once more as it is loaded.
+#[derive(Clone)]
+pub(super) struct Font {
+    bytes: Arc<Vec<u8>>,
+}
+
+impl Font {
+    /// Reads the file at `path`.
+    fn read(path: &Path) -> io::Result<Font> {
+        Ok(Font {
+            bytes: Arc::new(fs::read(path)?),
+        })
+    }
+
+    /// The whole file.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 impl Fonts {
@@ -25,7 +55,7 @@ impl Fonts {
     /// found out by `Renderer::new`.
     pub fn from_file(path: &Path) -> io::Result<Fonts> {
         Ok(Fonts {
-            regular: fs::read(path)?,
+            regular: Font::read(path)?,
             bold: None,
             italic: None,
             bold_italic: None,
@@ -41,12 +71,12 @@ impl Fonts {
         let dirs = platform::font_dirs();
         for family in platform::FAMILIES {
             for dir in &dirs {
-                let Ok(regular) = fs::read(dir.join(family.regular)) else {
+                let Ok(regular) = Font::read(&dir.join(family.regular)) else {
                     continue;
                 };
                 let styled = |file: &str| match file {
                     "" => None,
-                    file => fs::read(dir.join(file)).ok(),
+                    file => Font::read(&dir.join(file)).ok(),
                 };
                 return Ok(Fonts {
                     regular,
@@ -195,6 +225,15 @@ mod platform {
 pub(super) mod tests {
     use super::*;
 
+    impl Font {
+        /// A face whose file holds `bytes`, whether or not they are a font.
+        pub fn holding(bytes: &[u8]) -> Font {
+            Font {
+                bytes: Arc::new(bytes.to_vec()),
+            }
+        }
+    }
+
     /// The system font, or `None` after saying why the calling test is
     /// skipped. A machine without a known font should not fail the tests.
     pub fn system_fonts() -> Option<Fonts> {
@@ -210,20 +249,39 @@ pub(super) mod tests {
     #[test]
     fn the_system_family_has_a_regular_face() {
         let Some(fonts) = system_fonts() else { return };
-        assert!(!fonts.regular.is_empty());
+        assert!(!fonts.regular.bytes().is_empty());
     }
 
     #[test]
     fn a_file_becomes_the_regular_face_alone() {
         let Some(system) = system_fonts() else { return };
         let path = std::env::temp_dir().join(format!("ferterm-font-{}.ttf", std::process::id()));
-        fs::write(&path, &system.regular).unwrap();
+        fs::write(&path, system.regular.bytes()).unwrap();
         let fonts = Fonts::from_file(&path);
         fs::remove_file(&path).unwrap();
 
         let fonts = fonts.unwrap();
-        assert_eq!(fonts.regular, system.regular);
+        assert_eq!(fonts.regular.bytes(), system.regular.bytes());
         assert!(fonts.bold.is_none() && fonts.italic.is_none() && fonts.bold_italic.is_none());
+    }
+
+    #[test]
+    fn a_clone_shares_the_files_with_its_original() {
+        let Some(fonts) = system_fonts() else { return };
+        let clone = fonts.clone();
+        let same_bytes = |one: &Font, other: &Font| std::ptr::eq(one.bytes(), other.bytes());
+        assert!(same_bytes(&fonts.regular, &clone.regular));
+        for (face, cloned) in [
+            (&fonts.bold, &clone.bold),
+            (&fonts.italic, &clone.italic),
+            (&fonts.bold_italic, &clone.bold_italic),
+        ] {
+            match (face, cloned) {
+                (Some(face), Some(cloned)) => assert!(same_bytes(face, cloned)),
+                (None, None) => {}
+                _ => panic!("a clone has other faces than its original"),
+            }
+        }
     }
 
     #[test]

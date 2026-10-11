@@ -10,7 +10,7 @@ use std::fmt;
 use ab_glyph_rasterizer::{Point, Rasterizer};
 use ttf_parser::{FaceParsingError, GlyphId, OutlineBuilder};
 
-use super::fonts::Fonts;
+use super::fonts::{Font, Fonts};
 
 /// Font sizes outside this range, in pixels per em, are moved to its nearest
 /// end. Below it nothing is legible; above it one glyph costs too much memory.
@@ -180,7 +180,7 @@ impl GlyphCache {
         let regular = Face::new(fonts.regular).map_err(|reason| FontError { reason })?;
         let (metrics, baseline) = measure(&regular, px)?;
         // A styled face that is not a usable font is as good as absent.
-        let styled = |bytes: Option<Vec<u8>>| bytes.and_then(|bytes| Face::new(bytes).ok());
+        let styled = |font: Option<Font>| font.and_then(|font| Face::new(font).ok());
         Ok(GlyphCache {
             faces: Faces {
                 regular,
@@ -311,14 +311,14 @@ impl Faces {
 /// Nothing read out of the file is kept beside it. What a glyph needs is
 /// looked up in the file when the glyph is first drawn, so a face costs the
 /// size of its file however many glyphs it has, and nothing to prepare.
-struct Face(Vec<u8>);
+struct Face(Font);
 
 impl Face {
-    /// Fails, with the reason, if `bytes` are not a font. Of a collection of
-    /// fonts, the first is the one used.
-    fn new(bytes: Vec<u8>) -> Result<Face, &'static str> {
-        match ttf_parser::Face::parse(&bytes, 0) {
-            Ok(_) => Ok(Face(bytes)),
+    /// Fails, with the reason, if the file of `font` is not a font. Of a
+    /// collection of fonts, the first is the one used.
+    fn new(font: Font) -> Result<Face, &'static str> {
+        match ttf_parser::Face::parse(font.bytes(), 0) {
+            Ok(_) => Ok(Face(font)),
             Err(error) => Err(reason(error)),
         }
     }
@@ -329,7 +329,7 @@ impl Face {
     /// That is why it is done for every glyph rather than once: the result
     /// borrows the bytes, and keeping the two together would take `unsafe`.
     fn parsed(&self) -> ttf_parser::Face<'_> {
-        ttf_parser::Face::parse(&self.0, 0).expect("these bytes parsed in `Face::new`")
+        ttf_parser::Face::parse(self.0.bytes(), 0).expect("these bytes parsed in `Face::new`")
     }
 }
 
@@ -667,7 +667,7 @@ mod tests {
     #[test]
     fn bytes_that_are_not_a_font_are_refused() {
         let fonts = Fonts {
-            regular: b"not a font".to_vec(),
+            regular: Font::holding(b"not a font"),
             bold: None,
             italic: None,
             bold_italic: None,
@@ -757,7 +757,7 @@ mod tests {
         let fonts = Fonts {
             regular: system.regular,
             bold: None,
-            italic: Some(b"not a font".to_vec()),
+            italic: Some(Font::holding(b"not a font")),
             bold_italic: None,
         };
         let mut cache = GlyphCache::new(fonts, 16.0).expect("the system font is usable");
