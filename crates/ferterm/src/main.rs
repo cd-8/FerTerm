@@ -17,6 +17,7 @@ mod command;
 mod config;
 mod input;
 mod pty;
+mod record;
 mod render;
 
 use std::env;
