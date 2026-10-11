@@ -23,6 +23,7 @@ draws the result in its own window.
 | Threading | The main thread owns all state. Each PTY has a reader thread that forwards output over a bounded channel, and a writer thread inside `pty` so that sending input never blocks |
 | Window chrome | No system title bar. FerTerm draws its own strip, in the style of Tabby: the title now, the tabs later, and the minimise, maximise and close buttons |
 | Config file | TOML, read with the parser of the `toml` crate alone (no serde) and walked by hand against a declared layout. The crate is confined to `config/document.rs` |
+| Recording format | asciinema's asciicast v2, so its tools can play our files and we can play theirs, plus one entry kind of our own (`B`, bytes that are not UTF-8, as hex) without which replay is not exact. Written and read by hand, no JSON crate |
 | Async runtime, GUI toolkit | None |
 
 ## Architecture
@@ -48,6 +49,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 | `ferterm::pty` | `Pty` | ConPTY now, POSIX later |
 | `ferterm::render` | `Renderer` | Fonts, glyph cache, colour resolution, cells to pixels |
 | `ferterm::clipboard` | Text in and out of the system clipboard | The OS clipboard API |
+| `ferterm::record` | `Recorder`, `Recording`, `Player` | The file format of a recording, the thread that writes it, its size cap |
 | `ferterm::command` | `Command`, `Mode` | The stable names of every user action |
 | `ferterm::input` | `Keymap` | Key-sequence matching per mode |
 | `ferterm::config` | Settings | The config file format and its defaults |
@@ -56,7 +58,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 ### Dependency rule
 
 - `ferterm-core` depends on nothing of ours and does no I/O.
-- `pty`, `render`, `clipboard`, `input`, `command` and `config` may use the core's types. They do not use each other, except that `input` and `config` use `command`.
+- `pty`, `render`, `clipboard`, `record`, `input`, `command` and `config` may use the core's types. They do not use each other, except that `input` and `config` use `command`.
 - `app` is the only module that imports all of them.
 - No trait is added for a boundary until a second implementation exists that must be chosen at runtime. ConPTY versus POSIX is chosen at compile time: one file per OS, same type name.
 
@@ -114,6 +116,8 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Models: find and label the addresses, paths and hashes a pane shows and narrow them by typed keys; list the commands for what is typed, with their keys. Pure, no window.
   - [ ] App: the commands and keys that open them, drawing the labels and the list, copying a picked hint, opening a picked address in the browser.
 - [ ] **M8 Record and replay.** A session is a log of what the terminal was fed: output bytes and resizes, in the order they were applied, each with a time offset. The screen at any moment is rebuilt by replaying the log.
+  - [x] Module: write a recording from a thread of its own with a 64 MiB cap, read one back whatever state the file is in, and play it into a terminal with pause, speed and seeking. Seeking replays from the start: about one second per 100 MiB, so no checkpoints.
+  - [ ] Core: the screen as output, so that a recording started in the middle of a session begins with what was on the screen, and a restored pane can be handed its history.
   - [ ] Record and play back: a command starts and stops recording to a file, shown in the title strip while it runs; a player pane replays a file with pause, speed and seeking.
   - [ ] Restore after restart, opt-in: scrollback comes back with a fresh shell under it. Processes are not restored.
   - Rules: off by default; keystrokes are never recorded; the log has a size cap; writing happens off the main thread; no cost while off. Seeking replays from the start, with in-memory checkpoints only if that proves slow. No snapshots of internal state on disk. Look at the asciinema format first.
