@@ -16,13 +16,26 @@
 //! A pane knows nothing of windows. Whoever spawns it says how its owner is
 //! woken, which is all the reader thread ever does besides queueing.
 //!
+//! # Recording
+//!
+//! What the terminal is fed, the output and its sizes, can be recorded to a
+//! file while it is fed ([`Pane::record`]). The recording is the work of
+//! `tap`, which the pane tells of both right where it feeds the terminal.
+//! What comes of a recording later, that it is complete or that it stopped
+//! by itself, the pane has as news for the user ([`Pane::take_news`]),
+//! and its owner is woken for it as for output.
+//!
 //! # Ending
 //!
 //! [`Pane::end`] tells the shell to go and returns at once, with an
 //! [`Ending`] to wait for it by. The reader thread is what the wait is for:
 //! it reads on, dropping what it reads, until the output ends, which is when
-//! the processes behind the terminal are gone.
+//! the processes behind the terminal are gone. A recording that was going
+//! is stopped, and the wait is for its file to be complete as well.
 
+mod tap;
+
+use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::mem;
 use std::sync::Arc;
@@ -33,7 +46,16 @@ use std::time::{Duration, Instant};
 
 use ferterm_core::{Key, Mods, Size, Terminal};
 
+use self::tap::{Tap, Wake};
+use super::recordings::{Bytes, Recordings};
 use crate::pty::{Pty, Shell};
+use crate::record::Status;
+
+/// What a pane is called until its shell sets a title.
+pub const UNTITLED: &str = "FerTerm";
+
+/// What the title of a pane starts with while the pane is being recorded.
+pub const RECORDING: &str = "\u{25CF}";
 
 /// The most output one read takes from the PTY, and so the size of the largest
 /// chunk in the queue.
@@ -67,6 +89,10 @@ pub struct Pane {
     /// Set by the reader thread when it asks for a wake and cleared by `pump`,
     /// so that any number of chunks queued in between cost one wake.
     notified: Arc<AtomicBool>,
+    /// Records what the terminal is fed, while a recording is being made.
+    tap: Tap,
+    /// Wakes the owner for this pane, from whatever thread.
+    wake: Wake,
     /// The viewport may be away from the live screen. Never false while it is.
     scrolled_back: bool,
     /// The picture may differ from when `take_changed` was last called.
@@ -86,6 +112,10 @@ impl Pane {
     /// shell exits. That last one can come after the pane has been ended,
     /// and then asks for nothing.
     ///
+    /// It is called as well, from a thread of the recording, when there is
+    /// news of one ([`Pane::take_news`]), which can also be after the pane
+    /// has been ended.
+    ///
     /// # Errors
     ///
     /// Fails if the shell cannot be started (see [`Pty::spawn`]) or the
@@ -95,7 +125,7 @@ impl Pane {
         shell: &Shell,
         size: Size,
         scrollback: usize,
-        wake: impl Fn(PaneId) + Send + 'static,
+        wake: impl Fn(PaneId) + Send + Sync + 'static,
     ) -> io::Result<Pane> {
         let (pty, reader) = Pty::spawn(shell, size)?;
         let terminal = Terminal::with_scrollback(size, scrollback);
@@ -111,24 +141,26 @@ impl Pane {
         pty: Pty,
         reader: impl Read + Send + 'static,
         terminal: Terminal,
-        wake: impl Fn(PaneId) + Send + 'static,
+        wake: impl Fn(PaneId) + Send + Sync + 'static,
     ) -> io::Result<Pane> {
         let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
         let (reading, reader_over): (Sender<()>, _) = mpsc::channel();
         let notified = Arc::new(AtomicBool::new(false));
         let asked = Arc::clone(&notified);
+        let wake: Wake = Arc::new(move || wake(id));
+        let woken = Arc::clone(&wake);
         thread::Builder::new()
             .name(format!("pane-{}", id.0))
             .spawn(move || {
                 forward(reader, queue, || {
                     if !asked.swap(true, Ordering::AcqRel) {
-                        wake(id);
+                        woken();
                     }
                 });
                 // The queue has lost its sending end, which is how the pane
                 // learns that the output is over. This wake is not held back:
                 // the pane may have looked just before that happened.
-                wake(id);
+                woken();
                 // Given up last of all: whoever waits for the shell to be
                 // gone is waiting for this.
                 drop(reading);
@@ -140,6 +172,8 @@ impl Pane {
             output,
             reader_over,
             notified,
+            tap: Tap::default(),
+            wake,
             scrolled_back: false,
             changed: true,
             exited: false,
@@ -178,6 +212,7 @@ impl Pane {
             match self.output.try_recv() {
                 Ok(chunk) => {
                     self.terminal.advance(&chunk);
+                    self.tap.output(&chunk);
                     self.changed = true;
                     // Taken after every chunk: the terminal keeps few answers
                     // and drops those that do not fit.
@@ -263,27 +298,94 @@ impl Pane {
             return;
         }
         self.terminal.resize(size);
+        self.tap.resize(size);
         // Fails only if the shell is on its way out, which `pump` reports.
         let _ = self.pty.resize(size);
         self.changed = true;
     }
 
+    /// Adds to `title` what a tab is to call the pane: the title that its
+    /// shell has set, or the program's name. While the pane is being
+    /// recorded that follows [`RECORDING`] and the size of the recording so
+    /// far.
+    ///
+    /// The size changes only as the recording grows, which is with output:
+    /// asking again when the pane was pumped is often enough.
+    pub fn title(&self, title: &mut String) {
+        if let Some(bytes) = self.tap.bytes() {
+            let _ = write!(title, "{RECORDING} {} ", Bytes(bytes));
+        }
+        let set = self.terminal.title();
+        title.push_str(if set.is_empty() { UNTITLED } else { set });
+    }
+
+    /// True while what the terminal is fed is being recorded.
+    pub fn is_recorded(&self) -> bool {
+        self.tap.is_on()
+    }
+
+    /// Starts recording what the terminal is fed from now on, its output
+    /// and its sizes, in a new file among `recordings`, and returns what to
+    /// tell the user of it: where the file is. What is typed is never
+    /// recorded, only what the shell prints of it.
+    ///
+    /// The recording goes on until [`Pane::stop_recording`], until the pane
+    /// ends, or until it stops by itself, with its file full or failing,
+    /// which is news then ([`Pane::take_news`]). It costs the thread that
+    /// owns the pane a note of each piece of output and nothing else: the
+    /// file is written by a thread of the recording's own.
+    ///
+    /// # Errors
+    ///
+    /// Returns a line for the user if the pane is being recorded already or
+    /// the file cannot be made.
+    pub fn record(&mut self, recordings: &Recordings) -> Result<Vec<String>, String> {
+        self.tap.start(recordings, &self.terminal, &self.wake)
+    }
+
+    /// Stops recording, if the pane is being recorded, without waiting for
+    /// the file to be complete. That it is, or why it is not, is news a
+    /// moment later, which the owner is woken for.
+    pub fn stop_recording(&mut self) {
+        self.tap.stop(&self.wake);
+    }
+
+    /// Adds to `news` what the pane has to tell the user since this was
+    /// last asked, a few lines for each thing: how a recording that was
+    /// stopped has ended, or that the pane's recording stopped by itself.
+    ///
+    /// Ask whenever the pane was pumped: it is woken for all of it. Asking
+    /// costs next to nothing.
+    pub fn take_news(&mut self, news: &mut Vec<String>) {
+        self.tap.take_news(news);
+    }
+
     /// Tells the shell to end and returns at once, whatever the shell is
     /// doing. The pane is gone with this call and the shell a moment after
     /// it, or several seconds after if it was still starting: the
-    /// [`Ending`] says when.
+    /// [`Ending`] says when. A recording that was going is stopped, and the
+    /// ending has what to tell the user of that.
     ///
     /// Wait for the ending before the process exits. A shell that is still
-    /// on its way out then would be left running.
+    /// on its way out then would be left running, and a recording that is
+    /// not complete would stay so.
     pub fn end(self) -> Ending {
         let Pane {
-            pty, reader_over, ..
+            pty,
+            reader_over,
+            tap,
+            ..
         } = self;
         // Ends the session, without blocking. The rest of the pane goes when
         // this returns, the queue of output with it, which tells the reader
         // thread that nobody takes what it reads any more.
         drop(pty);
-        Ending { reader_over }
+        let (told, recordings) = tap.end();
+        Ending {
+            reader_over,
+            recordings,
+            told,
+        }
     }
 
     fn send(&mut self, bytes: &[u8]) {
@@ -306,20 +408,39 @@ impl Pane {
     }
 }
 
-/// A shell that has been told to end and may not be gone yet.
+/// A pane that has been ended: a shell that was told to go and may not be
+/// gone yet, and the recordings of the pane that may not be complete yet.
 pub struct Ending {
+    /// Disconnects when the reader thread is over.
     reader_over: Receiver<()>,
+    /// One for each recording that was not complete when the pane ended.
+    /// It gets how the recording ended, or disconnects, when it is.
+    recordings: Vec<Receiver<Status>>,
+    /// What the user should be told of the end: where the recording is
+    /// that was going when the pane ended. Nothing if none was.
+    pub told: Vec<String>,
 }
 
 impl Ending {
     /// Waits until the shell's output has ended, which is when the
-    /// processes behind the terminal are gone. Returns false if that takes
-    /// longer than `timeout`.
+    /// processes behind the terminal are gone, and until the pane's
+    /// recordings are complete. Returns false if that takes longer than
+    /// `timeout`.
     ///
-    /// With no time to wait it only looks: true if they are gone already.
+    /// With no time to wait it only looks: true if all of that is so
+    /// already.
     pub fn wait(&self, timeout: Duration) -> bool {
-        let over = self.reader_over.recv_timeout(timeout);
-        matches!(over, Err(RecvTimeoutError::Disconnected))
+        let deadline = Instant::now() + timeout;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let shell = self.reader_over.recv_timeout(left());
+        let complete = |recording: &Receiver<Status>| {
+            // However it ended, and whether or not that was said.
+            !matches!(
+                recording.recv_timeout(left()),
+                Err(RecvTimeoutError::Timeout)
+            )
+        };
+        matches!(shell, Err(RecvTimeoutError::Disconnected)) && self.recordings.iter().all(complete)
     }
 }
 
@@ -351,7 +472,11 @@ fn forward(mut reader: impl Read, queue: SyncSender<Vec<u8>>, notify: impl Fn())
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::recordings::tests::TempDir;
+    use super::tap::tests::played;
     use super::*;
+    use crate::record::{Player, Recording};
+    use ferterm_core::{Cell, Cursor};
     use std::ffi::OsString;
     use std::sync::atomic::AtomicUsize;
     use std::{env, fs, process};
@@ -372,7 +497,7 @@ pub(super) mod tests {
     }
 
     /// What a pane without a window is woken by, and the wakes it sends.
-    fn waker() -> (impl Fn(PaneId) + Send + 'static, Receiver<PaneId>) {
+    fn waker() -> (impl Fn(PaneId) + Send + Sync + 'static, Receiver<PaneId>) {
         let (sender, wakes) = mpsc::channel();
         let wake = move |id| {
             // The test may be over by the time the shell exits.
@@ -441,7 +566,83 @@ pub(super) mod tests {
     /// An ending that is not over until what comes with it is dropped.
     pub fn ending() -> (Ending, Sender<()>) {
         let (reading, reader_over) = mpsc::channel();
-        (Ending { reader_over }, reading)
+        let ending = Ending {
+            reader_over,
+            recordings: Vec::new(),
+            told: Vec::new(),
+        };
+        (ending, reading)
+    }
+
+    /// What a shell prints, a piece at a time as a test hands it over: a
+    /// read waits for the next piece, and the output ends when the test
+    /// drops its end.
+    struct Scripted(Receiver<Vec<u8>>);
+
+    impl Read for Scripted {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let Ok(piece) = self.0.recv() else {
+                return Ok(0);
+            };
+            buffer[..piece.len()].copy_from_slice(&piece);
+            Ok(piece.len())
+        }
+    }
+
+    /// A pane of `size` cells whose terminal is fed what the test says and
+    /// nothing else, so that what a recording of it holds is known to the
+    /// byte: a shell is there, as a pane has one, but what it prints goes
+    /// nowhere. With it comes what [`feed`] needs.
+    fn scripted(size: Size) -> (Pane, Sender<Vec<u8>>, Receiver<PaneId>) {
+        let (pty, mut printed) = Pty::spawn(&shell("cmd.exe", &[]), size).unwrap();
+        // Read to its end, as a reader thread would: a console that nobody
+        // reads from blocks in the end.
+        thread::spawn(move || io::copy(&mut printed, &mut io::sink()));
+        let (script, pieces) = mpsc::channel();
+        let (wake, wakes) = waker();
+        let terminal = Terminal::with_scrollback(size, SCROLLBACK);
+        let pane = Pane::around(PaneId(7), pty, Scripted(pieces), terminal, wake);
+        (pane.unwrap(), script, wakes)
+    }
+
+    /// Has `pane` take `output` as what its shell printed, and waits until
+    /// its terminal has been fed that.
+    fn feed(pane: &mut Pane, script: &Sender<Vec<u8>>, wakes: &Receiver<PaneId>, output: &[u8]) {
+        script.send(output.to_vec()).unwrap();
+        let woken = wakes.recv_timeout(TIMEOUT);
+        assert_eq!(woken, Ok(pane.id()), "no wake for output");
+        while pane.pump(Duration::from_millis(4)) {}
+    }
+
+    /// Waits for `pane` to be woken and returns the news it has then.
+    fn news_after_wake(pane: &mut Pane, wakes: &Receiver<PaneId>) -> Vec<String> {
+        let woken = wakes.recv_timeout(TIMEOUT);
+        assert_eq!(woken, Ok(pane.id()), "no wake for news");
+        pane.pump(Duration::ZERO);
+        let mut news = Vec::new();
+        pane.take_news(&mut news);
+        news
+    }
+
+    /// Everything a terminal holds that a user can come to see: its size,
+    /// its title, its cursor, and every line of its screen and above it,
+    /// cell by cell.
+    fn held(terminal: &Terminal) -> (Size, String, Cursor, Vec<Vec<Cell>>) {
+        let lines = terminal.lines();
+        let cells = lines.map(|line| terminal.line(line).into_owned());
+        (
+            terminal.size(),
+            terminal.title().to_owned(),
+            terminal.cursor(),
+            cells.collect(),
+        )
+    }
+
+    /// The name of the one file in `dir`.
+    fn only_file(dir: &TempDir) -> String {
+        let mut names = dir.names();
+        assert_eq!(names.len(), 1, "{names:?}");
+        names.remove(0)
     }
 
     #[test]
@@ -749,5 +950,176 @@ pub(super) mod tests {
         // The PTY gives a shell five seconds before it is stopped by force.
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(ending.wait(Duration::ZERO), "gone for good");
+    }
+
+    // Recording.
+
+    /// The recorder is told exactly what the terminal is fed, in the order
+    /// it is fed it: a terminal that is fed the recording ends up as the
+    /// pane's has, down to the last cell of what scrolled off.
+    #[test]
+    fn a_recording_played_back_shows_what_the_pane_shows() {
+        let dir = TempDir::missing("pane-played");
+        let (mut pane, script, wakes) = scripted(Size::new(40, 6));
+        // From before the first output, so that the terminal that plays it
+        // back starts out as this one does.
+        pane.record(&dir.recordings()).unwrap();
+        let name = only_file(&dir);
+
+        let scrolling: String = (0..30).map(|line| format!("line-{line}\r\n")).collect();
+        let fed: [(&[u8], Option<Size>); 7] = [
+            (b"one\r\ntwo \x1b[1;31mred\x1b[m\r\n", None),
+            (b"\x1b]0;a title\x07wide \xe4\xb8\x96\xe7\x95\x8c\r\n", None),
+            // A sequence in two pieces, and a new size between two others.
+            (b"cut \x1b[4", Some(Size::new(50, 4))),
+            (b"munder\x1b[m\r\n", None),
+            (scrolling.as_bytes(), Some(Size::new(30, 8))),
+            // Bytes that are no text, which a recording keeps as they are.
+            (b"not text: \xff\xfe\x9c!\r\n", None),
+            (b"the end", None),
+        ];
+        for (output, size) in fed {
+            feed(&mut pane, &script, &wakes, output);
+            if let Some(size) = size {
+                pane.resize(size);
+            }
+        }
+        // The same size again is no resize, and so none in the recording.
+        pane.resize(Size::new(30, 8));
+
+        // Stopping tells how it ended when the file is complete.
+        pane.stop_recording();
+        assert!(!pane.is_recorded());
+        let news = news_after_wake(&mut pane, &wakes);
+        let file = dir.0.join(&name);
+        let size = Bytes(fs::metadata(&file).unwrap().len());
+        assert_eq!(
+            news,
+            [
+                format!("recorded {size}: {name}"),
+                format!("in {}", dir.0.display())
+            ]
+        );
+
+        let recording = Recording::open(&file).unwrap();
+        assert_eq!(recording.problem(), None);
+        assert_eq!(recording.size(), Size::new(40, 6));
+        let mut player = Player::new(recording, SCROLLBACK);
+        while player.due_in().is_some() {
+            player.advance(Duration::from_secs(3600));
+        }
+        assert_eq!(held(player.terminal()), held(pane.terminal()));
+        assert_eq!(pane.terminal().title(), "a title");
+        assert_eq!(pane.terminal().size(), Size::new(30, 8));
+        assert_eq!(rows(&pane)[7], "the end");
+
+        drop(script);
+        close(pane);
+    }
+
+    #[test]
+    fn the_title_of_a_pane_says_that_it_is_recorded_and_how_much() {
+        let dir = TempDir::missing("pane-title");
+        let (mut pane, script, wakes) = scripted(Size::new(40, 6));
+        let title = |pane: &Pane| {
+            let mut title = String::from("kept ");
+            pane.title(&mut title);
+            title
+        };
+        assert_eq!(title(&pane), "kept FerTerm");
+        feed(&mut pane, &script, &wakes, b"\x1b]0;cmd\x07");
+        assert_eq!(title(&pane), "kept cmd");
+
+        pane.record(&dir.recordings()).unwrap();
+        assert_eq!(title(&pane), "kept \u{25CF} 1 KB cmd");
+        // The size is the file's, which is written by another thread.
+        feed(&mut pane, &script, &wakes, &[b'x'; 2000]);
+        let deadline = Instant::now() + TIMEOUT;
+        while title(&pane) != "kept \u{25CF} 3 KB cmd" {
+            assert!(Instant::now() < deadline, "{}", title(&pane));
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        pane.stop_recording();
+        assert_eq!(title(&pane), "kept cmd");
+        drop(script);
+        close(pane);
+    }
+
+    #[test]
+    fn a_pane_is_recorded_once_at_a_time_and_says_why_it_cannot_be() {
+        let dir = TempDir::missing("pane-once");
+        let (mut pane, script, _wakes) = scripted(Size::new(40, 6));
+        let nowhere = Recordings::new(None);
+        let why = pane.record(&nowhere).unwrap_err();
+        assert!(
+            why.starts_with("there is no folder for recordings"),
+            "{why}"
+        );
+        assert!(!pane.is_recorded());
+
+        let told = pane.record(&dir.recordings()).unwrap();
+        assert_eq!(told[0], format!("recording to {}", only_file(&dir)));
+        assert!(pane.is_recorded());
+        let again = pane.record(&dir.recordings());
+        assert_eq!(again.unwrap_err(), "this pane is being recorded already");
+        only_file(&dir);
+
+        // Stopping what is not going does nothing.
+        pane.stop_recording();
+        pane.stop_recording();
+        assert!(!pane.is_recorded());
+        drop(script);
+        close(pane);
+    }
+
+    #[test]
+    fn ending_a_pane_that_is_recorded_completes_the_recording() {
+        let dir = TempDir::missing("pane-end");
+        let (mut pane, script, wakes) = scripted(Size::new(40, 6));
+        pane.record(&dir.recordings()).unwrap();
+        let name = only_file(&dir);
+        feed(&mut pane, &script, &wakes, b"up to the end");
+
+        let ending = pane.end();
+        assert_eq!(
+            ending.told,
+            [
+                format!("the pane that closed was being recorded: {name}"),
+                format!("in {}", dir.0.display())
+            ]
+        );
+        // The wait is for the shell and for the file.
+        drop(script);
+        assert!(ending.wait(TIMEOUT), "the pane's end took too long");
+        let (rows, size) = played(&dir.0.join(name));
+        assert_eq!(
+            (rows[0].as_str(), size),
+            ("up to the end", Size::new(40, 6))
+        );
+    }
+
+    #[test]
+    fn an_ending_is_not_over_while_a_recording_is_not_complete() {
+        let (reading, reader_over) = mpsc::channel::<()>();
+        let (told, outcome) = mpsc::channel();
+        let ending = Ending {
+            reader_over,
+            recordings: vec![outcome],
+            told: Vec::new(),
+        };
+        drop(reading);
+        assert!(!ending.wait(Duration::from_millis(20)));
+
+        // Complete when it is said how it ended, and when nobody is left
+        // to say it.
+        let status = Status {
+            state: crate::record::State::Finished,
+            bytes: 9,
+        };
+        told.send(status).unwrap();
+        assert!(ending.wait(Duration::ZERO));
+        drop(told);
+        assert!(ending.wait(Duration::ZERO));
     }
 }

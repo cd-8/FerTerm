@@ -66,7 +66,7 @@ impl Recordings {
     }
 
     /// Starts a recording in a new file of the folder, named after this
-    /// moment, and returns the file's path.
+    /// moment, and returns the file's path with what `start` made of it.
     ///
     /// `start` is what starts the recording: it is given the path, and must
     /// fail with `AlreadyExists` if there is a file there, without having
@@ -76,16 +76,19 @@ impl Recordings {
     ///
     /// Returns a line for the user if there is no folder and none can be
     /// made, or `start` fails for another reason.
-    pub fn create(&self, start: impl FnMut(&Path) -> io::Result<()>) -> Result<PathBuf, String> {
+    pub fn create<T>(
+        &self,
+        start: impl FnMut(&Path) -> io::Result<T>,
+    ) -> Result<(PathBuf, T), String> {
         self.create_at(SystemTime::now(), start)
     }
 
     /// As [`Recordings::create`], for a recording started at `now`.
-    fn create_at(
+    fn create_at<T>(
         &self,
         now: SystemTime,
-        mut start: impl FnMut(&Path) -> io::Result<()>,
-    ) -> Result<PathBuf, String> {
+        mut start: impl FnMut(&Path) -> io::Result<T>,
+    ) -> Result<(PathBuf, T), String> {
         let dir = self.dir()?;
         let cannot = |what: &Path, error: io::Error| {
             let what = what.display();
@@ -97,7 +100,7 @@ impl Recordings {
         for earlier in 0..MOST_IN_A_SECOND {
             let file = dir.join(file_name(since_1970.as_secs(), earlier));
             match start(&file) {
-                Ok(()) => return Ok(file),
+                Ok(started) => return Ok((file, started)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(cannot(&file, error)),
             }
@@ -414,7 +417,7 @@ pub(super) mod tests {
         let dir = TempDir::missing("create");
         let nested = Recordings::new(Some(dir.0.join("not").join("there yet")));
         let now = at(1_791_727_402);
-        let first = nested.create_at(now, make).unwrap();
+        let (first, ()) = nested.create_at(now, make).unwrap();
         assert_eq!(
             first,
             dir.0
@@ -424,24 +427,25 @@ pub(super) mod tests {
         );
         assert!(first.is_file());
 
-        // In the same second, and with a file in the way that is not one
-        // of ours to replace.
-        let second = nested.create_at(now, make).unwrap();
-        let third = nested.create_at(now, make).unwrap();
+        // In the same second, each with the files of the others in its way.
+        let (second, ()) = nested.create_at(now, make).unwrap();
+        let (third, ()) = nested.create_at(now, make).unwrap();
         let name = |file: &Path| file.file_name().unwrap().to_str().unwrap().to_owned();
         assert_eq!(name(&second), "2026-10-11T14-03-22Z_02.cast");
         assert_eq!(name(&third), "2026-10-11T14-03-22Z_03.cast");
-        let later = nested.create_at(at(1_791_727_403), make).unwrap();
+        let (later, ()) = nested.create_at(at(1_791_727_403), make).unwrap();
         assert_eq!(name(&later), "2026-10-11T14-03-23Z.cast");
 
-        // Nothing was started in a file that was there.
+        // Nothing was started in a file that was there, and what was
+        // started in the one that was not comes back with its path.
         let mut tried = Vec::new();
         let fourth = nested.create_at(now, |file| {
             tried.push(name(file));
-            make(file)
+            make(file).map(|()| tried.len())
         });
-        assert_eq!(name(&fourth.unwrap()), "2026-10-11T14-03-22Z_04.cast");
-        assert_eq!(tried.len(), 4);
+        let (fourth, started) = fourth.unwrap();
+        assert_eq!(name(&fourth), "2026-10-11T14-03-22Z_04.cast");
+        assert_eq!((started, tried.len()), (4, 4));
     }
 
     #[test]
@@ -468,7 +472,7 @@ pub(super) mod tests {
         let mut asked = 0;
         let why = dir.recordings().create_at(at(0), |_| {
             asked += 1;
-            Err(io::Error::other("the disk is on fire"))
+            Err::<(), _>(io::Error::other("the disk is on fire"))
         });
         let file = dir.0.join("1970-01-01T00-00-00Z.cast");
         assert_eq!(
@@ -478,7 +482,7 @@ pub(super) mod tests {
         assert_eq!(asked, 1);
 
         // A second in which every name is taken.
-        let always = |_: &Path| Err(io::ErrorKind::AlreadyExists.into());
+        let always = |_: &Path| Err::<(), _>(io::ErrorKind::AlreadyExists.into());
         let why = dir.recordings().create_at(at(0), always).unwrap_err();
         assert!(why.ends_with("too many recordings were started this second"));
         assert_eq!(dir.names(), ["in-the-way"]);
