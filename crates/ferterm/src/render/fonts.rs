@@ -1,12 +1,14 @@
-//! Where font files come from: a path the caller names, or the platform's
-//! font directories.
+//! Where font files come from: a path the caller names, a family looked for
+//! by its name among the installed fonts, or the platform's usual monospace
+//! family.
 
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::{fs, io};
 
-// Nothing asks a file for its names yet.
-#[cfg(test)]
+use names::Member;
+
 mod names;
 
 /// The font files to draw with, read into memory.
@@ -103,6 +105,151 @@ impl Fonts {
             "no known monospace font is installed",
         ))
     }
+
+    /// Reads the installed family called `name`, with whichever of its bold
+    /// and italic faces are installed. Case is disregarded in the name.
+    ///
+    /// The name is the one that a regular face shares with its bold and
+    /// italic variants, and with no others: `Cascadia Mono`, or `Segoe UI
+    /// Light` for the light weight of Segoe UI, which is a family of its
+    /// own. A family that has no regular face is drawn in the nearest that
+    /// it does have.
+    ///
+    /// Fails with `io::ErrorKind::NotFound` if no font of that family is
+    /// installed.
+    pub fn family(name: &str) -> io::Result<Fonts> {
+        Fonts::family_among(platform::candidates(name), name)
+    }
+
+    /// Reads the family called `name` from those of `files` that hold fonts
+    /// of it.
+    fn family_among(files: Vec<PathBuf>, name: &str) -> io::Result<Fonts> {
+        let mut picked = Picked::default();
+        for file in files {
+            picked.look_in(&file, name);
+        }
+        picked.read()?.ok_or_else(|| {
+            let reason = format!("no font family named {name:?} is installed");
+            io::Error::new(io::ErrorKind::NotFound, reason)
+        })
+    }
+}
+
+/// The fonts picked for a family so far: for each style, the one that fits
+/// it best of those found, with the file it is in.
+#[derive(Default)]
+struct Picked {
+    /// The regular, bold, italic and bold-italic fonts, in that order.
+    faces: [Option<(PathBuf, Member)>; 4],
+}
+
+impl Picked {
+    /// Picks from the fonts of `family` in the font file at `path`. A file
+    /// that cannot be opened holds none, like one that is not a font file.
+    fn look_in(&mut self, path: &Path, family: &str) {
+        if !is_font_file(path) {
+            return;
+        }
+        let Ok(mut file) = File::open(path) else {
+            return;
+        };
+        for member in names::members(&mut file, family) {
+            self.offer(path, member);
+        }
+    }
+
+    /// Picks `member`, a font in the file at `path`, for its style, unless a
+    /// font found before fits that style better.
+    fn offer(&mut self, path: &Path, member: Member) {
+        // A family is meant to have one font to a style. Where one has
+        // several, the one meant is taken to be the one whose weight is the
+        // nearest to what is usual for the style. The first found is kept
+        // of two that are as near.
+        let usual: u16 = if member.bold { 700 } else { 400 };
+        let off = |member: &Member| member.weight.abs_diff(usual);
+        let face = &mut self.faces[usize::from(member.bold) + 2 * usize::from(member.italic)];
+        if face
+            .as_ref()
+            .is_none_or(|(_, held)| off(&member) < off(held))
+        {
+            *face = Some((path.to_owned(), member));
+        }
+    }
+
+    /// Reads the files of the fonts picked. `None` if none was.
+    ///
+    /// Only the regular face failing to be read is an error. A styled face
+    /// that cannot be read is left out, as one that is not installed is.
+    fn read(self) -> io::Result<Option<Fonts>> {
+        // A file is read once, however many of the fonts are in it.
+        let mut files: Vec<(PathBuf, Font)> = Vec::new();
+        let mut read = |(path, member): (PathBuf, Member)| -> io::Result<Font> {
+            let file = match files.iter().find(|(read, _)| *read == path) {
+                Some((_, file)) => file.clone(),
+                None => {
+                    let file = Font::read(&path)?;
+                    files.push((path, file.clone()));
+                    file
+                }
+            };
+            Ok(Font {
+                index: member.index,
+                ..file
+            })
+        };
+        let [regular, bold, italic, bold_italic] = self.faces.map(|face| face.map(&mut read));
+        let [bold, italic, bold_italic] =
+            [bold, italic, bold_italic].map(|face| face.and_then(Result::ok));
+        let regular = match regular {
+            Some(regular) => regular?,
+            // Best first. A change of slant changes the look of text less
+            // than a change of weight.
+            None => match italic.clone().or(bold.clone()).or(bold_italic.clone()) {
+                Some(nearest) => nearest,
+                None => return Ok(None),
+            },
+        };
+        Ok(Some(Fonts {
+            regular,
+            bold,
+            italic,
+            bold_italic,
+        }))
+    }
+}
+
+/// Whether `path` has the name of a file of fonts that are outlines, the
+/// only kind that is read here.
+fn is_font_file(path: &Path) -> bool {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    let known = ["ttf", "otf", "ttc", "otc"];
+    extension.is_some_and(|extension| {
+        known
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Every file in `dirs` and in the directories inside them, however deep.
+/// A directory that cannot be read has none.
+fn files_under(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut unread = dirs.to_vec();
+    while let Some(dir) = unread.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            // A link to a directory is not one, which keeps a link to a
+            // directory further up from making this go round forever.
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => unread.push(entry.path()),
+                Ok(_) => files.push(entry.path()),
+                Err(_) => {}
+            }
+        }
+    }
+    files
 }
 
 /// The file names of one font family's faces. A face the family does not ship
@@ -131,6 +278,9 @@ const fn family(
 // Each platform module lists the families to try, most preferred first, and
 // the directories a family's files may be in. All of a family's files are
 // taken from the first directory that has its regular face.
+//
+// For a family that is asked for by name, each says which of the installed
+// font files to ask whether they hold fonts of it.
 
 #[cfg(windows)]
 mod platform {
@@ -157,6 +307,11 @@ mod platform {
             dirs.push(PathBuf::from(local_app_data).join(r"Microsoft\Windows\Fonts"));
         }
         dirs
+    }
+
+    /// Every installed font file, whatever the family.
+    pub fn candidates(_family: &str) -> Vec<PathBuf> {
+        files_under(&font_dirs())
     }
 }
 
@@ -185,6 +340,19 @@ mod platform {
             "/Library/Fonts",
         ];
         dirs.into_iter().map(PathBuf::from).collect()
+    }
+
+    /// Every installed font file, whatever the family: those of the system,
+    /// those added for everyone, and those of the user.
+    pub fn candidates(_family: &str) -> Vec<PathBuf> {
+        let mut dirs = vec![
+            PathBuf::from("/System/Library/Fonts"),
+            PathBuf::from("/Library/Fonts"),
+        ];
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join("Library/Fonts"));
+        }
+        files_under(&dirs)
     }
 }
 
@@ -220,6 +388,20 @@ mod platform {
         ];
         dirs.into_iter().map(PathBuf::from).collect()
     }
+
+    /// Every installed font file, whatever the family: those that packages
+    /// install, those added for everyone, and those of the user.
+    pub fn candidates(_family: &str) -> Vec<PathBuf> {
+        let mut dirs = vec![
+            PathBuf::from("/usr/share/fonts"),
+            PathBuf::from("/usr/local/share/fonts"),
+        ];
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            dirs.extend([home.join(".local/share/fonts"), home.join(".fonts")]);
+        }
+        files_under(&dirs)
+    }
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -231,10 +413,15 @@ mod platform {
     pub fn font_dirs() -> Vec<PathBuf> {
         Vec::new()
     }
+
+    pub fn candidates(_family: &str) -> Vec<PathBuf> {
+        files_under(&font_dirs())
+    }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::names::tests::{Tables, collection, font, names, style, styled};
     use super::*;
 
     impl Font {
@@ -310,6 +497,239 @@ pub(super) mod tests {
         let missing = std::env::temp_dir().join("ferterm-no-such-font.ttf");
         let Err(error) = Fonts::from_file(&missing) else {
             panic!("read a file that does not exist");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// A folder of font files that is there for one test and gone after it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        /// An empty folder that no other test and no other run of the tests
+        /// uses.
+        fn new(test: &str) -> Folder {
+            let name = format!("ferterm-fonts-{}-{test}", std::process::id());
+            let folder = Folder(std::env::temp_dir().join(name));
+            fs::create_dir_all(&folder.0).unwrap();
+            folder
+        }
+
+        /// Puts a file that holds `bytes` at `name`, which may lead into
+        /// folders inside this one.
+        fn put(&self, name: &str, bytes: &[u8]) {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+
+        /// The family called `name`, as far as the files in the folder
+        /// hold it.
+        fn family(&self, name: &str) -> io::Result<Fonts> {
+            Fonts::family_among(files_under(std::slice::from_ref(&self.0)), name)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The bytes of the file that a face is a font of, if there is the face.
+    fn file_of(face: &Option<Font>) -> Option<&[u8]> {
+        face.as_ref().map(Font::bytes)
+    }
+
+    #[test]
+    fn a_family_is_gathered_from_the_files_that_hold_it() {
+        let (regular, bold) = (
+            styled("Fira Mono", 400, false, false),
+            styled("Fira Mono", 700, true, false),
+        );
+        let (italic, bold_italic) = (
+            styled("Fira Mono", 400, false, true),
+            styled("Fira Mono", 700, true, true),
+        );
+        let folder = Folder::new("gathered");
+        folder.put("FiraMono-Regular.ttf", &regular);
+        folder.put("deep/down/FiraMono-Bold.OTF", &bold);
+        folder.put("deep/FiraMono-Italic.ttf", &italic);
+        folder.put(
+            "FiraSans-Regular.ttf",
+            &styled("Fira Sans", 400, true, true),
+        );
+        // Not a font file by its name, whatever it holds.
+        folder.put("FiraMono-BoldItalic.txt", &bold_italic);
+
+        let fonts = folder.family("fira mono").unwrap();
+        assert_eq!(fonts.regular.bytes(), regular);
+        assert_eq!(file_of(&fonts.bold), Some(&bold[..]));
+        assert_eq!(file_of(&fonts.italic), Some(&italic[..]));
+        assert_eq!(file_of(&fonts.bold_italic), None);
+    }
+
+    #[test]
+    fn of_several_fonts_for_a_style_the_one_of_the_usual_weight_is_meant() {
+        let folder = Folder::new("weights");
+        // A family whose every font shares the one name, and whose plain
+        // ones do not say that they are anything but regular.
+        for (weight, bold) in [(700, false), (400, false), (300, false)] {
+            let file = format!("Rubik-{weight}.ttf");
+            folder.put(&file, &styled("Rubik", weight, bold, false));
+        }
+        for (weight, bold) in [(600, true), (700, true), (900, true)] {
+            let file = format!("Rubik-{weight}-bold.ttf");
+            folder.put(&file, &styled("Rubik", weight, bold, false));
+        }
+
+        let fonts = folder.family("Rubik").unwrap();
+        assert_eq!(fonts.regular.bytes(), styled("Rubik", 400, false, false));
+        let bold = styled("Rubik", 700, true, false);
+        assert_eq!(file_of(&fonts.bold), Some(&bold[..]));
+    }
+
+    #[test]
+    fn of_two_fonts_as_fit_for_a_style_the_first_found_is_kept() {
+        let regular = Member {
+            index: 0,
+            bold: false,
+            italic: false,
+            weight: 400,
+        };
+        let mut picked = Picked::default();
+        for (file, weight) in [("light", 300), ("first", 400), ("second", 400)] {
+            picked.offer(Path::new(file), Member { weight, ..regular });
+        }
+        let [Some((file, _)), None, None, None] = picked.faces else {
+            panic!("fonts that are not regular were picked for other styles");
+        };
+        assert_eq!(file, Path::new("first"));
+    }
+
+    #[test]
+    fn a_family_without_a_regular_face_is_drawn_in_the_nearest_it_has() {
+        let italic = styled("Vivaldi", 400, false, true);
+        let bold = styled("Vivaldi", 700, true, false);
+        let bold_italic = styled("Vivaldi", 700, true, true);
+
+        let folder = Folder::new("nearest");
+        folder.put("bold-italic.ttf", &bold_italic);
+        let fonts = folder.family("Vivaldi").unwrap();
+        assert_eq!(fonts.regular.bytes(), bold_italic);
+
+        folder.put("bold.ttf", &bold);
+        let fonts = folder.family("Vivaldi").unwrap();
+        assert_eq!(fonts.regular.bytes(), bold);
+
+        folder.put("italic.ttf", &italic);
+        let fonts = folder.family("Vivaldi").unwrap();
+        assert_eq!(fonts.regular.bytes(), italic);
+        // Each is still the face for its own style.
+        assert_eq!(file_of(&fonts.italic), Some(&italic[..]));
+        assert_eq!(file_of(&fonts.bold), Some(&bold[..]));
+        assert_eq!(file_of(&fonts.bold_italic), Some(&bold_italic[..]));
+    }
+
+    #[test]
+    fn the_fonts_of_one_file_share_it() {
+        let of = |family: &str, weight, bold| {
+            vec![
+                (b"OS/2", style(weight, bold, false)),
+                (b"name", names(&[(1, family)])),
+            ]
+        };
+        let fonts = [
+            of("Gothic UI", 400, false),
+            of("Gothic", 400, false),
+            of("Gothic", 700, true),
+        ];
+        let fonts: Vec<Tables<'_>> = fonts.iter().map(Vec::as_slice).collect();
+        let folder = Folder::new("shared");
+        folder.put("gothic.ttc", &collection(&fonts));
+        folder.put("mincho.ttf", &font(fonts[0]));
+
+        let gothic = folder.family("Gothic").unwrap();
+        let bold = gothic.bold.expect("the family has a bold face");
+        assert_eq!((gothic.regular.index(), bold.index()), (1, 2));
+        assert!(std::ptr::eq(gothic.regular.bytes(), bold.bytes()));
+        assert!(gothic.italic.is_none() && gothic.bold_italic.is_none());
+    }
+
+    #[test]
+    fn a_family_that_no_file_holds_is_not_found() {
+        let folder = Folder::new("absent");
+        folder.put(
+            "FiraMono-Regular.ttf",
+            &styled("Fira Mono", 400, false, false),
+        );
+        folder.put("not-a-font.ttf", b"Fira Code");
+        for family in ["Fira Code", "Fira", ""] {
+            let Err(error) = folder.family(family) else {
+                panic!("found a family called {family:?}");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(
+                error.to_string().contains(&format!("{family:?}")),
+                "{error}"
+            );
+        }
+        // Nor in a folder that is not there.
+        let Err(error) = Fonts::family_among(files_under(&[folder.0.join("no")]), "Fira Mono")
+        else {
+            panic!("found a family in a folder that does not exist");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// The installed family called `name`, or `None` after saying that the
+    /// calling test is skipped for want of it.
+    fn installed(name: &str) -> Option<Fonts> {
+        match Fonts::family(name) {
+            Ok(fonts) => Some(fonts),
+            Err(error) => {
+                eprintln!("skipped: {error}");
+                None
+            }
+        }
+    }
+
+    /// Whether `font` says that it is bold, and that it is italic.
+    fn styles(font: &Font) -> (bool, bool) {
+        let face = ttf_parser::Face::parse(font.bytes(), font.index()).expect("a usable font");
+        (face.is_bold(), face.is_italic())
+    }
+
+    #[test]
+    fn an_installed_family_is_found_by_its_name() {
+        let Some(fonts) = installed("Consolas") else {
+            return;
+        };
+        assert_eq!(styles(&fonts.regular), (false, false));
+        let styled = [&fonts.bold, &fonts.italic, &fonts.bold_italic].map(|face| {
+            let face = face.as_ref().expect("Consolas comes in all four styles");
+            styles(face)
+        });
+        assert_eq!(styled, [(true, false), (false, true), (true, true)]);
+
+        let shouted = Fonts::family("CONSOLAS").unwrap();
+        assert_eq!(shouted.regular.bytes(), fonts.regular.bytes());
+    }
+
+    #[test]
+    fn an_installed_family_inside_a_collection_is_found() {
+        let (Some(gothic), Some(proportional)) = (installed("MS Gothic"), installed("MS PGothic"))
+        else {
+            return;
+        };
+        assert_eq!(gothic.regular.index(), 0);
+        assert_eq!(proportional.regular.index(), 2);
+        assert_eq!(gothic.regular.bytes(), proportional.regular.bytes());
+    }
+
+    #[test]
+    fn a_family_that_is_not_installed_is_not_found() {
+        let Err(error) = Fonts::family("No Such Family 6b1f") else {
+            panic!("found a family that nobody makes");
         };
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
