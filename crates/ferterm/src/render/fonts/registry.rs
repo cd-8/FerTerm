@@ -47,11 +47,15 @@ const FILE_UNITS: usize = 520;
 /// a file is that the list has by its name alone.
 pub fn files_listed_as(family: &str, fonts_dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    let family = letters(family);
+    let family: String = letters(family).collect();
     // Every name starts with nothing.
     if family.is_empty() {
         return files;
     }
+    let starts_with_family = |font: &str| {
+        let mut font = letters(font);
+        family.chars().all(|letter| font.next() == Some(letter))
+    };
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         // The user's key is not there until they install a font.
         let Some(list) = Key::open(root, FONTS) else {
@@ -59,10 +63,7 @@ pub fn files_listed_as(family: &str, fonts_dir: &Path) -> Vec<PathBuf> {
         };
         list.each_text(|name, file| {
             let name = String::from_utf16_lossy(name);
-            if name
-                .split(" & ")
-                .any(|font| letters(font).starts_with(&family))
-            {
+            if name.split(" & ").any(starts_with_family) {
                 // A file elsewhere is listed by its whole path, which
                 // joining leaves as it is.
                 files.push(fonts_dir.join(OsString::from_wide(file)));
@@ -74,9 +75,9 @@ pub fn files_listed_as(family: &str, fonts_dir: &Path) -> Vec<PathBuf> {
 
 /// The letters and digits of `name` in lower case: what is left of it when
 /// case, spacing and punctuation are disregarded.
-fn letters(name: &str) -> String {
+fn letters(name: &str) -> impl Iterator<Item = char> {
     let letters = name.chars().filter(|ch| ch.is_alphanumeric());
-    letters.flat_map(char::to_lowercase).collect()
+    letters.flat_map(char::to_lowercase)
 }
 
 /// A key of the registry, open for reading its values. Dropping it closes
@@ -203,11 +204,15 @@ mod tests {
 
     #[test]
     fn only_letters_and_digits_count_in_a_name() {
-        assert_eq!(letters("Cascadia Mono"), "cascadiamono");
-        assert_eq!(letters("MiriamLibre-Regular"), "miriamlibreregular");
-        assert_eq!(letters("MingLiU_HKSCS-ExtB"), "mingliuhkscsextb");
-        assert_eq!(letters("ＭＳ ゴシック"), "ｍｓゴシック");
-        assert_eq!(letters(" - (&) "), "");
+        for (name, left) in [
+            ("Cascadia Mono", "cascadiamono"),
+            ("MiriamLibre-Regular", "miriamlibreregular"),
+            ("MingLiU_HKSCS-ExtB", "mingliuhkscsextb"),
+            ("ＭＳ ゴシック", "ｍｓゴシック"),
+            (" - (&) ", ""),
+        ] {
+            assert_eq!(letters(name).collect::<String>(), left);
+        }
     }
 
     #[test]
