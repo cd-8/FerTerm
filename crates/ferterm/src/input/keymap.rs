@@ -72,6 +72,20 @@ impl Branch {
         Some(command)
     }
 
+    /// Adds to `bindings` every binding from here down, each with the keys
+    /// that lead to it: those in `path`, which lead here, and the ones
+    /// below. `path` is left as it was.
+    fn list(&self, path: &mut Vec<KeyPress>, bindings: &mut Vec<(String, Command)>) {
+        for (press, node) in &self.0 {
+            path.push(*press);
+            match node {
+                Node::Command(command) => bindings.push((sequence_notation(path), *command)),
+                Node::Prefix(next) => next.list(path, bindings),
+            }
+            path.pop();
+        }
+    }
+
     /// Appends to `sequence` the presses that lead from here to the first
     /// binding below.
     fn extend_to_first_binding(&self, sequence: &mut Vec<KeyPress>) {
@@ -191,6 +205,23 @@ impl Keymap {
             self.pending.clear();
         }
         Ok(removed)
+    }
+
+    /// Every binding of `mode`: its keys, written the way [`Keymap::bind`]
+    /// reads them and a user writes them in the config file, and the
+    /// command they run. Binding each of them, in this order, in a keymap
+    /// that has none for the mode gives that keymap the same bindings.
+    ///
+    /// A command bound to several key sequences is listed once for each.
+    /// The order is the one the bindings were made in, except that those
+    /// which start with the same press stand together, where the first of
+    /// them was made. It does not depend on what has been typed.
+    pub fn bindings(&self, mode: Mode) -> Vec<(String, Command)> {
+        let mut bindings = Vec::new();
+        if let Some(root) = self.roots.get(&mode) {
+            root.list(&mut Vec::new(), &mut bindings);
+        }
+        bindings
     }
 
     /// Takes the next key press in `mode` and says what to do with it.
@@ -832,6 +863,238 @@ mod tests {
         keymap.unbind(Mode::Visual, "g g").unwrap();
         assert_eq!(keymap.pending(), [press("g")]);
         assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Command(TOP));
+    }
+
+    // Listing.
+
+    const MODES: [Mode; 3] = [Mode::Insert, Mode::Normal, Mode::Visual];
+
+    /// The bindings of a mode as they are listed, with the keys borrowed.
+    fn listed(keymap: &Keymap, mode: Mode) -> Vec<(String, Command)> {
+        keymap.bindings(mode)
+    }
+
+    fn rows(bindings: &[(&str, Command)]) -> Vec<(String, Command)> {
+        let row = |&(keys, command): &(&str, Command)| (keys.to_owned(), command);
+        bindings.iter().map(row).collect()
+    }
+
+    #[test]
+    fn a_keymap_without_bindings_lists_none() {
+        let keymap = Keymap::new();
+        for mode in MODES {
+            assert_eq!(listed(&keymap, mode), []);
+        }
+        // Nor does a mode that has none in a keymap that has some.
+        let keymap = normal(&[("j", DOWN)]);
+        assert_eq!(listed(&keymap, Mode::Insert), []);
+        assert_eq!(listed(&keymap, Mode::Visual), []);
+    }
+
+    #[test]
+    fn bindings_are_listed_in_the_order_they_were_made() {
+        let bound = [("j", DOWN), ("x", QUIT), ("G", TOP), ("ctrl+w", NEXT_TAB)];
+        assert_eq!(listed(&normal(&bound), Mode::Normal), rows(&bound));
+    }
+
+    #[test]
+    fn bindings_that_start_alike_are_listed_together() {
+        let keymap = normal(&[
+            ("g g", TOP),
+            ("j", DOWN),
+            ("g t", NEXT_TAB),
+            ("ctrl+w a b", QUIT),
+            ("x", QUIT),
+            ("ctrl+w a c", DOWN),
+            ("ctrl+w q", TOP),
+        ]);
+        assert_eq!(
+            listed(&keymap, Mode::Normal),
+            rows(&[
+                ("g g", TOP),
+                ("g t", NEXT_TAB),
+                ("j", DOWN),
+                ("ctrl+w a b", QUIT),
+                ("ctrl+w a c", DOWN),
+                ("ctrl+w q", TOP),
+                ("x", QUIT),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_command_bound_to_several_keys_is_listed_for_each() {
+        let keymap = normal(&[("j", DOWN), ("down", DOWN), ("ctrl+n", DOWN)]);
+        let listed = listed(&keymap, Mode::Normal);
+        assert_eq!(
+            listed,
+            rows(&[("j", DOWN), ("down", DOWN), ("ctrl+n", DOWN)])
+        );
+    }
+
+    #[test]
+    fn keys_are_listed_as_the_notation_writes_them() {
+        let keymap = normal(&[
+            ("shift+g", TOP),
+            ("ctrl+C", QUIT),
+            ("  g   space ", DOWN),
+            ("super+alt+x shift+tab", NEXT_TAB),
+            ("ctrl++", TOP),
+        ]);
+        let keys: Vec<String> = listed(&keymap, Mode::Normal)
+            .into_iter()
+            .map(|(keys, _)| keys)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "G",
+                "ctrl+shift+c",
+                "g space",
+                "alt+super+x shift+tab",
+                "ctrl++"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_mode_lists_its_own_bindings() {
+        let mut keymap = normal(&[("j", DOWN), ("g g", TOP)]);
+        keymap.bind(Mode::Visual, "j", QUIT).unwrap();
+        keymap.bind(Mode::Insert, "ctrl+shift+c", NEXT_TAB).unwrap();
+        assert_eq!(
+            listed(&keymap, Mode::Normal),
+            rows(&[("j", DOWN), ("g g", TOP)])
+        );
+        assert_eq!(listed(&keymap, Mode::Visual), rows(&[("j", QUIT)]));
+        assert_eq!(
+            listed(&keymap, Mode::Insert),
+            rows(&[("ctrl+shift+c", NEXT_TAB)])
+        );
+    }
+
+    #[test]
+    fn the_list_follows_binding_again_and_unbinding() {
+        let mut keymap = normal(&[("j", DOWN), ("g g", TOP), ("g t", NEXT_TAB), ("x", QUIT)]);
+        // A binding made again keeps its place and has the new command.
+        keymap.bind(Mode::Normal, "j", QUIT).unwrap();
+        keymap.unbind(Mode::Normal, "g g").unwrap();
+        assert_eq!(
+            listed(&keymap, Mode::Normal),
+            rows(&[("j", QUIT), ("g t", NEXT_TAB), ("x", QUIT)])
+        );
+        // The last binding behind a prefix takes the prefix with it.
+        keymap.unbind(Mode::Normal, "g t").unwrap();
+        assert_eq!(
+            listed(&keymap, Mode::Normal),
+            rows(&[("j", QUIT), ("x", QUIT)])
+        );
+        keymap.unbind(Mode::Normal, "j").unwrap();
+        keymap.unbind(Mode::Normal, "x").unwrap();
+        assert_eq!(listed(&keymap, Mode::Normal), []);
+    }
+
+    #[test]
+    fn a_refused_binding_is_not_listed() {
+        let mut keymap = normal(&[("a", DOWN), ("b c", TOP)]);
+        let before = listed(&keymap, Mode::Normal);
+        assert!(keymap.bind(Mode::Normal, "a x y", QUIT).is_err());
+        assert!(keymap.bind(Mode::Normal, "b", QUIT).is_err());
+        assert!(keymap.bind(Mode::Normal, "q nope", QUIT).is_err());
+        assert_eq!(listed(&keymap, Mode::Normal), before);
+    }
+
+    #[test]
+    fn the_list_does_not_depend_on_what_has_been_typed() {
+        let mut keymap = normal(&[("ctrl+w a b", TOP), ("g g", DOWN), ("j", QUIT)]);
+        let before = listed(&keymap, Mode::Normal);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "ctrl+w"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "a"), Outcome::Pending);
+        assert_eq!(listed(&keymap, Mode::Normal), before);
+        // Nor does listing take the typed keys away.
+        assert_eq!(keymap.pending(), [press("ctrl+w"), press("a")]);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "b"), Outcome::Command(TOP));
+    }
+
+    /// Types `keys` in `mode` and returns what the last press comes to,
+    /// having checked that the presses before it were swallowed.
+    fn typed(keymap: &mut Keymap, mode: Mode, keys: &str) -> Outcome {
+        let presses = parse_sequence(keys).unwrap();
+        let (last, prefix) = presses.split_last().unwrap();
+        for &press in prefix {
+            assert_eq!(keymap.feed(mode, press), Outcome::Pending, "`{keys}`");
+        }
+        keymap.feed(mode, *last)
+    }
+
+    /// Checks that what `keymap` lists is what it does: every binding
+    /// listed runs its command when its keys are typed, the keys are in the
+    /// one form the notation has for them, and binding the list over again
+    /// gives a keymap that lists the same.
+    fn assert_the_list_binds_back(keymap: &Keymap) {
+        let mut typing = keymap.clone();
+        let mut again = Keymap::new();
+        for mode in MODES {
+            for (keys, command) in keymap.bindings(mode) {
+                assert_eq!(
+                    typed(&mut typing, mode, &keys),
+                    Outcome::Command(command),
+                    "`{keys}` in {mode:?}"
+                );
+                let presses = parse_sequence(&keys).unwrap();
+                assert_eq!(sequence_notation(&presses), keys, "in {mode:?}");
+                assert_eq!(again.bind(mode, &keys, command), Ok(()), "`{keys}`");
+            }
+        }
+        for mode in MODES {
+            assert_eq!(again.bindings(mode), keymap.bindings(mode), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_listed_binds_back_to_the_same_bindings() {
+        let mut keymap = normal(&[
+            ("g g", TOP),
+            ("shift+g", DOWN),
+            ("ctrl+w a b", QUIT),
+            ("j", DOWN),
+            ("ctrl+w a c", NEXT_TAB),
+            ("ctrl+shift+space", TOP),
+            ("$", DOWN),
+            ("+", QUIT),
+            ("ctrl++", TOP),
+            ("alt+é", DOWN),
+            ("f12 shift+tab esc", QUIT),
+        ]);
+        keymap.bind(Mode::Insert, "ctrl+shift+c", QUIT).unwrap();
+        keymap.bind(Mode::Visual, "g g", DOWN).unwrap();
+        keymap.unbind(Mode::Normal, "j").unwrap();
+        assert_the_list_binds_back(&keymap);
+        assert_eq!(keymap.bindings(Mode::Normal).len(), 10);
+    }
+
+    /// The bindings a user starts with are the ones a list of them is for.
+    #[test]
+    fn the_built_in_bindings_are_listed_and_bind_back() {
+        let keymap = Keymap::default();
+        assert_the_list_binds_back(&keymap);
+
+        let keys_of = |mode: Mode, command: Command| -> Vec<String> {
+            let bindings = keymap.bindings(mode).into_iter();
+            let keys = bindings.filter(|(_, bound)| *bound == command);
+            keys.map(|(keys, _)| keys).collect()
+        };
+        assert_eq!(keys_of(Mode::Normal, DOWN), ["j", "down"]);
+        assert_eq!(keys_of(Mode::Normal, TOP), ["g g"]);
+        assert_eq!(keys_of(Mode::Normal, NEXT_TAB), ["g t"]);
+        assert_eq!(keys_of(Mode::Normal, QUIT), ["Z Z"]);
+        assert_eq!(keys_of(Mode::Insert, Command::Copy), ["ctrl+shift+c"]);
+        assert_eq!(keys_of(Mode::Insert, QUIT), [] as [&str; 0]);
+        // Every command can be found in the list of some mode.
+        for &command in Command::ALL {
+            let bound = MODES.iter().any(|&mode| !keys_of(mode, command).is_empty());
+            assert!(bound, "`{}` is in no list", command.name());
+        }
     }
 
     #[test]

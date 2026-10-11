@@ -161,6 +161,144 @@ fn on_the_alternate_screen_only_its_rows_are_read() {
     assert_eq!(all(&term), "one\ntwo\nthree");
 }
 
+/// The characters from one cell to another with the cells of each, a cell
+/// given as its line and column.
+type Placed = (char, Option<((u64, u16), (u64, u16))>);
+
+fn char_cells(term: &Terminal, start: (u64, u16), end: (u64, u16)) -> Vec<Placed> {
+    let span = Span {
+        start: Point::new(start.0, start.1),
+        end: Point::new(end.0, end.1),
+    };
+    let at = |point: Point| (point.line, point.col);
+    term.char_cells(span)
+        .map(|(ch, cells)| (ch, cells.map(|cells| (at(cells.start), at(cells.end)))))
+        .collect()
+}
+
+/// A character in one cell.
+fn narrow(ch: char, line: u64, col: u16) -> Placed {
+    (ch, Some(((line, col), (line, col))))
+}
+
+#[test]
+fn each_character_comes_with_the_cell_it_is_in() {
+    let term = fed(10, 2, "hello");
+    assert_eq!(
+        char_cells(&term, (0, 1), (0, 3)),
+        [narrow('e', 0, 1), narrow('l', 0, 2), narrow('l', 0, 3)]
+    );
+    assert_eq!(char_cells(&term, (0, 4), (0, 4)), [narrow('o', 0, 4)]);
+}
+
+#[test]
+fn a_double_width_character_comes_once_with_both_its_cells() {
+    // `世` is in columns 1 and 2, `界` in columns 4 and 5.
+    let term = fed(10, 1, "a世b界");
+    let wide = |ch, from, to| (ch, Some(((0, from), (0, to))));
+    assert_eq!(
+        char_cells(&term, (0, 0), (0, 9)),
+        [
+            narrow('a', 0, 0),
+            wide('世', 1, 2),
+            narrow('b', 0, 3),
+            wide('界', 4, 5)
+        ]
+    );
+    // Whole, from either of its halves.
+    assert_eq!(char_cells(&term, (0, 2), (0, 2)), [wide('世', 1, 2)]);
+    assert_eq!(char_cells(&term, (0, 3), (0, 4)).len(), 2);
+}
+
+#[test]
+fn a_line_break_is_in_no_cell_and_a_wrap_is_no_character() {
+    let term = fed(3, 4, "abcd\r\n\r\nx");
+    assert_eq!(lines(&term), ["abc", "d", "", "x"]);
+    assert_eq!(
+        char_cells(&term, (0, 1), (3, 0)),
+        [
+            narrow('b', 0, 1),
+            narrow('c', 0, 2),
+            // The line wrapped: what follows is on the next one.
+            narrow('d', 1, 0),
+            ('\n', None),
+            ('\n', None),
+            narrow('x', 3, 0)
+        ]
+    );
+}
+
+#[test]
+fn the_characters_and_their_cells_give_the_text_and_its_spans() {
+    let mut term = fed(6, 3, "ab  世界cd\r\n\r\nThe fox, 世 x\r\nlast");
+    term.advance(b"\r\n and more   text");
+    let everything = Span {
+        start: Point::new(0, 0),
+        end: Point::new(u64::MAX, u16::MAX),
+    };
+    let read: Vec<(char, Option<Span>)> = term.char_cells(everything).collect();
+    let chars: String = read.iter().map(|&(ch, _)| ch).collect();
+    assert_eq!(chars, term.text(everything));
+    assert!(chars.contains('\n') && chars.contains('世'));
+
+    // Any stretch of them is the text of the span from the first cell of
+    // its first character to the last cell of its last.
+    let placed: Vec<(char, Span)> = read
+        .iter()
+        .filter_map(|&(ch, cells)| Some((ch, cells?)))
+        .collect();
+    for from in 0..placed.len() {
+        for to in from..placed.len().min(from + 9) {
+            let span = Span {
+                start: placed[from].1.start,
+                end: placed[to].1.end,
+            };
+            let expected: String = term.char_cells(span).map(|(ch, _)| ch).collect();
+            assert_eq!(term.text(span), expected, "{from} to {to}");
+            assert!(expected.starts_with(placed[from].0), "{from} to {to}");
+            assert!(expected.ends_with(placed[to].0), "{from} to {to}");
+        }
+    }
+}
+
+#[test]
+fn characters_are_read_from_scrollback_as_from_the_screen() {
+    let mut term = fed(4, 2, "abcdef\r\n世界\r\nxy\r\nz");
+    assert_eq!(term.lines(), 0..5);
+    let all = |term: &Terminal| char_cells(term, (0, 0), (u64::MAX, u16::MAX));
+    let before = all(&term);
+    assert_eq!(before[4], narrow('e', 1, 0));
+    assert_eq!(before[7], ('世', Some(((2, 0), (2, 1)))));
+    term.scroll_viewport(3);
+    assert_eq!(all(&term), before);
+}
+
+#[test]
+fn reading_characters_stops_where_the_span_does_and_stays_within_reach() {
+    let mut term = Terminal::with_scrollback(Size::new(10, 2), 1);
+    term.advance(b"one\r\ntwo\r\nthree\r\nfour");
+    assert_eq!(term.lines(), 1..4);
+    // A point on a line that has left stands for the first cell held.
+    assert_eq!(
+        char_cells(&term, (0, 5), (1, 1)),
+        [narrow('t', 1, 0), narrow('w', 1, 1)]
+    );
+    // And one past the last line for the last cell held, which is padding.
+    assert_eq!(
+        char_cells(&term, (3, 2), (9, 0)),
+        [narrow('u', 3, 2), narrow('r', 3, 3)]
+    );
+    // Backwards is read forwards.
+    assert_eq!(char_cells(&term, (2, 1), (2, 0)).len(), 2);
+    // Only as much is read as is asked for.
+    let whole = Span {
+        start: Point::new(0, 0),
+        end: Point::new(u64::MAX, u16::MAX),
+    };
+    let first: Vec<char> = term.char_cells(whole).map(|(ch, _)| ch).take(2).collect();
+    assert_eq!(first, ['t', 'w']);
+}
+
 #[test]
 fn the_smallest_terminal_has_text_too() {
     let term = fed(1, 1, "a");

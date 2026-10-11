@@ -1,0 +1,314 @@
+//! The command palette: every command there is, in a list that narrows as
+//! a user types, each with what it does and the keys that run it. It is how
+//! a command is found whose keys are forgotten, or were never known.
+//!
+//! Nothing here needs a window or a keymap. A [`Palette`] is given its
+//! entries as plain values and changes only with what is typed and with the
+//! moves of its selection. Running the command that is chosen is its
+//! owner's business.
+//!
+//! ```text
+//!  > tab                                   what is typed
+//!    new_tab       Open a new tab                         ctrl+w T
+//!  ▸ next_tab      Switch to the next tab                 g t
+//!    close_tab     Close the tab and every pane in it     ctrl+w C
+//!    previous_tab  Switch to the previous tab             g T
+//! ```
+//!
+//! Its parts, by what each one knows:
+//!
+//! - `rank`: how well what is typed is found in a text, in points, and at
+//!   which of its characters.
+//!
+//! This file is which entries are listed and in what order, which of them
+//! is selected, and which are on show in a list of so many rows.
+//!
+//! # The order of the list
+//!
+//! With nothing typed, every entry is listed, in the order the entries
+//! were given in. Otherwise an entry is listed if what is typed is found in
+//! its name or, failing that, in its description, the way `rank` finds
+//! things: its characters in their order, case and blanks apart. The
+//! entries found by their names come first, and those found only by their
+//! descriptions after them. Within each, the better found come first, by
+//! the points `rank` gives: a run of characters counts for most, then the
+//! start of the name, then the start of a word in it. Of entries found
+//! equally well the one with the shorter name comes first, and of those
+//! with names of one length, the one that was given first.
+//!
+//! # The selection
+//!
+//! One entry of the list is selected, unless the list is empty. Whenever
+//! what is typed changes, it is the first of the list again: the best
+//! find, which is the one Enter should run when a user has typed enough to
+//! see it there. It never stays on an entry further down, which would by
+//! then be an entry the user has typed past.
+//!
+//! The list shows a number of rows at a time, which its owner sets. They
+//! scroll by the least that keeps the selected entry among them, and they
+//! are not left empty at the bottom while there are entries above.
+
+mod rank;
+
+use crate::command::Command;
+
+/// How many characters can be typed. No name or description is as long,
+/// and a search that looks through all of them for every key typed should
+/// not be handed a pasted file.
+const LONGEST: usize = 64;
+
+/// A command in the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub command: Command,
+    /// What it is listed and found as.
+    pub name: &'static str,
+    /// What it does, in a line. It is found by this too.
+    pub description: &'static str,
+    /// The key sequences that run it, each in the notation of bindings.
+    /// None for a command that no key runs.
+    pub keys: Vec<String>,
+}
+
+/// An entry for every command there is, in the order commands are listed
+/// in, each with the keys that run it according to `bindings`, in the
+/// order they are in there. `bindings` is what `Keymap::bindings` gives for
+/// a mode, or for several modes one after another: keys that are in it
+/// more than once for a command are given once.
+pub fn entries(bindings: &[(String, Command)]) -> Vec<Entry> {
+    let entry = |&command: &Command| {
+        let mut keys: Vec<String> = Vec::new();
+        for (bound, _) in bindings.iter().filter(|(_, to)| *to == command) {
+            if !keys.contains(bound) {
+                keys.push(bound.clone());
+            }
+        }
+        Entry {
+            command,
+            name: command.name(),
+            description: command.description(),
+            keys,
+        }
+    };
+    Command::ALL.iter().map(entry).collect()
+}
+
+/// A move of the selection through the list. None goes round from one end
+/// of the list to the other: at an end, the selection stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// To the entry above.
+    Up,
+    /// To the entry below.
+    Down,
+    /// Up by a page: the rows on show less one, so that one entry stays
+    /// in view to go on from.
+    PageUp,
+    /// Down by a page.
+    PageDown,
+    /// To the first entry of the list.
+    First,
+    /// To the last.
+    Last,
+}
+
+/// One row of the list as it is to be drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row<'a> {
+    pub name: &'a str,
+    /// Which characters of the name were found for what is typed, counted
+    /// in characters from 0, in increasing order: the ones to pick out.
+    /// None when nothing is typed or it was found in the description.
+    pub name_hits: &'a [usize],
+    pub description: &'a str,
+    /// The same for the description. None unless what is typed was found
+    /// there and not in the name.
+    pub description_hits: &'a [usize],
+    pub keys: &'a [String],
+    /// This is the selected entry.
+    pub selected: bool,
+}
+
+/// The state of an open palette.
+#[derive(Clone, Debug)]
+pub struct Palette {
+    entries: Vec<Entry>,
+    /// What is typed.
+    query: String,
+    /// The entries that are listed for what is typed, in the order of the
+    /// list.
+    listed: Vec<Listed>,
+    /// The index in `listed` of the selected entry: always that of an
+    /// entry while there is one, and 0 while there is none.
+    selected: usize,
+    /// The index in `listed` of the entry on the first row on show.
+    top: usize,
+    /// How many rows are on show.
+    height: usize,
+}
+
+/// An entry as it is listed.
+#[derive(Clone, Debug)]
+struct Listed {
+    /// Its index in `Palette::entries`.
+    entry: usize,
+    /// What is typed was found in its name, and otherwise in its
+    /// description.
+    in_name: bool,
+    /// The characters it was found at.
+    hits: Vec<usize>,
+}
+
+impl Palette {
+    /// A palette of `entries` with nothing typed, the first entry selected
+    /// and `height` rows on show. [`entries`] makes the entries for the
+    /// commands of the program.
+    pub fn new(entries: Vec<Entry>, height: usize) -> Palette {
+        let mut palette = Palette {
+            entries,
+            query: String::new(),
+            listed: Vec::new(),
+            selected: 0,
+            top: 0,
+            height,
+        };
+        palette.list();
+        palette
+    }
+
+    /// Adds `text` to what is typed, as a search prompt takes it: control
+    /// characters are left out. The list is then the one for what is typed
+    /// now, with its first entry selected.
+    ///
+    /// No more than `LONGEST` characters are taken. What is typed past
+    /// that is dropped.
+    pub fn type_text(&mut self, text: &str) {
+        let room = LONGEST.saturating_sub(self.query.chars().count());
+        let typed = text.chars().filter(|c| !c.is_control());
+        self.query.extend(typed.take(room));
+        self.list();
+    }
+
+    /// Takes away the last character typed, with the same effect on the
+    /// list as typing has. Returns false if nothing was typed, having done
+    /// nothing: an owner may take that for leaving the palette, the way a
+    /// search prompt is left.
+    pub fn backspace(&mut self) -> bool {
+        let taken = self.query.pop().is_some();
+        if taken {
+            self.list();
+        }
+        taken
+    }
+
+    /// Moves the selection, and with it the rows on show if it would
+    /// leave them. Does nothing while the list is empty.
+    pub fn select(&mut self, step: Step) {
+        let last = self.listed.len().saturating_sub(1);
+        let page = self.height.saturating_sub(1).max(1);
+        let selected = match step {
+            Step::Up => self.selected.saturating_sub(1),
+            Step::Down => self.selected.saturating_add(1),
+            Step::PageUp => self.selected.saturating_sub(page),
+            Step::PageDown => self.selected.saturating_add(page),
+            Step::First => 0,
+            Step::Last => last,
+        };
+        self.selected = selected.min(last);
+        self.follow();
+    }
+
+    /// Sets how many rows of the list are on show, for when the window has
+    /// another size. The selected entry stays selected and on show.
+    pub fn set_height(&mut self, height: usize) {
+        self.height = height;
+        self.follow();
+    }
+
+    /// What is typed, as it was typed.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The rows on show, from the top: as many as the height that was
+    /// set, or fewer if the list is shorter. With [`Palette::query`], this
+    /// is all that drawing the palette has to know.
+    pub fn rows(&self) -> impl Iterator<Item = Row<'_>> {
+        let on_show = self.listed.iter().enumerate().skip(self.top);
+        on_show.take(self.height).map(|(index, listed)| {
+            let entry = &self.entries[listed.entry];
+            let (name_hits, description_hits): (&[usize], &[usize]) = if listed.in_name {
+                (&listed.hits, &[])
+            } else {
+                (&[], &listed.hits)
+            };
+            Row {
+                name: entry.name,
+                name_hits,
+                description: entry.description,
+                description_hits,
+                keys: &entry.keys,
+                selected: index == self.selected,
+            }
+        })
+    }
+
+    /// The command of the selected entry: the one to run when the user
+    /// confirms. `None` if the list is empty, when there is nothing to
+    /// confirm.
+    pub fn chosen(&self) -> Option<Command> {
+        let listed = self.listed.get(self.selected)?;
+        Some(self.entries[listed.entry].command)
+    }
+
+    /// Makes the list the one for what is typed, in the order the top of
+    /// this file sets out, and selects its first entry.
+    fn list(&mut self) {
+        let query = rank::query(&self.query);
+        // With each entry, what it is ordered by: where it was found, how
+        // well, and the length of its name.
+        let mut found = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            let in_name = rank::find(&query, entry.name);
+            let (in_name, at) = match in_name {
+                Some(at) => (true, at),
+                None => match rank::find(&query, entry.description) {
+                    Some(at) => (false, at),
+                    None => continue,
+                },
+            };
+            let order = (!in_name, u32::MAX - at.score, entry.name.chars().count());
+            let listed = Listed {
+                entry: index,
+                in_name,
+                hits: at.hits,
+            };
+            found.push((order, listed));
+        }
+        // With nothing typed all of that is the same for every entry but
+        // the length of its name, which is then not to count either. The
+        // sort leaves entries that are ordered alike as they were given.
+        if !query.is_empty() {
+            found.sort_by_key(|&(order, _)| order);
+        }
+        self.listed = found.into_iter().map(|(_, listed)| listed).collect();
+        self.selected = 0;
+        self.top = 0;
+    }
+
+    /// Scrolls the rows on show by the least that has the selected entry
+    /// among them and no row empty that an entry could fill.
+    fn follow(&mut self) {
+        // The entry on the first row is no later in the list than leaves
+        // every row filled, and no earlier than has the selected entry on
+        // the last row.
+        let latest = self.listed.len().saturating_sub(self.height);
+        let earliest = (self.selected + 1).saturating_sub(self.height);
+        // Nor is it later than the selected entry, which is all that holds
+        // when no row is on show.
+        self.top = self.top.min(latest).max(earliest).min(self.selected);
+    }
+}
+
+#[cfg(test)]
+mod tests;

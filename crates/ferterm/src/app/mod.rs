@@ -63,9 +63,11 @@
 mod area;
 mod args;
 mod frame;
+mod hints;
 mod keys;
 mod line;
 mod normal;
+mod palette;
 mod pane;
 mod panes;
 mod session;

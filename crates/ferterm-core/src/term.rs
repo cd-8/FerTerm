@@ -264,6 +264,24 @@ impl Terminal {
         text::text(self.emulator.screen(), span)
     }
 
+    /// The characters of `text(span)`, one at a time and in the same order,
+    /// each with the cells it is read from: both cells of a double-width
+    /// character, and `None` for a `\n`, which stands for a line break and
+    /// is in no cell.
+    ///
+    /// This is for looking for something in the text and then saying where
+    /// on the screen it is. What runs from one character to another is
+    /// shown by the span from the first cell of the one to the last cell
+    /// of the other, and `text` of that span gives it back. Lines that
+    /// wrapped follow each other with nothing between, so what is found
+    /// may lie on several lines.
+    ///
+    /// The characters are read as they are asked for: stopping early costs
+    /// no more than what was read.
+    pub fn char_cells(&self, span: Span) -> impl Iterator<Item = (char, Option<Span>)> + '_ {
+        text::char_cells(self.emulator.screen(), span)
+    }
+
     /// Every occurrence of `needle` that starts on one of `lines`, in
     /// reading order. Each span runs from the first cell of the occurrence
     /// to its last, the second half of a double-width character included,

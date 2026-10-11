@@ -26,6 +26,19 @@ pub(super) fn text(screen: &Screen, span: Span) -> String {
         .collect()
 }
 
+/// The characters of the text that `text` gives for `span`, in the same
+/// order, each with the cells it takes up: none for the `\n` of a line
+/// break.
+pub(super) fn char_cells(
+    screen: &Screen,
+    span: Span,
+) -> impl Iterator<Item = (char, Option<Span>)> + '_ {
+    Reader::new(screen, span).map(|token| match token {
+        Token::Char(ch, cells) => (ch, Some(cells)),
+        Token::Break => ('\n', None),
+    })
+}
+
 /// Every occurrence of `needle` in the text that starts on one of `lines`,
 /// in reading order, as the cells from the first cell of its first character
 /// to the last cell of its last. Nothing for an empty needle.
