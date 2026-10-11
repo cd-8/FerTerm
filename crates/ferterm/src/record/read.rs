@@ -623,6 +623,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn what_a_power_cut_leaves_at_the_end_of_a_file_is_passed_over() {
+        // A file can come back longer than what was written to it, with
+        // nothing in the part that never reached the disk.
+        let (mut file, steps) = small();
+        file.extend([0; 4096]);
+        let mut recording = recording_of(&file);
+        assert_eq!(rest_of(&mut recording), steps);
+        assert_eq!(
+            recording.problem(),
+            Some("it ends in the middle of an entry")
+        );
+
+        // Or with the last entry half there and the rest of it blank.
+        let (mut file, steps) = small();
+        file.truncate(file.len() - 9);
+        file.extend([0; 512]);
+        let mut recording = recording_of(&file);
+        assert_eq!(rest_of(&mut recording), steps[..steps.len() - 1]);
+        assert_eq!(
+            recording.problem(),
+            Some("it ends in the middle of an entry")
+        );
+    }
+
+    #[test]
     fn keystrokes_and_other_kinds_of_entry_are_never_given() {
         let mut recording = with_lines(concat!(
             "[0.1, \"i\", \"secret\\r\"]\n",
