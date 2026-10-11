@@ -186,13 +186,14 @@ bright_white = "#F2F2F2"    # 15
 #
 # play_recording lists the recordings in that folder, the newest first, to
 # choose one as a command is chosen from command_palette, and plays it in a
-# new tab. The pane that plays has no shell: in insert mode its keys are
-# the player's, and they are not bound here. Space pauses and plays on,
-# left and right (or h and l) go back and forward by five seconds, home and
-# end (or 0 and $) go to the start and the end, 1 to 9 to that many tenths
-# of the way, + and - (or ] and [) double the speed and halve it, and q
-# closes the pane. In normal mode the pane is like any other: its text can
-# be scrolled through, searched and copied.
+# new tab. A file from anywhere is played by starting FerTerm with
+# `--play <file>`. The pane that plays has no shell: in insert mode its
+# keys are the player's, and they are not bound here. Space pauses and
+# plays on, left and right (or h and l) go back and forward by five
+# seconds, home and end (or 0 and $) go to the start and the end, 1 to 9 to
+# that many tenths of the way, + and - (or ] and [) double the speed and
+# halve it, and q closes the pane. In normal mode the pane is like any
+# other: its text can be scrolled through, searched and copied.
 
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]

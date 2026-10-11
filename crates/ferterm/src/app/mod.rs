@@ -1,5 +1,6 @@
 //! The program as a whole: one window with tabs, each tab divided into
-//! panes, and a shell running in every pane.
+//! panes, and in every pane a shell that runs or a recording that is
+//! played.
 //!
 //! This is the only module that knows all the others. Its parts are divided
 //! by what each one knows:
@@ -9,10 +10,12 @@
 //!   program: the settings as the shell, the fonts, the theme and the key
 //!   bindings that the other parts are made of, and what was wrong with the
 //!   file.
-//! - `pane`: how a shell's output gets from its PTY into a terminal, on which
-//!   thread, and how the shell is ended.
-//! - `panes`: the panes that are open: how their shells are started and
-//!   ended, and how the main thread shares its time among their output.
+//! - `pane`: a terminal and what feeds it. How a shell's output gets from
+//!   its PTY into the terminal, on which thread, how it is recorded on the
+//!   way and how the shell is ended; or how a recording is played into the
+//!   terminal, and with which keys.
+//! - `panes`: the panes that are open: how they are started and ended, and
+//!   how the main thread shares its time among what feeds them.
 //! - `tabs`: which panes there are, in which tab, the cells each takes in
 //!   the window and which one has the focus. It only names panes, and knows
 //!   nothing of shells.
@@ -22,13 +25,13 @@
 //!   worked out from one terminal alone.
 //! - `hints`: what a terminal shows that a user may want to pick, the
 //!   addresses, paths and hashes, and the labels to pick them by.
-//! - `palette`: the list of commands for what is typed, and which of them
-//!   is selected.
+//! - `palette`: a list for what is typed, of the commands or of whatever
+//!   else is chosen from one, and which of its entries is selected.
 //! - `recordings`: the folder recordings are kept in, what a new one is
 //!   called there and which ones it holds.
-//! - `modal`: hint mode and the command palette as the session has them:
-//!   the keys each takes while it is up, what a pick does, and what is
-//!   shown of each over a pane.
+//! - `modal`: hint mode, the command palette and the list of recordings as
+//!   the session has them: the keys each takes while it is up, what a pick
+//!   does, and what is shown of each over a pane.
 //! - `keys`: how winit describes a key press, and the traps in that.
 //! - `area`: a rectangle of cells, which is what a pane takes of the window.
 //! - `line`: how many cells a line of text takes, and what it is cut down to
@@ -45,7 +48,9 @@
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
 //! arrives: nothing polls and no timer runs while nothing is going on,
-//! however many panes there are.
+//! however many panes there are. The one thing it wakes up for by the clock
+//! is a recording that is playing, at the moment that recording next has
+//! something to show; one that is paused or at its end asks for nothing.
 //!
 //! At the start two things take tens of milliseconds each and neither
 //! needs the other: starting the first shell and opening the window. So
@@ -58,12 +63,18 @@
 //! done while the shell starts. What was wrong with the file is told in
 //! that first picture, as a notice, and on stderr.
 //!
-//! ```text
-//! key press ─► keys::translate ─► Session::key_press ─► command, or bytes to the shell
-//!                                                        of the focused pane
+//! Where the command line asks for a recording to be played, no shell is
+//! started at all: the first pane plays the recording, and a shell is
+//! started when a pane is opened for one.
 //!
-//! reader threads ─► Wake(pane) ─► Session::pump, a slice at a time, ─► redraw, once
-//!                                 the panes in turns                    per frame
+//! ```text
+//! key press ─► keys::translate ─► Session::key_press ─► command, or the key to the
+//!                                                        focused pane: its shell's
+//!                                                        to read, or its player's
+//!
+//! threads of the panes ─► Wake(pane) ─┐
+//!                                     ├─► Session::pump, a slice at a time, ─► redraw, once
+//! Session::due, by the clock ─────────┘   the panes in turns                    per frame
 //!
 //! mouse ─► View ─► a button or a tab of the strip, or the window moved or resized;
 //!                  never a shell
@@ -122,25 +133,30 @@ const GATHER: Duration = Duration::from_millis(2);
 /// How long to wait for the shells to be gone before exiting regardless. A
 /// shell that was still starting when its terminal closed is given five
 /// seconds by the PTY before it is stopped by force, and all of them are
-/// told to go at the same time.
+/// told to go at the same time. A recording that is being made is given two
+/// seconds for the last of it to be on the disk, in that same time.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(6);
 
-/// Sent to the event loop by a pane's reader thread: that pane has output to
-/// apply, or its shell has exited.
+/// Sent to the event loop by one of a pane's threads: that pane has
+/// something to look at. Its shell has printed something or has exited, the
+/// recording it is to play has been read, or there is news of a recording
+/// that was made of it.
 #[derive(Clone, Copy, Debug)]
 struct Wake(PaneId);
 
-/// Runs the program until its window is closed or its last shell exits.
+/// Runs the program until its window is closed or its last pane closes.
 /// `args` is the command line without the program's name.
 ///
 /// By the time this returns, every shell and whatever it started are gone,
-/// unless they took longer than `CLOSE_TIMEOUT` about it.
+/// and every recording that was being made is complete, unless they took
+/// longer than `CLOSE_TIMEOUT` about it.
 ///
 /// # Errors
 ///
 /// Returns a message for the user if the command line is not understood or
 /// the program cannot start: no font, no window, or a shell that cannot be
-/// run. Nothing in the config file is such an error.
+/// run. Nothing in the config file is such an error, and neither is a
+/// recording that cannot be played: the window says that.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let args = args::parse(args).map_err(|error| error.to_string())?;
     let setup = Setup::load(args);
@@ -151,7 +167,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     };
     // Before anything but the reading of the settings it is started with,
     // so that it has the whole time the window takes to open to start in.
-    let first = FirstShell::start(starter.clone(), setup.grid());
+    // Not where the first pane plays a recording, which has no shell.
+    let first = match setup.recording() {
+        Some(_) => None,
+        None => FirstShell::start(starter.clone(), setup.grid()),
+    };
     let mut app = App {
         setup,
         starter,
@@ -176,7 +196,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     // Only the shells are left to wait for, which would go on running if
     // the process exited first: the first one, if it never got a window to
     // show it, and otherwise those of the panes still open and of panes
-    // closed a moment ago. The window is hidden by now.
+    // closed a moment ago. With them the recordings that were being made,
+    // whose ends would be lost. The window is hidden by now.
     let mut gone = true;
     if let Some(first) = app.first {
         gone &= first.abandon(CLOSE_TIMEOUT);
@@ -186,7 +207,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         gone &= session.close(CLOSE_TIMEOUT);
     }
     if !gone {
-        eprintln!("ferterm: a shell did not exit in time and may still be running");
+        eprintln!(
+            "ferterm: a shell did not exit in time and may still be running, or a recording \
+             was not complete in time and may lack its end"
+        );
     }
     match app.failure {
         Some(message) => Err(message),
@@ -434,6 +458,11 @@ impl Ui {
     /// cannot be started, the platform's shell is started in its place and
     /// put in `starter`, for the panes to come.
     ///
+    /// Where `setup` has a recording to play, the first pane plays it and
+    /// no shell is started here. The window does not wait for the file: it
+    /// opens on a blank pane, which the recording comes to as soon as it
+    /// has been read, or a notice that says why it cannot be played.
+    ///
     /// # Errors
     ///
     /// Returns a message for the user if there is no font or no window to
@@ -450,9 +479,10 @@ impl Ui {
         let mut view = View::open(event_loop, fonts, font_px, setup.theme(), setup.grid())?;
         let grid = view.grid_size();
 
-        let started = match first.take() {
-            Some(first) => first.take(),
-            None => starter.pane(FIRST_PANE, grid, Source::Shell),
+        let started = match (setup.recording(), first.take()) {
+            (Some(file), _) => starter.pane(FIRST_PANE, grid, Source::Recording(file)),
+            (None, Some(first)) => first.take(),
+            (None, None) => starter.pane(FIRST_PANE, grid, Source::Shell),
         };
         let pane = match started {
             Ok(pane) => pane,
@@ -470,7 +500,9 @@ impl Ui {
         let alphabet = setup.hint_alphabet();
         let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
         // Whatever the first shell printed before there was an event loop
-        // to wake has asked for nothing, so it is looked for unasked.
+        // to wake has asked for nothing, so it is looked for unasked. A
+        // first pane that plays a recording is woken for its file like any
+        // other, and finds nothing yet.
         session.woken(FIRST_PANE);
         // Asked last, when everything that can add to it has been done. A
         // release build on Windows has no console for stderr to reach, so
@@ -666,7 +698,10 @@ impl Ui {
 mod tests {
     use std::sync::mpsc;
 
-    use super::pane::tests::{SCROLLBACK, TIMEOUT, close, lines_held, pump_until, rows, shell};
+    use super::pane::tests::{
+        FOUR, HEADER, SCROLLBACK, TIMEOUT, close, lines_held, pump_until, rows, shell,
+    };
+    use super::recordings::tests::TempDir;
     use super::*;
 
     /// The grid the first shells of these tests are started for.
@@ -781,6 +816,82 @@ mod tests {
         assert_eq!((pane.id(), pane.terminal().size()), (FIRST_PANE, size));
         assert_eq!(other.id(), PaneId(1));
         assert_eq!(other.terminal().size(), other_size);
+        close(pane);
+        close(other);
+    }
+
+    // Panes that play a recording, which is what `--play` starts with.
+
+    /// A way to hear the wakes of the panes that `waker` is for.
+    fn wakes_of(waker: &Waker) -> mpsc::Receiver<PaneId> {
+        let (sender, wakes) = mpsc::channel();
+        waker.connect(move |pane| {
+            // The test may be over by the time a pane has something.
+            let _ = sender.send(pane);
+        });
+        wakes
+    }
+
+    #[test]
+    fn a_pane_that_plays_is_started_without_a_shell_and_wakes_for_its_file() {
+        let dir = TempDir::missing("app-plays");
+        let file = dir.write("demo.cast", &format!("{HEADER}{FOUR}"));
+        // A shell that cannot be started, to show that none is.
+        let (starter, waker) = starter(shell("no-such-program-for-ferterm.exe", &[]));
+        let wakes = wakes_of(&waker);
+        let playing = starter.pane(PaneId(4), GRID, Source::Recording(&file));
+        let mut pane = playing.unwrap();
+        assert_eq!(pane.id(), PaneId(4));
+        assert_eq!(wakes.recv_timeout(TIMEOUT), Ok(PaneId(4)));
+        pane.pump(SLICE);
+        // The terminal is the recording's, with the scrollback of the
+        // starter, in a pane of the size asked for.
+        assert!(shows(&pane, "one"));
+        assert_eq!(pane.terminal().size(), Size::new(20, 4));
+        pane.terminal_mut()
+            .advance(&b"line\r\n".repeat(SCROLLBACK + 50));
+        assert_eq!(lines_held(&pane), 4 + SCROLLBACK as u64);
+        close(pane);
+        assert!(starter.pane(PaneId(5), GRID, Source::Shell).is_err());
+
+        // A file that is not there makes a pane all the same, which says
+        // what is wrong when it is looked at.
+        let missing = dir.0.join("gone.cast");
+        let unplayable = starter.pane(PaneId(6), GRID, Source::Recording(&missing));
+        let mut pane = unplayable.unwrap();
+        assert_eq!(wakes.recv_timeout(TIMEOUT), Ok(PaneId(6)));
+        pane.pump(SLICE);
+        let mut news = Vec::new();
+        pane.take_news(&mut news);
+        assert!(news[0].starts_with("cannot play gone.cast: "), "{news:?}");
+        assert!(!pane.has_ended());
+        close(pane);
+    }
+
+    #[test]
+    fn the_first_pane_can_be_one_that_plays_and_the_next_one_has_a_shell() {
+        let dir = TempDir::missing("app-first");
+        let file = dir.write("demo.cast", &format!("{HEADER}{FOUR}"));
+        let (starter, waker) = starter(shell("cmd.exe", &[]));
+        let wakes = wakes_of(&waker);
+        let first = starter.pane(FIRST_PANE, GRID, Source::Recording(&file));
+        let mut spawn = spawner(starter, first.unwrap());
+
+        // Whatever is asked for first, it is the pane that was made ahead.
+        let (size, other_size) = (Size::new(12, 3), Size::new(40, 4));
+        let mut pane = spawn(FIRST_PANE, size, Source::Shell).unwrap();
+        assert_eq!(wakes.recv_timeout(TIMEOUT), Ok(FIRST_PANE));
+        pane.pump(SLICE);
+        assert!(shows(&pane, "one"));
+        // It was told the room it has, which is less than its recording
+        // takes: its title says so.
+        let mut title = String::new();
+        pane.title(&mut title);
+        assert!(title.contains(" cut 20x4 demo.cast"), "{title}");
+
+        let other = spawn(PaneId(1), other_size, Source::Shell).unwrap();
+        assert_eq!(other.terminal().size(), other_size);
+        assert!(other.takes_text() && !pane.takes_text());
         close(pane);
         close(other);
     }

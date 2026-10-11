@@ -4,6 +4,7 @@
 //! what is told of a file that cannot be played.
 
 use std::fs::File;
+use std::path::Path;
 use std::thread;
 use std::time::SystemTime;
 
@@ -480,5 +481,72 @@ fn a_tab_that_plays_closes_like_any_other_and_leaves_nothing_behind() {
     // And when the session ends with one open.
     play(&mut session, &shells, "demo");
     session.execute(Command::Quit);
+    close(session);
+}
+
+// A session that starts with a recording, as `--play` has it.
+
+/// A session whose first pane plays `file` in place of running a shell,
+/// as it is once that file has been read. The panes opened after have a
+/// shell.
+fn session_playing(file: &Path) -> (Session, Shells) {
+    let (mut spawn, shells) = spawner();
+    let mut first = Some(file.to_owned());
+    let spawn: Spawn = Box::new(move |id, size, source| match first.take() {
+        Some(file) => spawn(id, size, Source::Recording(&file)),
+        None => spawn(id, size, source),
+    });
+    let session = Session::new(GRID, spawn, Keymap::default(), FONT_PX, ALPHABET, nowhere());
+    let mut session = session.unwrap();
+    assert!(session.title().starts_with("opening "));
+    let read = |session: &mut Session| !session.title().starts_with("opening ");
+    pump_until(&mut session, &shells, "the recording to be read", read);
+    (session, shells)
+}
+
+#[test]
+fn a_session_can_start_with_a_pane_that_plays_and_ends_when_that_is_closed() {
+    let dir = TempDir::missing("session-first");
+    let file = dir.write("demo.cast", &recording(FOUR));
+    let (mut session, shells) = session_playing(&file);
+    assert_eq!(session.mode(), Mode::Insert);
+    assert!(!session.takes_text());
+    assert!(session.title().starts_with(PLAYING));
+    assert_eq!(rows_of(&session), ["one", "", "", ""]);
+    assert!(notice(&mut session).is_empty());
+
+    // A tab opened beside it has a shell, like any tab.
+    pause_at_start(&mut session);
+    session.execute(Command::NewTab);
+    assert!(session.takes_text());
+    type_line(&mut session, "echo shell-8");
+    wait_for_line(&mut session, &shells, "shell-8");
+    session.execute(Command::CloseTab);
+    assert_eq!(session.title(), format!("{PAUSED} 0:00/0:03 demo.cast"));
+
+    // Its one pane closed, there is nothing left to show.
+    assert!(!session.is_over());
+    press(&mut session, "q");
+    assert!(session.is_over());
+    close(session);
+}
+
+#[test]
+fn a_session_that_starts_with_a_file_it_cannot_play_stays_to_say_why() {
+    let dir = TempDir::missing("session-first-not");
+    let file = dir.write("notes.txt", "just notes\n");
+    let (mut session, _shells) = session_playing(&file);
+    let said = notice(&mut session);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].starts_with("cannot play notes.txt: its first line"));
+    assert_eq!(session.title(), "cannot play notes.txt");
+    assert!(!session.is_over());
+    assert_eq!(session.due(), None);
+
+    // Nothing but `q` closes it.
+    press(&mut session, "space enter");
+    assert!(!session.is_over());
+    press(&mut session, "q");
+    assert!(session.is_over());
     close(session);
 }
