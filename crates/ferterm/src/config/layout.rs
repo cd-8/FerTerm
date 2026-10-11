@@ -1,0 +1,433 @@
+//! The layout of the config file: every table and key it has, what each
+//! takes, and which setting the value becomes.
+//!
+//! The names in this file are in users' config files, so renaming one
+//! breaks them. A new setting is a row here, a line in
+//! `docs/config.example.toml`, and a field in `settings.rs`.
+
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+
+use super::settings::{Colors, Font, Rgb, Settings};
+use crate::command::Mode;
+
+/// The keys of one table, in the order the example file lists them.
+pub(super) type Keys = &'static [(&'static str, Takes)];
+
+/// What a key takes as its value, and where an accepted value goes.
+pub(super) enum Takes {
+    /// A table with keys of its own.
+    Table(Keys),
+    /// A table of key bindings for one mode. Its keys are key sequences
+    /// and its values are command names.
+    Bindings(Mode),
+    /// A string.
+    Text(fn(&mut Settings, String)),
+    /// An array of strings.
+    Texts(fn(&mut Settings, Vec<String>)),
+    /// A number between two limits, whole or not.
+    Number(RangeInclusive<f32>, fn(&mut Settings, f32)),
+    /// A whole number between two limits.
+    Count(RangeInclusive<i64>, fn(&mut Settings, i64)),
+    /// A colour. The function gives the place it is kept.
+    Color(fn(&mut Colors) -> &mut Rgb),
+}
+
+impl Takes {
+    /// What a value has to be, as the words that follow "expected".
+    pub(super) fn expected(&self) -> String {
+        match self {
+            Takes::Table(_) | Takes::Bindings(_) => "a table".to_owned(),
+            Takes::Text(_) => "a string".to_owned(),
+            Takes::Texts(_) => "an array of strings".to_owned(),
+            Takes::Number(limits, _) => {
+                // As `f64`: the program has the code that writes those in
+                // it already, and would take on as much again for `f32`.
+                let (least, most) = (f64::from(*limits.start()), f64::from(*limits.end()));
+                format!("a number from {least} to {most}")
+            }
+            Takes::Count(limits, _) => {
+                format!("a whole number from {} to {}", limits.start(), limits.end())
+            }
+            Takes::Color(_) => "a colour written as \"#RRGGBB\"".to_owned(),
+        }
+    }
+}
+
+/// What a binding is set to in order to remove it. No command has this
+/// name.
+pub(super) const UNBIND: &str = "unbind";
+
+/// The name of the table that holds a table of bindings for each mode.
+const KEY_BINDINGS: &str = "keys";
+
+/// The tables at the top of the file.
+pub(super) const ROOT: Keys = &[
+    ("font", Takes::Table(FONT)),
+    ("window", Takes::Table(WINDOW)),
+    ("scrollback", Takes::Table(SCROLLBACK)),
+    ("shell", Takes::Table(SHELL)),
+    ("colors", Takes::Table(COLORS)),
+    (KEY_BINDINGS, Takes::Table(MODES)),
+];
+
+const FONT: Keys = &[
+    (
+        "family",
+        Takes::Text(|settings, name| settings.font.family = given(name)),
+    ),
+    (
+        "file",
+        Takes::Text(|settings, path| settings.font.file = given(path).map(PathBuf::from)),
+    ),
+    (
+        "size",
+        Takes::Number(Font::SIZES, |settings, size| settings.font.size = size),
+    ),
+];
+
+// A grid of fewer cells holds no shell prompt, and one of more is beyond
+// what a 4K screen shows at the smallest font size.
+const WINDOW: Keys = &[
+    (
+        "columns",
+        Takes::Count(20..=1000, |settings, columns| {
+            settings.grid.cols = columns as u16;
+        }),
+    ),
+    (
+        "rows",
+        Takes::Count(5..=500, |settings, rows| settings.grid.rows = rows as u16),
+    ),
+];
+
+// Every pane keeps its own lines, each at the width of the pane: at a
+// hundred columns, a hundred thousand lines take about 160 MB.
+const SCROLLBACK: Keys = &[(
+    "lines",
+    Takes::Count(0..=100_000, |settings, lines| {
+        settings.scrollback = lines as usize;
+    }),
+)];
+
+const SHELL: Keys = &[
+    (
+        "program",
+        Takes::Text(|settings, program| settings.shell.program = given(program)),
+    ),
+    (
+        "args",
+        Takes::Texts(|settings, args| settings.shell.args = args),
+    ),
+];
+
+const COLORS: Keys = &[
+    ("foreground", Takes::Color(|colors| &mut colors.foreground)),
+    ("background", Takes::Color(|colors| &mut colors.background)),
+    ("cursor", Takes::Color(|colors| &mut colors.cursor)),
+    ("selection", Takes::Color(|colors| &mut colors.selection)),
+    (
+        "search_match",
+        Takes::Color(|colors| &mut colors.search_match),
+    ),
+    (
+        "current_match",
+        Takes::Color(|colors| &mut colors.current_match),
+    ),
+    ("strip", Takes::Color(|colors| &mut colors.strip)),
+    ("strip_text", Takes::Color(|colors| &mut colors.strip_text)),
+    (
+        "close_hover",
+        Takes::Color(|colors| &mut colors.close_hover),
+    ),
+    ("separator", Takes::Color(|colors| &mut colors.separator)),
+    ("accent", Takes::Color(|colors| &mut colors.accent)),
+    ("ansi", Takes::Table(ANSI)),
+];
+
+/// The sixteen colours by name, in the order of their numbers.
+const ANSI: Keys = &[
+    ("black", Takes::Color(|colors| &mut colors.ansi[0])),
+    ("red", Takes::Color(|colors| &mut colors.ansi[1])),
+    ("green", Takes::Color(|colors| &mut colors.ansi[2])),
+    ("yellow", Takes::Color(|colors| &mut colors.ansi[3])),
+    ("blue", Takes::Color(|colors| &mut colors.ansi[4])),
+    ("magenta", Takes::Color(|colors| &mut colors.ansi[5])),
+    ("cyan", Takes::Color(|colors| &mut colors.ansi[6])),
+    ("white", Takes::Color(|colors| &mut colors.ansi[7])),
+    ("bright_black", Takes::Color(|colors| &mut colors.ansi[8])),
+    ("bright_red", Takes::Color(|colors| &mut colors.ansi[9])),
+    ("bright_green", Takes::Color(|colors| &mut colors.ansi[10])),
+    ("bright_yellow", Takes::Color(|colors| &mut colors.ansi[11])),
+    ("bright_blue", Takes::Color(|colors| &mut colors.ansi[12])),
+    (
+        "bright_magenta",
+        Takes::Color(|colors| &mut colors.ansi[13]),
+    ),
+    ("bright_cyan", Takes::Color(|colors| &mut colors.ansi[14])),
+    ("bright_white", Takes::Color(|colors| &mut colors.ansi[15])),
+];
+
+/// A table of bindings for every mode.
+const MODES: Keys = &[
+    bindings(Mode::Insert),
+    bindings(Mode::Normal),
+    bindings(Mode::Visual),
+];
+
+const fn bindings(mode: Mode) -> (&'static str, Takes) {
+    (mode_name(mode), Takes::Bindings(mode))
+}
+
+/// The name of the table that holds the bindings of a mode.
+const fn mode_name(mode: Mode) -> &'static str {
+    // A mode added here needs its row in `MODES` too.
+    match mode {
+        Mode::Insert => "insert",
+        Mode::Normal => "normal",
+        Mode::Visual => "visual",
+    }
+}
+
+/// The path to the table that holds the bindings of a mode.
+pub(super) fn bindings_of(mode: Mode) -> [&'static str; 2] {
+    [KEY_BINDINGS, mode_name(mode)]
+}
+
+/// A string setting that is left empty is one that is not set.
+fn given(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::command::Command;
+    use std::collections::HashSet;
+
+    /// The path to every key of `keys` and of the tables below it, with
+    /// what the key takes.
+    pub fn every_key(keys: Keys) -> Vec<(Vec<&'static str>, &'static Takes)> {
+        fn collect(
+            keys: Keys,
+            path: &mut Vec<&'static str>,
+            all: &mut Vec<(Vec<&'static str>, &'static Takes)>,
+        ) {
+            for (name, takes) in keys {
+                path.push(name);
+                all.push((path.clone(), takes));
+                if let Takes::Table(inner) = takes {
+                    collect(inner, path, all);
+                }
+                path.pop();
+            }
+        }
+        let mut all = Vec::new();
+        collect(keys, &mut Vec::new(), &mut all);
+        all
+    }
+
+    fn paths() -> Vec<String> {
+        every_key(ROOT)
+            .iter()
+            .map(|(path, _)| path.join("."))
+            .collect()
+    }
+
+    /// The names are in users' config files. This list is a tripwire: a
+    /// rename has to be made here too, which is the moment to think about
+    /// the files that use the old name.
+    #[test]
+    fn names_are_stable() {
+        assert_eq!(
+            paths(),
+            [
+                "font",
+                "font.family",
+                "font.file",
+                "font.size",
+                "window",
+                "window.columns",
+                "window.rows",
+                "scrollback",
+                "scrollback.lines",
+                "shell",
+                "shell.program",
+                "shell.args",
+                "colors",
+                "colors.foreground",
+                "colors.background",
+                "colors.cursor",
+                "colors.selection",
+                "colors.search_match",
+                "colors.current_match",
+                "colors.strip",
+                "colors.strip_text",
+                "colors.close_hover",
+                "colors.separator",
+                "colors.accent",
+                "colors.ansi",
+                "colors.ansi.black",
+                "colors.ansi.red",
+                "colors.ansi.green",
+                "colors.ansi.yellow",
+                "colors.ansi.blue",
+                "colors.ansi.magenta",
+                "colors.ansi.cyan",
+                "colors.ansi.white",
+                "colors.ansi.bright_black",
+                "colors.ansi.bright_red",
+                "colors.ansi.bright_green",
+                "colors.ansi.bright_yellow",
+                "colors.ansi.bright_blue",
+                "colors.ansi.bright_magenta",
+                "colors.ansi.bright_cyan",
+                "colors.ansi.bright_white",
+                "keys",
+                "keys.insert",
+                "keys.normal",
+                "keys.visual",
+            ]
+        );
+    }
+
+    #[test]
+    fn names_are_unique_within_a_table_and_need_no_quotes() {
+        let all = paths();
+        let distinct: HashSet<&String> = all.iter().collect();
+        assert_eq!(distinct.len(), all.len());
+        for (path, _) in every_key(ROOT) {
+            let name = path.last().unwrap();
+            assert!(
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "`{name}` is not a lower-case word"
+            );
+        }
+    }
+
+    #[test]
+    fn every_colour_has_a_place_of_its_own() {
+        let mut colors = Colors::default();
+        let mut count = 0u8;
+        for (_, takes) in every_key(ROOT) {
+            if let Takes::Color(place) = takes {
+                count += 1;
+                *place(&mut colors) = [count, 0, 0];
+            }
+        }
+        // Had two keys shared a place, the second would have overwritten
+        // the first and a number would be missing.
+        let mut seen = vec![
+            colors.foreground,
+            colors.background,
+            colors.cursor,
+            colors.selection,
+            colors.search_match,
+            colors.current_match,
+            colors.strip,
+            colors.strip_text,
+            colors.close_hover,
+            colors.separator,
+            colors.accent,
+        ];
+        seen.extend(colors.ansi);
+        seen.sort();
+        let expected: Vec<Rgb> = (1..=count).map(|number| [number, 0, 0]).collect();
+        assert_eq!(seen, expected);
+        assert_eq!(count, 27);
+    }
+
+    #[test]
+    fn the_ansi_colours_are_in_the_order_of_their_numbers() {
+        let mut colors = Colors::default();
+        for (index, (_, takes)) in ANSI.iter().enumerate() {
+            let Takes::Color(place) = takes else {
+                panic!("an ANSI colour that is not a colour");
+            };
+            *place(&mut colors) = [index as u8, 1, 2];
+        }
+        for (index, color) in colors.ansi.iter().enumerate() {
+            assert_eq!(*color, [index as u8, 1, 2]);
+        }
+        let names: Vec<&str> = ANSI.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names[..8],
+            [
+                "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"
+            ]
+        );
+        for (dark, bright) in names[..8].iter().zip(&names[8..]) {
+            assert_eq!(*bright, format!("bright_{dark}"));
+        }
+    }
+
+    /// Every mode a command can enter has its table of bindings. A mode
+    /// added to `command` shows up here.
+    #[test]
+    fn every_mode_has_a_table_of_bindings() {
+        let tables: Vec<Mode> = MODES
+            .iter()
+            .map(|(name, takes)| match takes {
+                Takes::Bindings(mode) => {
+                    assert_eq!(*name, mode_name(*mode));
+                    assert_eq!(bindings_of(*mode), ["keys", *name]);
+                    *mode
+                }
+                _ => panic!("`{name}` is not a table of bindings"),
+            })
+            .collect();
+        for command in Command::ALL {
+            if let Command::EnterMode(mode) = command {
+                assert!(tables.contains(mode), "{mode:?} has no table");
+            }
+        }
+        let distinct: HashSet<Mode> = tables.iter().copied().collect();
+        assert_eq!(distinct.len(), tables.len());
+    }
+
+    #[test]
+    fn no_command_is_called_unbind() {
+        assert!(UNBIND.parse::<Command>().is_err());
+    }
+
+    #[test]
+    fn what_a_key_takes_is_said_in_words() {
+        let expected = |path: &str| {
+            let all = every_key(ROOT);
+            let (_, takes) = all.iter().find(|(key, _)| key.join(".") == path).unwrap();
+            takes.expected()
+        };
+        assert_eq!(expected("font"), "a table");
+        assert_eq!(expected("keys.normal"), "a table");
+        assert_eq!(expected("font.family"), "a string");
+        assert_eq!(expected("shell.args"), "an array of strings");
+        assert_eq!(expected("font.size"), "a number from 6 to 72");
+        assert_eq!(expected("window.columns"), "a whole number from 20 to 1000");
+        assert_eq!(expected("window.rows"), "a whole number from 5 to 500");
+        assert_eq!(
+            expected("scrollback.lines"),
+            "a whole number from 0 to 100000"
+        );
+        assert_eq!(expected("colors.cursor"), "a colour written as \"#RRGGBB\"");
+    }
+
+    /// The limits are of numbers that the settings can hold.
+    #[test]
+    fn every_limit_fits_the_setting_it_guards() {
+        let mut settings = Settings::default();
+        for (path, takes) in every_key(ROOT) {
+            if let Takes::Count(limits, set) = takes {
+                for limit in [*limits.start(), *limits.end()] {
+                    set(&mut settings, limit);
+                    let kept = match path.join(".").as_str() {
+                        "window.columns" => i64::from(settings.grid.cols),
+                        "window.rows" => i64::from(settings.grid.rows),
+                        "scrollback.lines" => settings.scrollback as i64,
+                        other => panic!("`{other}` is not checked here"),
+                    };
+                    assert_eq!(kept, limit, "{path:?}");
+                }
+            }
+        }
+    }
+}

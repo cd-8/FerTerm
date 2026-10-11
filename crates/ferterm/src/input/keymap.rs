@@ -48,6 +48,30 @@ impl Branch {
         self.position(press).map(|index| &self.0[index].1)
     }
 
+    /// Removes the binding that `presses` lead to from here and returns its
+    /// command, or does nothing if they do not lead to one. A prefix that
+    /// was left with no binding below it is removed as well; this branch
+    /// itself may end up empty.
+    fn remove(&mut self, presses: &[KeyPress]) -> Option<Command> {
+        let (&first, rest) = presses.split_first()?;
+        let index = self.position(first)?;
+        let command = match (&mut self.0[index].1, rest) {
+            (Node::Command(command), []) => *command,
+            (Node::Prefix(next), [_, ..]) => {
+                let command = next.remove(rest)?;
+                if !next.0.is_empty() {
+                    return Some(command);
+                }
+                command
+            }
+            // A prefix where the presses end, or a binding before they do.
+            _ => return None,
+        };
+        // Not `swap_remove`: the entries that stay keep their binding order.
+        self.0.remove(index);
+        Some(command)
+    }
+
     /// Appends to `sequence` the presses that lead from here to the first
     /// binding below.
     fn extend_to_first_binding(&self, sequence: &mut Vec<KeyPress>) {
@@ -138,6 +162,37 @@ impl Keymap {
         Ok(())
     }
 
+    /// Removes the binding of a key sequence in one mode and returns the
+    /// command it had, or `None`, having changed nothing, if the sequence is
+    /// not bound there.
+    ///
+    /// `keys` is written as for [`Keymap::bind`]. Only a binding of exactly
+    /// these keys is removed: the start of longer bindings is not itself
+    /// bound, so unbinding `g` leaves `g g` alone, and so does unbinding
+    /// `g g g`.
+    ///
+    /// When the last binding behind a prefix goes, the prefix goes with it:
+    /// once `g g` and `g t` are both unbound, `g` is an unbound key like any
+    /// other and can be bound itself. If that prefix was being typed, the
+    /// presses swallowed so far are dropped, as they are when a press breaks
+    /// a sequence.
+    ///
+    /// # Errors
+    ///
+    /// A [`KeyParseError`] if `keys` is not valid notation. The keymap is
+    /// unchanged.
+    pub fn unbind(&mut self, mode: Mode, keys: &str) -> Result<Option<Command>, KeyParseError> {
+        let presses = parse_sequence(keys)?;
+        let removed = self
+            .roots
+            .get_mut(&mode)
+            .and_then(|root| root.remove(&presses));
+        if removed.is_some() && !self.pending_leads_to_a_prefix() {
+            self.pending.clear();
+        }
+        Ok(removed)
+    }
+
     /// Takes the next key press in `mode` and says what to do with it.
     ///
     /// Presses that start a multi-key binding are swallowed and reported as
@@ -180,6 +235,18 @@ impl Keymap {
 
     /// What `press` leads to when it follows the pending presses.
     fn node_after_pending(&self, press: KeyPress) -> Option<&Node> {
+        self.branch_after_pending()?.get(press)
+    }
+
+    /// Whether the pending presses still spell a path to a prefix, which is
+    /// what `pending` promises. Removing bindings can take that path away.
+    fn pending_leads_to_a_prefix(&self) -> bool {
+        self.pending.is_empty() || self.branch_after_pending().is_some()
+    }
+
+    /// The presses that can follow the pending ones, if the pending ones
+    /// lead to a prefix.
+    fn branch_after_pending(&self) -> Option<&Branch> {
         let mut branch = self.roots.get(&self.mode)?;
         for &pending in &self.pending {
             match branch.get(pending)? {
@@ -187,7 +254,7 @@ impl Keymap {
                 Node::Command(_) => return None,
             }
         }
-        branch.get(press)
+        Some(branch)
     }
 }
 
@@ -202,7 +269,9 @@ pub enum BindError {
         /// The keys that were to be bound, as given.
         keys: String,
         /// The binding in the way, in key notation. When there are several,
-        /// the one bound first.
+        /// the one bound first. Once a binding has been unbound it can be
+        /// a later one, behind the keys the unbound one started with; it
+        /// is still the same one every time.
         existing: String,
     },
 }
@@ -557,6 +626,212 @@ mod tests {
             feed(&mut keymap, Mode::Normal, "t"),
             Outcome::Command(NEXT_TAB)
         );
+    }
+
+    #[test]
+    fn unbinding_removes_the_binding_and_returns_its_command() {
+        let mut keymap = normal(&[("j", DOWN), ("x", QUIT), ("g g", TOP)]);
+        assert_eq!(keymap.unbind(Mode::Normal, "j"), Ok(Some(DOWN)));
+        assert_eq!(keymap.unbind(Mode::Normal, "g g"), Ok(Some(TOP)));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "j"), Outcome::Unbound);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Unbound);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "x"), Outcome::Command(QUIT));
+        assert!(keymap.pending().is_empty());
+    }
+
+    #[test]
+    fn unbinding_one_binding_behind_a_prefix_keeps_the_others() {
+        let mut keymap = normal(&[("g g", TOP), ("g t", NEXT_TAB), ("ctrl+w a b", DOWN)]);
+        assert_eq!(keymap.unbind(Mode::Normal, "g g"), Ok(Some(TOP)));
+
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Pending);
+        assert_eq!(
+            feed(&mut keymap, Mode::Normal, "t"),
+            Outcome::Command(NEXT_TAB)
+        );
+        assert_eq!(feed(&mut keymap, Mode::Normal, "ctrl+w"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "a"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "b"), Outcome::Command(DOWN));
+        // `g` is still the start of `g t`, so it still cannot be bound.
+        assert_eq!(
+            keymap.bind(Mode::Normal, "g", QUIT),
+            Err(conflict("g", "g t"))
+        );
+    }
+
+    #[test]
+    fn unbinding_the_last_binding_behind_a_prefix_frees_the_prefix() {
+        let mut keymap = normal(&[("g g", TOP), ("g t", NEXT_TAB), ("ctrl+w a b", DOWN)]);
+        assert_eq!(keymap.unbind(Mode::Normal, "g g"), Ok(Some(TOP)));
+        assert_eq!(keymap.unbind(Mode::Normal, "g t"), Ok(Some(NEXT_TAB)));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Unbound);
+        assert_eq!(keymap.bind(Mode::Normal, "g", QUIT), Ok(()));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Command(QUIT));
+
+        // Every level that is left empty goes, however deep the binding was.
+        assert_eq!(keymap.unbind(Mode::Normal, "ctrl+w a b"), Ok(Some(DOWN)));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "ctrl+w"), Outcome::Unbound);
+        assert_eq!(keymap.bind(Mode::Normal, "ctrl+w", TOP), Ok(()));
+        assert_eq!(
+            feed(&mut keymap, Mode::Normal, "ctrl+w"),
+            Outcome::Command(TOP)
+        );
+    }
+
+    #[test]
+    fn a_freed_prefix_goes_no_further_up_than_it_is_empty() {
+        let mut keymap = normal(&[("ctrl+w a b", DOWN), ("ctrl+w c", QUIT)]);
+        assert_eq!(keymap.unbind(Mode::Normal, "ctrl+w a b"), Ok(Some(DOWN)));
+        // `ctrl+w a` is free, `ctrl+w` is not.
+        assert_eq!(keymap.bind(Mode::Normal, "ctrl+w a", TOP), Ok(()));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "ctrl+w"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "a"), Outcome::Command(TOP));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "ctrl+w"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "c"), Outcome::Command(QUIT));
+    }
+
+    #[test]
+    fn unbinding_what_is_not_bound_changes_nothing() {
+        let mut keymap = normal(&[("j", DOWN), ("g g", TOP), ("ctrl+w a b", QUIT)]);
+        // No such key, the start of a binding, and more than a binding.
+        for keys in ["x", "g", "ctrl+w", "ctrl+w a", "j j", "g g g", "g x", "x y"] {
+            assert_eq!(keymap.unbind(Mode::Normal, keys), Ok(None), "{keys}");
+        }
+        assert_eq!(feed(&mut keymap, Mode::Normal, "j"), Outcome::Command(DOWN));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Command(TOP));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "ctrl+w"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "a"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "b"), Outcome::Command(QUIT));
+
+        // Twice is once: the second time there is nothing left to remove.
+        assert_eq!(keymap.unbind(Mode::Normal, "j"), Ok(Some(DOWN)));
+        assert_eq!(keymap.unbind(Mode::Normal, "j"), Ok(None));
+        assert_eq!(Keymap::new().unbind(Mode::Normal, "j"), Ok(None));
+    }
+
+    #[test]
+    fn unbinding_in_one_mode_leaves_the_others_alone() {
+        let mut keymap = normal(&[("j", DOWN), ("g g", TOP)]);
+        keymap.bind(Mode::Visual, "j", QUIT).unwrap();
+        keymap.bind(Mode::Visual, "g g", NEXT_TAB).unwrap();
+
+        assert_eq!(keymap.unbind(Mode::Insert, "j"), Ok(None));
+        assert_eq!(keymap.unbind(Mode::Visual, "j"), Ok(Some(QUIT)));
+        assert_eq!(keymap.unbind(Mode::Visual, "g g"), Ok(Some(NEXT_TAB)));
+
+        assert_eq!(feed(&mut keymap, Mode::Visual, "j"), Outcome::Unbound);
+        assert_eq!(feed(&mut keymap, Mode::Visual, "g"), Outcome::Unbound);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "j"), Outcome::Command(DOWN));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Command(TOP));
+    }
+
+    #[test]
+    fn the_same_binding_in_other_notation_is_unbound_too() {
+        let mut keymap = normal(&[("G", TOP), ("ctrl+shift+c", QUIT)]);
+        assert_eq!(keymap.unbind(Mode::Normal, "shift+g"), Ok(Some(TOP)));
+        assert_eq!(keymap.unbind(Mode::Normal, " ctrl+C "), Ok(Some(QUIT)));
+        assert_eq!(feed(&mut keymap, Mode::Normal, "G"), Outcome::Unbound);
+    }
+
+    #[test]
+    fn keys_that_do_not_parse_cannot_be_unbound() {
+        let mut keymap = normal(&[("x", QUIT)]);
+        assert_eq!(keymap.unbind(Mode::Normal, ""), Err(KeyParseError::Empty));
+        assert_eq!(
+            keymap.unbind(Mode::Normal, "x shift+1"),
+            Err(KeyParseError::ShiftedCharacter('1'))
+        );
+        assert_eq!(
+            keymap.unbind(Mode::Normal, "nope"),
+            Err(KeyParseError::UnknownKey("nope".to_owned()))
+        );
+        assert_eq!(feed(&mut keymap, Mode::Normal, "x"), Outcome::Command(QUIT));
+    }
+
+    /// A conflict names the first binding in the way. Taking a binding away
+    /// must not shuffle the ones that stay behind the same keys.
+    #[test]
+    fn unbinding_keeps_the_order_of_the_other_bindings() {
+        let mut keymap = normal(&[("g a", TOP), ("g b", DOWN), ("g c", QUIT)]);
+        assert_eq!(keymap.unbind(Mode::Normal, "g a"), Ok(Some(TOP)));
+        assert_eq!(
+            keymap.bind(Mode::Normal, "g", TOP),
+            Err(conflict("g", "g b"))
+        );
+        assert_eq!(keymap.unbind(Mode::Normal, "g b"), Ok(Some(DOWN)));
+        assert_eq!(
+            keymap.bind(Mode::Normal, "g", TOP),
+            Err(conflict("g", "g c"))
+        );
+
+        // A prefix keeps its place for as long as a binding is behind it.
+        // The binding named here is therefore not the oldest that is left,
+        // `g b`, but it is the same one every time.
+        let mut keymap = normal(&[("g a x", TOP), ("g b", DOWN), ("g a y", QUIT)]);
+        assert_eq!(keymap.unbind(Mode::Normal, "g a x"), Ok(Some(TOP)));
+        for _ in 0..2 {
+            assert_eq!(
+                keymap.bind(Mode::Normal, "g", TOP),
+                Err(conflict("g", "g a y"))
+            );
+        }
+    }
+
+    /// What a refused binding names as being in the way can be unbound as it
+    /// is named, until nothing is in the way.
+    #[test]
+    fn unbinding_what_a_conflict_names_makes_room_for_the_binding() {
+        let mut keymap = normal(&[("g g", TOP), ("g t", NEXT_TAB), ("y", DOWN)]);
+        let mut removed = Vec::new();
+        while let Err(BindError::Conflict { existing, .. }) = keymap.bind(Mode::Normal, "g", QUIT) {
+            assert!(keymap.unbind(Mode::Normal, &existing).unwrap().is_some());
+            removed.push(existing);
+        }
+        assert_eq!(removed, ["g g", "g t"]);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Command(QUIT));
+
+        // And the other way round: a binding that is the start of the new one.
+        let Err(BindError::Conflict { existing, .. }) = keymap.bind(Mode::Normal, "y y", TOP)
+        else {
+            panic!("`y y` was bound behind `y`");
+        };
+        assert_eq!(keymap.unbind(Mode::Normal, &existing), Ok(Some(DOWN)));
+        assert_eq!(keymap.bind(Mode::Normal, "y y", TOP), Ok(()));
+    }
+
+    #[test]
+    fn unbinding_keeps_a_sequence_in_progress_that_still_leads_somewhere() {
+        let mut keymap = normal(&[("g g", TOP), ("g t", NEXT_TAB), ("j", DOWN)]);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Pending);
+        keymap.unbind(Mode::Normal, "j").unwrap();
+        keymap.unbind(Mode::Normal, "g g").unwrap();
+        assert_eq!(keymap.pending(), [press("g")]);
+        assert_eq!(
+            feed(&mut keymap, Mode::Normal, "t"),
+            Outcome::Command(NEXT_TAB)
+        );
+    }
+
+    #[test]
+    fn unbinding_drops_a_sequence_in_progress_that_leads_nowhere_now() {
+        let mut keymap = normal(&[("ctrl+w a b", TOP), ("b", DOWN)]);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "ctrl+w"), Outcome::Pending);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "a"), Outcome::Pending);
+        keymap.unbind(Mode::Normal, "ctrl+w a b").unwrap();
+        assert!(keymap.pending().is_empty());
+        // The next press starts over, as after a press that broke a sequence.
+        assert_eq!(feed(&mut keymap, Mode::Normal, "b"), Outcome::Command(DOWN));
+
+        // A sequence in another mode than the one unbound in is not touched.
+        let mut keymap = normal(&[("g g", TOP)]);
+        keymap.bind(Mode::Visual, "g g", QUIT).unwrap();
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Pending);
+        keymap.unbind(Mode::Visual, "g g").unwrap();
+        assert_eq!(keymap.pending(), [press("g")]);
+        assert_eq!(feed(&mut keymap, Mode::Normal, "g"), Outcome::Command(TOP));
     }
 
     #[test]
