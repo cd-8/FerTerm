@@ -48,12 +48,11 @@
 //! exactly as a blank does: also where blanks are carried over, in a path
 //! in quotes and in a prompt, which then have blanks there.
 //!
-//! A character is known not to show when its cell is concealed (`HIDDEN`),
-//! or asks for one colour both for the character and for what lies behind
-//! it: the same entry of the palette, or the same red, green and blue.
-//! Exchanging the two (`INVERSE`) leaves them the same. The default colours
-//! are not one colour: the default for text is another than the default
-//! behind it.
+//! A character is known not to show when its cell conceals it, as
+//! `Cell::conceals` tells: the cell is `HIDDEN`, or it asks for one colour
+//! both for the character and for what lies behind it, the same entry of
+//! the palette or the same red, green and blue. The default colours are not
+//! one colour: the default for text is another than the default behind it.
 //!
 //! That is as far as a cell tells, and these are taken as shown:
 //!
@@ -64,11 +63,12 @@
 //!   its red, green and blue, and two colours too near to tell apart;
 //! - a character without a shape of its own, or with the shape of another.
 //!
-//! Whoever draws hint mode makes up for the first two: what a label is on
-//! is to be drawn in colours of the theme's choosing, not of the cells', so
-//! that what is about to be picked is in front of the user. And what lies
-//! across an edge of the viewport is picked whole, the part out of view
-//! with it.
+//! Whoever draws hint mode makes up for the first two. What a label is on
+//! is to be drawn in colours of the theme's choosing, not of the cells',
+//! and without the characters that their cells conceal: then what is about
+//! to be picked is in front of the user, and nothing else is. One thing
+//! more is picked unseen: the part out of view of what lies across an edge
+//! of the viewport.
 //!
 //! # The same thing twice
 //!
@@ -101,7 +101,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use ferterm_core::{Attrs, Cell, Color, Point, Span, Terminal};
+use ferterm_core::{Cell, Point, Span, Terminal};
 
 use self::labels::Labels;
 
@@ -480,7 +480,8 @@ impl Line {
                 let Some(cells) = cells else { continue };
                 // A character of two cells looks as the first of them does,
                 // and one whose cell is not there to look at does not show.
-                let shown = row.get(usize::from(cells.start.col)).is_some_and(shows);
+                let cell = row.get(usize::from(cells.start.col));
+                let shown = cell.is_some_and(|cell| !cell.conceals());
                 self.chars.push(if shown { ch } else { ' ' });
                 self.cells.push(cells);
             }
@@ -516,15 +517,6 @@ fn looks(terminal: &Terminal, line: u64) -> Cow<'_, [Cell]> {
         Some(row) if row < terminal.size().rows => Cow::Borrowed(terminal.row(row)),
         _ => terminal.line(line),
     }
-}
-
-/// Whether the character in `cell` shows, as far as the cell tells: not if
-/// it is concealed, and not in a colour that is asked for behind it as
-/// well. `Default` is no such colour: it is one for text and another behind
-/// it.
-fn shows(cell: &Cell) -> bool {
-    let on_itself = cell.fg == cell.bg && cell.fg != Color::Default;
-    !cell.attrs.contains(Attrs::HIDDEN) && !on_itself
 }
 
 #[cfg(test)]
