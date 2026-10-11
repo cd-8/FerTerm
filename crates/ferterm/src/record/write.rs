@@ -33,9 +33,10 @@ use ferterm_core::Size;
 
 use super::cast::{self, Encoder, MIN_ENTRY_BYTES};
 
-/// The largest a recording gets. It is what an afternoon of ordinary work
-/// in a shell comes to many times over, and what a reader goes through in a
-/// few seconds.
+/// The largest a recording gets. Hours of ordinary work in a shell do not
+/// fill it, and a program that prints without end does in a second. It is
+/// what a player goes through from start to end in about half a second,
+/// which is what seeking backwards costs at the most.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How long what was written may wait to be put on the disk.
@@ -51,6 +52,11 @@ const WRITE_BYTES: usize = 256 * 1024;
 
 /// The fewest bytes a resize takes in the file.
 const MIN_RESIZE_BYTES: u64 = MIN_ENTRY_BYTES + 3;
+
+/// The most output that goes to the writer thread as one note. More at a
+/// time is noted in pieces, so that what the writer thread works on at a
+/// time is of a size that does not depend on the caller.
+const NOTE_BYTES: usize = 64 * 1024;
 
 /// How a recording stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +172,8 @@ impl Recorder {
     /// `wake` is called if the recording stops by itself, once, from
     /// another thread: [`Recorder::status`] has something new to tell then.
     /// It must not block, and should only pass the news on to the thread
-    /// that owns the recorder.
+    /// that owns the recorder. The call can come after the recorder has
+    /// been dropped, if the file fails while it is being completed.
     ///
     /// While the recording is going, other programs can read the file. On
     /// Windows they cannot change, move or remove it.
@@ -274,13 +281,13 @@ impl Recorder {
     }
 
     /// Notes output that the terminal has been fed, at the moment of the
-    /// call.
+    /// call. If the file has no room for all of it, what fits is recorded.
     pub fn output(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        if self.reserve(MIN_ENTRY_BYTES + bytes.len() as u64) {
-            let note = Note::Output(self.clock.micros(), bytes.into());
+        for piece in bytes.chunks(NOTE_BYTES) {
+            if !self.reserve(MIN_ENTRY_BYTES + piece.len() as u64) {
+                return;
+            }
+            let note = Note::Output(self.clock.micros(), piece.into());
             // Fails once the writer thread has stopped by itself, which
             // the status tells.
             let _ = self.queue.send(note);
@@ -323,14 +330,10 @@ impl Recorder {
         drop(queue);
         match over.recv_timeout(finish_wait) {
             Err(RecvTimeoutError::Disconnected) => shared.status(),
-            _ => {
-                let waited = finish_wait.as_secs_f32();
-                let reason = format!("the file was not complete after {waited} seconds");
-                Status {
-                    state: State::Failed(reason),
-                    ..shared.status()
-                }
-            }
+            _ => Status {
+                state: State::Failed("the disk took too long to take the rest of it".into()),
+                ..shared.status()
+            },
         }
     }
 
@@ -882,6 +885,35 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn output_of_any_size_is_recorded_as_far_as_the_file_has_room() {
+        // A mebibyte at once, where three notes' worth of it fit.
+        let limit = header_bytes() + 200 * 1024;
+        let mut bench = start("write-large.cast", limit);
+        bench.recorder.output(&vec![b'a'; 1024 * 1024]);
+        let stopped = bench.stopped();
+        assert_eq!(stopped.state, State::Full);
+        let (played, problem) = bench.played();
+        assert_eq!(played, [output(&vec![b'a'; 3 * NOTE_BYTES])]);
+        assert_eq!(problem, None);
+
+        // And all of it where it all fits, at the one moment it was noted.
+        let Bench {
+            mut recorder,
+            file,
+            clock,
+            ..
+        } = start("write-large-fits.cast", u64::MAX);
+        clock.store(7_000_000, Ordering::Relaxed);
+        recorder.output(&vec![b'a'; 1024 * 1024]);
+        assert_eq!(recorder.finish().state, State::Finished);
+        let mut recording = Recording::open(&file.0).unwrap();
+        assert_eq!(recording.next_time(), Some(Duration::from_secs(7)));
+        assert_eq!(recording.length(), Duration::from_secs(7));
+        let all = output(&vec![b'a'; 1024 * 1024]);
+        assert_eq!(joined(&rest_of(&mut recording)), [all]);
+    }
+
+    #[test]
     fn a_resize_that_does_not_fit_stops_the_recording_too() {
         let limit = header_bytes() + MIN_RESIZE_BYTES + 5;
         let mut bench = start("write-full-resize.cast", limit);
@@ -952,7 +984,7 @@ pub(super) mod tests {
         let finished = rigged.bench.recorder.finish();
         assert_eq!(
             finished.state,
-            State::Failed("the file was not complete after 0.02 seconds".into())
+            State::Failed("the disk took too long to take the rest of it".into())
         );
 
         // The file is completed all the same once it can be.
