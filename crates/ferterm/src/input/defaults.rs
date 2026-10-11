@@ -24,10 +24,14 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (INSERT, "ctrl+shift+space", "enter_normal"),
     (INSERT, "ctrl+shift+c",     "copy"),
     (INSERT, "ctrl+shift+v",     "paste"),
+    (INSERT, "ctrl+shift+h",     "hint_copy"),
+    (INSERT, "ctrl+shift+o",     "hint_open"),
 
     (ANY,    "ctrl+=",           "increase_font_size"),
     (ANY,    "ctrl+-",           "decrease_font_size"),
     (ANY,    "ctrl+0",           "reset_font_size"),
+    // The way to every other command, so it is the same keys everywhere.
+    (ANY,    "ctrl+shift+p",     "command_palette"),
 
     // Modes.
     (NORMAL, "i",                "enter_insert"),
@@ -77,6 +81,14 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (NORMAL, "n",                "search_next"),
     (NORMAL, "N",                "search_previous"),
 
+    // Hints, as Vimium has them for links: `f` for the usual thing to do
+    // with one and `F` for the other.
+    (NORMAL, "f",                "hint_copy"),
+    (NORMAL, "F",                "hint_open"),
+
+    // Where vim has its command line.
+    (CURSOR, ":",                "command_palette"),
+
     // Panes, behind `ctrl+w` as in vim.
     (NORMAL, "ctrl+w s",         "split_horizontal"),
     (NORMAL, "ctrl+w v",         "split_vertical"),
@@ -123,7 +135,7 @@ mod tests {
     use super::super::keymap::Outcome;
     use super::super::press::{KeyPress, parse_sequence};
     use super::*;
-    use crate::command::{Axis, Direction, Motion, ScrollAmount};
+    use crate::command::{Axis, Direction, HintAction, Motion, ScrollAmount};
     use ferterm_core::{Key, Mods};
     use std::collections::HashSet;
 
@@ -163,6 +175,9 @@ mod tests {
         ("ctrl+-", Command::DecreaseFontSize),
         ("ctrl+0", Command::ResetFontSize),
     ];
+
+    const HINT_COPY: Command = Command::Hint(HintAction::Copy);
+    const HINT_OPEN: Command = Command::Hint(HintAction::Open);
 
     /// Types a key sequence and returns the outcome of its last press, having
     /// checked that the presses before it were swallowed.
@@ -232,6 +247,9 @@ mod tests {
             (KeyPress::new(Key::Char(' '), ctrl_shift), TO_NORMAL),
             (KeyPress::new(Key::Char('C'), ctrl_shift), Command::Copy),
             (KeyPress::new(Key::Char('V'), ctrl_shift), Command::Paste),
+            (KeyPress::new(Key::Char('H'), ctrl_shift), HINT_COPY),
+            (KeyPress::new(Key::Char('O'), ctrl_shift), HINT_OPEN),
+            (KeyPress::new(Key::Char('P'), ctrl_shift), Command::Palette),
             (
                 KeyPress::new(Key::Char('='), Mods::CTRL),
                 Command::IncreaseFontSize,
@@ -269,6 +287,9 @@ mod tests {
                 "0",
                 "$",
                 "/",
+                ":",
+                "f",
+                "F",
                 "space",
                 "enter",
                 "tab",
@@ -285,13 +306,17 @@ mod tests {
         );
     }
 
-    /// Every key under every set of modifiers: only the six chords are taken.
+    /// Every key under every set of modifiers: only the nine chords are
+    /// taken.
     #[test]
     fn insert_mode_binds_nothing_else() {
         let taken: Vec<(KeyPress, Command)> = [
             ("ctrl+shift+space", TO_NORMAL),
             ("ctrl+shift+c", Command::Copy),
             ("ctrl+shift+v", Command::Paste),
+            ("ctrl+shift+h", HINT_COPY),
+            ("ctrl+shift+o", HINT_OPEN),
+            ("ctrl+shift+p", Command::Palette),
         ]
         .iter()
         .chain(FONT_SIZE)
@@ -334,8 +359,9 @@ mod tests {
             }
         }
         // Each chord is met once per state of Shift where Shift is dropped
-        // (`C`, `V`, `=`, `-`, `0`) and once where it is kept (space).
-        assert_eq!(commands, 5 * 2 + 1);
+        // (`C`, `V`, `H`, `O`, `P`, `=`, `-`, `0`) and once where it is
+        // kept (space).
+        assert_eq!(commands, 8 * 2 + 1);
     }
 
     #[test]
@@ -373,6 +399,23 @@ mod tests {
     }
 
     #[test]
+    fn normal_mode_labels_hints_and_lists_the_commands() {
+        assert_bound(
+            Mode::Normal,
+            &[("f", HINT_COPY), ("F", HINT_OPEN), (":", Command::Palette)],
+        );
+    }
+
+    /// The list of commands is how the others are found, so it is on the
+    /// same chord wherever the keyboard is.
+    #[test]
+    fn the_palette_chord_works_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, &[("ctrl+shift+p", Command::Palette)]);
+        }
+    }
+
+    #[test]
     fn normal_mode_manages_panes_and_tabs() {
         assert_bound(
             Mode::Normal,
@@ -398,7 +441,18 @@ mod tests {
     fn normal_mode_ignores_keys_without_a_meaning() {
         assert_unbound(
             Mode::Normal,
-            &["x", "q", "s", "t", "T", "enter", "ctrl+c", "ctrl+shift+c"],
+            &[
+                "x",
+                "q",
+                "s",
+                "t",
+                "T",
+                "enter",
+                "ctrl+c",
+                "ctrl+shift+c",
+                "ctrl+shift+h",
+                "ctrl+shift+o",
+            ],
         );
     }
 
@@ -431,11 +485,19 @@ mod tests {
         );
     }
 
+    /// What is run from the list acts on the selection, as its keys would.
+    #[test]
+    fn visual_mode_lists_the_commands_where_normal_mode_does() {
+        assert_bound(Mode::Visual, &[(":", Command::Palette)]);
+    }
+
     #[test]
     fn visual_mode_binds_nothing_from_the_rest_of_normal_mode() {
         assert_unbound(
             Mode::Visual,
-            &["i", "a", "V", "p", "/", "?", "n", "N", "ctrl+w", "Z", "x"],
+            &[
+                "i", "a", "V", "p", "/", "?", "n", "N", "f", "F", "ctrl+w", "Z", "x",
+            ],
         );
         // `g` is still a prefix, for `g g`, but the tab keys are not behind it.
         let mut keymap = Keymap::default();

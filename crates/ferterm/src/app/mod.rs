@@ -20,6 +20,13 @@
 //!   the tabs, the panes and the keyboard.
 //! - `normal`: the cursor of normal mode, its selection and its search,
 //!   worked out from one terminal alone.
+//! - `hints`: what a terminal shows that a user may want to pick, the
+//!   addresses, paths and hashes, and the labels to pick them by.
+//! - `palette`: the list of commands for what is typed, and which of them
+//!   is selected.
+//! - `modal`: hint mode and the command palette as the session has them:
+//!   the keys each takes while it is up, what a pick does, and what is
+//!   shown of each over a pane.
 //! - `keys`: how winit describes a key press, and the traps in that.
 //! - `area`: a rectangle of cells, which is what a pane takes of the window.
 //! - `line`: how many cells a line of text takes, and what it is cut down to
@@ -66,6 +73,7 @@ mod frame;
 mod hints;
 mod keys;
 mod line;
+mod modal;
 mod normal;
 mod palette;
 mod pane;
@@ -435,7 +443,8 @@ impl Ui {
             }
         };
         let spawn = spawner(starter.clone(), pane);
-        let mut session = Session::new(grid, spawn, setup.keymap(), font_px)?;
+        let keymap = setup.keymap();
+        let mut session = Session::new(grid, spawn, keymap, font_px, setup.hint_alphabet())?;
         // Whatever the first shell printed before there was an event loop
         // to wake has asked for nothing, so it is looked for unasked.
         session.woken(FIRST_PANE);

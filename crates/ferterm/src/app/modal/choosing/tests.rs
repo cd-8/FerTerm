@@ -1,0 +1,788 @@
+use ferterm_core::Terminal;
+
+use super::*;
+use crate::app::frame::HighlightKind::{Chosen, Listed};
+use crate::app::frame::tests::{
+    MARK, Screen, all, background, cell, draw, frame_of, highlight_color, mark_everything,
+    repainted_rows, row as row_pixels, rows_rect,
+};
+use crate::command::{Axis, Mode};
+use crate::input::Keymap;
+
+const NO_MODS: Mods = Mods::empty();
+
+/// The widths the two columns have for the built-in bindings of normal
+/// mode: those of `scroll_half_page_down` and of `ctrl+w c, ctrl+w q`.
+const NAME: usize = 21;
+const KEYS: usize = 18;
+
+/// The built-in bindings of `mode`.
+fn bindings(mode: Mode) -> Vec<(String, Command)> {
+    Keymap::default().bindings(mode)
+}
+
+/// A blank terminal of `cols` by `rows` cells with the palette open over
+/// it, as it is opened from normal mode.
+fn open(cols: u16, rows: u16) -> (Choosing, Terminal) {
+    let terminal = Terminal::new(Size::new(cols, rows));
+    let choosing = Choosing::open(&bindings(Mode::Normal), &terminal);
+    (choosing, terminal)
+}
+
+/// What the palette shows over `terminal`, with nothing else shown there.
+fn shown(choosing: &mut Choosing, terminal: &Terminal) -> Overlay {
+    let mut overlay = Overlay::default();
+    choosing.overlay(terminal, &mut overlay);
+    overlay
+}
+
+/// The cells of row `row` of an overlay, which must be one run from the
+/// first column on.
+fn cells(overlay: &Overlay, row: u16) -> Vec<Cell> {
+    let mut runs = overlay.patches.on_row(row);
+    let Some((0, cells)) = runs.next() else {
+        panic!("row {row} does not start with a run");
+    };
+    assert!(runs.next().is_none(), "row {row} has two runs");
+    cells.to_vec()
+}
+
+/// The rows of an overlay as text, from the top one down, each without the
+/// blanks it ends with.
+fn rows(overlay: &Overlay) -> Vec<String> {
+    let mut rows = Vec::new();
+    while overlay.patches.on_row(rows.len() as u16).next().is_some() {
+        let cells = cells(overlay, rows.len() as u16);
+        let shown = cells
+            .iter()
+            .filter(|cell| !cell.attrs.contains(Attrs::WIDE_SPACER));
+        let text: String = shown.map(|cell| cell.ch).collect();
+        rows.push(text.trim_end().to_owned());
+    }
+    rows
+}
+
+/// The rows the palette shows over `terminal`.
+fn listed(choosing: &mut Choosing, terminal: &Terminal) -> Vec<String> {
+    rows(&shown(choosing, terminal))
+}
+
+/// A row of the list as it is laid out where there is room for all of it.
+fn row(name: &str, keys: &str, description: &str) -> String {
+    format!(" {name:<NAME$}  {keys:<KEYS$}  {description}")
+}
+
+/// Which row of an overlay is set apart as the chosen one, and how each
+/// row is highlighted: every cell of it, as one kind.
+fn chosen(overlay: &Overlay, cols: u16) -> Vec<u16> {
+    let mut chosen = Vec::new();
+    for run in &overlay.highlights {
+        assert_eq!(run.cols, 0..=cols - 1, "row {}", run.row);
+        match run.kind {
+            Chosen => chosen.push(run.row),
+            Listed => {}
+            other => panic!("row {} is highlighted as {other:?}", run.row),
+        }
+    }
+    chosen
+}
+
+/// The names the list shows, from its first row down.
+fn names(choosing: &mut Choosing, terminal: &Terminal) -> Vec<String> {
+    let rows = listed(choosing, terminal);
+    let name = |row: &String| row.split_whitespace().next().unwrap_or("").to_owned();
+    rows[1..].iter().map(name).collect()
+}
+
+/// Presses the keys that type `text`.
+fn type_text(choosing: &mut Choosing, text: &str) {
+    for c in text.chars() {
+        assert_eq!(choosing.key(Key::Char(c), NO_MODS), Outcome::Stay, "`{c}`");
+    }
+}
+
+fn press(choosing: &mut Choosing, key: Key) -> Outcome {
+    choosing.key(key, NO_MODS)
+}
+
+// What is shown.
+
+#[test]
+fn the_palette_opens_on_the_first_commands_with_nothing_typed() {
+    let (mut choosing, terminal) = open(100, 30);
+    let overlay = shown(&mut choosing, &terminal);
+    let rows = rows(&overlay);
+    assert_eq!(rows.len(), 1 + 10);
+    assert_eq!(rows[0], ":");
+    assert_eq!(
+        rows[1..4],
+        [
+            row(
+                "enter_insert",
+                "i, a",
+                "Go to insert mode, where keys go to the shell"
+            ),
+            row(
+                "enter_normal",
+                "",
+                "Go to normal mode, to move over screen and scrollback"
+            ),
+            row(
+                "enter_visual",
+                "v",
+                "Start selecting characters at the cursor"
+            ),
+        ]
+    );
+    assert_eq!(
+        rows[10],
+        row(
+            "move_word_forward",
+            "w",
+            "Move the cursor to the start of the next word"
+        )
+    );
+    // Every row is a row of the list from edge to edge, the first of the
+    // commands is the chosen one, and the cursor follows what is typed.
+    assert_eq!(overlay.highlights.len(), 11);
+    assert_eq!(chosen(&overlay, 100), [1]);
+    assert_eq!(overlay.cursor, Some((1, 0)));
+    for row in 0..11 {
+        assert_eq!(cells(&overlay, row).len(), 100, "row {row}");
+    }
+    assert_eq!((&overlay.prompt, overlay.notice.len()), (&None, 0));
+    assert!(choosing.takes_text());
+}
+
+/// A window as it opens without a config file is a hundred cells across,
+/// and should not cut what a command does short. A longer description or
+/// more keys on a command, and this fails.
+#[test]
+fn every_row_is_shown_whole_in_a_window_of_the_default_width() {
+    for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+        let terminal = Terminal::new(Size::new(100, 30));
+        let mut choosing = Choosing::open(&bindings(mode), &terminal);
+        // Down the list, a command at a time, until each has been shown.
+        let mut seen = std::collections::HashSet::new();
+        for _ in Command::ALL {
+            for row in &listed(&mut choosing, &terminal)[1..] {
+                assert!(!row.contains('\u{2026}'), "{mode:?}: {row}");
+                seen.insert(row.clone());
+            }
+            press(&mut choosing, Key::Down);
+        }
+        assert_eq!(seen.len(), Command::ALL.len(), "{mode:?}");
+    }
+}
+
+#[test]
+fn the_columns_are_as_wide_as_the_longest_name_and_the_longest_keys() {
+    let (mut choosing, terminal) = open(120, 30);
+    assert_eq!(
+        (choosing.name_width, choosing.keys_width),
+        (NAME as u16, KEYS as u16)
+    );
+    type_text(&mut choosing, "scroll_half_page_down");
+    assert_eq!(
+        listed(&mut choosing, &terminal)[1],
+        " scroll_half_page_down  ctrl+d              Scroll half a page towards newer output"
+    );
+    let (mut choosing, terminal) = open(120, 30);
+    type_text(&mut choosing, "close_pane");
+    assert_eq!(
+        listed(&mut choosing, &terminal)[1],
+        " close_pane             ctrl+w c, ctrl+w q  Close the focused pane and end its shell"
+    );
+}
+
+#[test]
+fn the_keys_of_a_command_are_those_of_the_mode_the_palette_was_opened_from() {
+    let terminal = Terminal::new(Size::new(120, 30));
+    let keys_of = |mode: Mode, name: &str| -> String {
+        let mut choosing = Choosing::open(&bindings(mode), &terminal);
+        type_text(&mut choosing, name);
+        let rows = listed(&mut choosing, &terminal);
+        let found = rows[1].strip_prefix(&format!(" {name}")).expect("the name");
+        let description = name.parse::<Command>().unwrap().description();
+        let keys = found.strip_suffix(description).expect("the description");
+        keys.trim().to_owned()
+    };
+    assert_eq!(keys_of(Mode::Normal, "close_pane"), "ctrl+w c, ctrl+w q");
+    assert_eq!(keys_of(Mode::Insert, "close_pane"), "");
+    assert_eq!(keys_of(Mode::Normal, "enter_normal"), "");
+    assert_eq!(keys_of(Mode::Insert, "enter_normal"), "ctrl+shift+space");
+    assert_eq!(keys_of(Mode::Visual, "enter_normal"), "v, esc");
+    assert_eq!(keys_of(Mode::Normal, "command_palette"), "ctrl+shift+p, :");
+    assert_eq!(keys_of(Mode::Insert, "hint_copy"), "ctrl+shift+h");
+    assert_eq!(keys_of(Mode::Normal, "hint_copy"), "f");
+
+    // With no keys at all there is no column for them.
+    let mut choosing = Choosing::open(&[], &terminal);
+    assert_eq!(choosing.keys_width, 0);
+    assert_eq!(
+        listed(&mut choosing, &terminal)[1],
+        " enter_insert           Go to insert mode, where keys go to the shell"
+    );
+}
+
+#[test]
+fn what_is_typed_lists_the_commands_it_is_found_in_and_sets_apart_where() {
+    let (mut choosing, terminal) = open(100, 30);
+    type_text(&mut choosing, "tab");
+    let overlay = shown(&mut choosing, &terminal);
+    // Those with it in their names first, the shorter names before the
+    // longer, and then those that only do something with it.
+    assert_eq!(
+        rows(&overlay)[..6],
+        [
+            ":tab".to_owned(),
+            row("new_tab", "ctrl+w T", "Open a new tab"),
+            row("next_tab", "g t", "Switch to the next tab"),
+            row(
+                "close_tab",
+                "ctrl+w C",
+                "Close the tab and every pane in it"
+            ),
+            row("previous_tab", "g T", "Switch to the previous tab"),
+            row("quit", "Z Z", "Close every tab and exit"),
+        ]
+    );
+    assert_eq!(overlay.cursor, Some((4, 0)));
+    assert_eq!(chosen(&overlay, 100), [1]);
+    // `new_tab` is in the cells from the second on, and `tab` is found at
+    // its fifth character.
+    let found = |row: u16| -> Vec<usize> {
+        let cells = cells(&overlay, row);
+        let set_apart = |index: &usize| cells[*index].attrs.contains(FOUND);
+        (0..cells.len()).filter(set_apart).collect()
+    };
+    assert_eq!(found(1), [5, 6, 7]);
+    assert_eq!(found(4), [10, 11, 12]);
+    assert_eq!(found(0), [] as [usize; 0]);
+    // In `quit` it is found in what the command does: `Close every tab`.
+    let description = 1 + NAME + 2 + KEYS + 2;
+    assert_eq!(
+        found(5),
+        [description + 12, description + 13, description + 14]
+    );
+
+    // Found in what a command does, where its name has none of it.
+    let (mut choosing, terminal) = open(100, 30);
+    type_text(&mut choosing, "bigger");
+    let overlay = shown(&mut choosing, &terminal);
+    assert_eq!(
+        rows(&overlay)[1..],
+        [row("increase_font_size", "ctrl+=", "Make the text bigger")]
+    );
+    let description = 1 + NAME + 2 + KEYS + 2;
+    let at: Vec<usize> = (description + 14..description + 20).collect();
+    let cells = cells(&overlay, 1);
+    let set_apart = |index: &usize| cells[*index].attrs.contains(FOUND);
+    assert_eq!((0..100).filter(set_apart).collect::<Vec<_>>(), at);
+}
+
+#[test]
+fn a_description_is_fainter_than_a_name_and_keys() {
+    let (mut choosing, terminal) = open(100, 30);
+    let overlay = shown(&mut choosing, &terminal);
+    let cells = cells(&overlay, 1);
+    let description = 1 + NAME + 2 + KEYS + 2;
+    for (index, cell) in cells.iter().enumerate() {
+        let dim = cell.attrs.contains(Attrs::DIM);
+        assert_eq!(dim, index >= description, "cell {index}");
+    }
+    // What is typed is plain.
+    assert!(
+        self::cells(&overlay, 0)
+            .iter()
+            .all(|cell| cell.attrs.is_empty())
+    );
+}
+
+#[test]
+fn a_list_of_nothing_says_so() {
+    let (mut choosing, terminal) = open(60, 30);
+    type_text(&mut choosing, "zzzz");
+    let overlay = shown(&mut choosing, &terminal);
+    assert_eq!(
+        rows(&overlay),
+        [":zzzz", " no command is called that or does that"]
+    );
+    assert_eq!(chosen(&overlay, 60), [] as [u16; 0]);
+    assert!(
+        cells(&overlay, 1)[1..]
+            .iter()
+            .all(|cell| cell.attrs == Attrs::DIM)
+    );
+    // Enter has nothing to run, and the palette stays to be put right.
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
+    assert_eq!(press(&mut choosing, Key::Backspace), Outcome::Stay);
+    assert_eq!(listed(&mut choosing, &terminal)[0], ":zzz");
+
+    // In a pane of one row there is no row to say it on.
+    let (mut choosing, terminal) = open(60, 1);
+    type_text(&mut choosing, "zzzz");
+    assert_eq!(listed(&mut choosing, &terminal), [":zzzz"]);
+}
+
+#[test]
+fn what_is_typed_keeps_its_end_and_the_cursor_in_view() {
+    let (mut choosing, terminal) = open(10, 4);
+    type_text(&mut choosing, "abcdefghijklmnop");
+    let overlay = shown(&mut choosing, &terminal);
+    assert_eq!(rows(&overlay)[0], "hijklmnop");
+    assert_eq!(overlay.cursor, Some((9, 0)));
+    // A character of two cells takes two.
+    let (mut choosing, terminal) = open(10, 4);
+    type_text(&mut choosing, "\u{4e16}a");
+    let overlay = shown(&mut choosing, &terminal);
+    assert_eq!(rows(&overlay)[0], ":\u{4e16}a");
+    assert_eq!(overlay.cursor, Some((4, 0)));
+}
+
+#[test]
+fn what_the_palette_shows_is_put_over_what_the_mode_beneath_it_shows() {
+    let (mut choosing, terminal) = open(40, 6);
+    let selection = Highlight {
+        row: 2,
+        cols: 0..=39,
+        kind: HighlightKind::Selection,
+    };
+    let mut overlay = Overlay {
+        cursor: Some((7, 4)),
+        highlights: vec![selection.clone()],
+        ..Overlay::default()
+    };
+    choosing.overlay(&terminal, &mut overlay);
+    // The cursor is the one in what is typed. The highlight is left, and
+    // loses to the row of the list that is on it.
+    assert_eq!(overlay.cursor, Some((1, 0)));
+    assert_eq!(overlay.highlights[0], selection);
+    assert!(
+        overlay.highlights[1..]
+            .iter()
+            .all(|run| run.kind > selection.kind)
+    );
+    assert_eq!(rows(&overlay).len(), 6);
+}
+
+// A narrow pane, and a short one.
+
+#[test]
+fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name() {
+    // The row of `close_pane`: the name column of 21 cells after a blank,
+    // then the keys, which are 18 cells, then what it does, which is 40.
+    let row_at = |cols: u16| -> String {
+        let (mut choosing, terminal) = open(cols, 4);
+        type_text(&mut choosing, "close_pane");
+        let overlay = shown(&mut choosing, &terminal);
+        let cells = cells(&overlay, 1);
+        assert_eq!(cells.len(), usize::from(cols), "at {cols} columns");
+        rows(&overlay)[1].clone()
+    };
+    let name = " close_pane";
+    let keys = "ctrl+w c, ctrl+w q";
+    let whole = row(
+        "close_pane",
+        keys,
+        "Close the focused pane and end its shell",
+    );
+    assert_eq!(whole.chars().count(), 84);
+    assert_eq!(row_at(120), whole);
+    assert_eq!(row_at(84), whole);
+    // A cell short: the description ends in an ellipsis.
+    let cut = row(
+        "close_pane",
+        keys,
+        "Close the focused pane and end its she\u{2026}",
+    );
+    assert_eq!(row_at(83), cut);
+    assert_eq!(
+        row_at(60),
+        row("close_pane", keys, "Close the focus\u{2026}")
+    );
+    // Four cells are the fewest a description is shown in.
+    assert_eq!(row_at(48), row("close_pane", keys, "Clo\u{2026}"));
+    let without = format!(" {:<NAME$}  {keys}", "close_pane");
+    for cols in [47, 45, 42] {
+        assert_eq!(row_at(cols), without, "at {cols} columns");
+    }
+    // Then the keys are cut short, down to four cells, and go.
+    assert_eq!(
+        row_at(41),
+        format!(" {:<NAME$}  ctrl+w c, ctrl+w\u{2026}", "close_pane")
+    );
+    assert_eq!(row_at(28), format!(" {:<NAME$}  ctr\u{2026}", "close_pane"));
+    for cols in [27, 24, 22, 12, 11] {
+        assert_eq!(row_at(cols), name, "at {cols} columns");
+    }
+    // And at last the name is.
+    assert_eq!(row_at(10), " close_pa\u{2026}");
+    assert_eq!(row_at(3), " c\u{2026}");
+    assert_eq!(row_at(2), " \u{2026}");
+    assert_eq!(row_at(1), "");
+}
+
+#[test]
+fn the_longest_name_is_never_cut_while_there_is_room_for_it() {
+    let (mut choosing, terminal) = open(22, 4);
+    type_text(&mut choosing, "scroll_half_page_down");
+    assert_eq!(
+        listed(&mut choosing, &terminal)[1],
+        " scroll_half_page_down"
+    );
+    let (mut choosing, terminal) = open(21, 4);
+    type_text(&mut choosing, "scroll_half_page_down");
+    assert_eq!(
+        listed(&mut choosing, &terminal)[1],
+        " scroll_half_page_do\u{2026}"
+    );
+}
+
+#[test]
+fn the_list_has_the_rows_below_what_is_typed_up_to_a_number_of_them() {
+    for (rows, list) in [
+        (1, 0),
+        (2, 1),
+        (3, 2),
+        (10, 9),
+        (11, 10),
+        (12, 10),
+        (60, 10),
+    ] {
+        let (mut choosing, terminal) = open(60, rows);
+        let overlay = shown(&mut choosing, &terminal);
+        assert_eq!(self::rows(&overlay).len(), 1 + list, "{rows} rows");
+        assert_eq!(overlay.cursor, Some((1, 0)));
+        // The selection can be moved to the last command whatever shows
+        // of the list, and the row it is on is the last one there is.
+        assert_eq!(press(&mut choosing, Key::End), Outcome::Stay);
+        let overlay = shown(&mut choosing, &terminal);
+        let last: Vec<u16> = (list > 0).then_some(list as u16).into_iter().collect();
+        assert_eq!(chosen(&overlay, 60), last, "{rows} rows");
+        assert_eq!(
+            press(&mut choosing, Key::Enter),
+            Outcome::Run(Command::Quit)
+        );
+    }
+}
+
+#[test]
+fn the_list_follows_the_size_of_the_pane() {
+    let (mut choosing, mut terminal) = open(60, 30);
+    for _ in 0..7 {
+        press(&mut choosing, Key::Down);
+    }
+    assert_eq!(chosen(&shown(&mut choosing, &terminal), 60), [8]);
+
+    // Four rows: the selected command is still selected, on the last row.
+    terminal.resize(Size::new(30, 4));
+    assert_eq!(choosing.terminal_changed(&terminal), Outcome::Stay);
+    let overlay = shown(&mut choosing, &terminal);
+    assert_eq!(
+        rows(&overlay),
+        [
+            ":",
+            " move_left              h, le\u{2026}",
+            " move_down              j, do\u{2026}",
+            " move_up                k, up"
+        ]
+    );
+    assert_eq!(chosen(&overlay, 30), [3]);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::Move(crate::command::Motion::Up))
+    );
+
+    // And grown again, it has its ten rows.
+    terminal.resize(Size::new(60, 30));
+    assert_eq!(choosing.terminal_changed(&terminal), Outcome::Stay);
+    assert_eq!(listed(&mut choosing, &terminal).len(), 11);
+}
+
+// The keys.
+
+#[test]
+fn enter_has_the_selected_command_run() {
+    let (mut choosing, _terminal) = open(60, 30);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::EnterMode(Mode::Insert))
+    );
+    type_text(&mut choosing, "horiz");
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::Split(Axis::Horizontal))
+    );
+}
+
+#[test]
+fn the_selection_moves_by_an_entry_a_page_or_to_an_end_and_the_list_scrolls_with_it() {
+    let (mut choosing, terminal) = open(60, 30);
+    let selected = |choosing: &mut Choosing| -> String {
+        let overlay = shown(choosing, &terminal);
+        let [row] = chosen(&overlay, 60)[..] else {
+            panic!("not one row is chosen");
+        };
+        let rows = rows(&overlay);
+        rows[usize::from(row)]
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(selected(&mut choosing), "enter_insert");
+    let steps = [
+        (Key::Down, NO_MODS, "enter_normal"),
+        (Key::Char('n'), Mods::CTRL, "enter_visual"),
+        (Key::Char('j'), Mods::CTRL, "enter_visual_line"),
+        (Key::Up, NO_MODS, "enter_visual"),
+        (Key::Char('p'), Mods::CTRL, "enter_normal"),
+        (Key::Char('k'), Mods::CTRL, "enter_insert"),
+        // At an end it stays.
+        (Key::Up, NO_MODS, "enter_insert"),
+        // A page is the rows on show less one.
+        (Key::PageDown, NO_MODS, "move_word_forward"),
+        (Key::PageDown, NO_MODS, "scroll_half_page_up"),
+        (Key::PageUp, NO_MODS, "move_word_forward"),
+        (Key::End, NO_MODS, "quit"),
+        (Key::Down, NO_MODS, "quit"),
+        (Key::Home, NO_MODS, "enter_insert"),
+    ];
+    for (key, mods, expected) in steps {
+        assert_eq!(choosing.key(key, mods), Outcome::Stay);
+        assert_eq!(selected(&mut choosing), expected, "after {key:?} {mods:?}");
+    }
+
+    // The rows on show are those around the selection.
+    press(&mut choosing, Key::End);
+    let names = names(&mut choosing, &terminal);
+    assert_eq!(names.len(), 10);
+    assert_eq!(names[8..], ["command_palette", "quit"]);
+}
+
+#[test]
+fn typing_selects_the_best_find_again() {
+    let (mut choosing, terminal) = open(60, 30);
+    for _ in 0..5 {
+        press(&mut choosing, Key::Down);
+    }
+    type_text(&mut choosing, "q");
+    assert_eq!(chosen(&shown(&mut choosing, &terminal), 60), [1]);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::Quit)
+    );
+}
+
+#[test]
+fn backspace_takes_a_character_back_and_closes_the_palette_when_there_is_none() {
+    let (mut choosing, terminal) = open(60, 30);
+    type_text(&mut choosing, "qu");
+    assert_eq!(press(&mut choosing, Key::Backspace), Outcome::Stay);
+    assert_eq!(listed(&mut choosing, &terminal)[0], ":q");
+    assert_eq!(press(&mut choosing, Key::Backspace), Outcome::Stay);
+    assert_eq!(listed(&mut choosing, &terminal).len(), 11);
+    assert_eq!(press(&mut choosing, Key::Backspace), Outcome::Leave);
+}
+
+#[test]
+fn escape_closes_the_palette_whatever_is_typed() {
+    let (mut choosing, _terminal) = open(60, 30);
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+    let (mut choosing, _terminal) = open(60, 30);
+    type_text(&mut choosing, "quit");
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+}
+
+#[test]
+fn every_character_is_typed_also_those_that_are_bound_elsewhere() {
+    let (mut choosing, terminal) = open(60, 30);
+    type_text(&mut choosing, "i:fF/ZZ gg");
+    assert_eq!(choosing.key(Key::Char('G'), Mods::SHIFT), Outcome::Stay);
+    assert_eq!(listed(&mut choosing, &terminal)[0], ":i:fF/ZZ ggG");
+}
+
+#[test]
+fn keys_and_chords_without_a_meaning_here_do_nothing() {
+    let (mut choosing, terminal) = open(60, 30);
+    type_text(&mut choosing, "tab");
+    press(&mut choosing, Key::Down);
+    let before = shown(&mut choosing, &terminal);
+    let presses = [
+        (Key::Tab, NO_MODS),
+        (Key::Left, NO_MODS),
+        (Key::Right, NO_MODS),
+        (Key::Delete, NO_MODS),
+        (Key::Insert, NO_MODS),
+        (Key::F(5), NO_MODS),
+        // What opens the palette, and what is bound in every mode.
+        (Key::Char('P'), Mods::CTRL | Mods::SHIFT),
+        (Key::Char('='), Mods::CTRL),
+        (Key::Char('w'), Mods::CTRL),
+        (Key::Char('c'), Mods::CTRL),
+        // The letters that move the selection, under other modifiers.
+        (Key::Char('N'), Mods::CTRL | Mods::SHIFT),
+        (Key::Char('n'), Mods::ALT),
+        (Key::Char('j'), Mods::CTRL | Mods::ALT),
+        (Key::Char('k'), Mods::SUPER),
+    ];
+    for (key, mods) in presses {
+        assert_eq!(choosing.key(key, mods), Outcome::Stay, "{key:?} {mods:?}");
+        assert_eq!(shown(&mut choosing, &terminal), before, "{key:?} {mods:?}");
+    }
+}
+
+#[test]
+fn text_that_is_not_a_key_press_is_typed_without_its_control_characters() {
+    let (mut choosing, terminal) = open(60, 30);
+    choosing.text("qu");
+    choosing.text("i\r\n\x1b[2Jt");
+    assert_eq!(listed(&mut choosing, &terminal)[0], ":qui[2Jt");
+    for _ in 0..4 {
+        press(&mut choosing, Key::Backspace);
+    }
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::Quit)
+    );
+
+    // What an input method commits is found by like anything typed.
+    let (mut choosing, terminal) = open(60, 30);
+    choosing.text("n\u{e9}");
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        [":n\u{e9}", " no command is called that or does that"]
+    );
+}
+
+// As pixels.
+
+/// Draws `terminal` with what the palette shows over it.
+fn draw_list(frame: &mut Screen, terminal: &mut Terminal, choosing: &mut Choosing) {
+    let overlay = shown(choosing, terminal);
+    draw(frame, terminal, &overlay);
+}
+
+#[test]
+fn the_palette_is_drawn_on_its_rows_alone_and_a_key_repaints_what_it_changed() {
+    let grid = Size::new(60, 16);
+    let Some((mut frame, mut terminal)) = frame_of(grid) else {
+        return;
+    };
+    // Text on every row, and no cursor.
+    terminal.advance(b"\x1b[?25l");
+    for row in 1..=16 {
+        terminal.advance(format!("\x1b[{row};1Hrow {row} of the shell").as_bytes());
+    }
+    draw(&mut frame, &mut terminal, &Overlay::default());
+    let before = frame.pixels.clone();
+    let [list, chosen_row] = [Listed, Chosen].map(|kind| highlight_color(&mut frame, kind));
+
+    let mut choosing = Choosing::open(&bindings(Mode::Normal), &terminal);
+    mark_everything(&mut frame);
+    draw_list(&mut frame, &mut terminal, &mut choosing);
+    assert_eq!(repainted_rows(&frame), (0..11).collect::<Vec<u32>>());
+    assert_eq!(frame.painted, [rows_rect(&frame, 0..11)]);
+    // The list is on a ground of its own from edge to edge, the blank
+    // before each name included, with the selected row set apart, and a
+    // cursor after what is typed.
+    assert_ne!(list, background());
+    assert!(all(&cell(&frame, 59, 0), list));
+    for row in 2..11 {
+        assert!(all(&cell(&frame, 0, row), list), "row {row}");
+    }
+    assert!(all(&cell(&frame, 0, 1), chosen_row));
+    assert!(cell(&frame, 1, 0).iter().all(|&pixel| pixel != list));
+
+    // Moving the selection repaints the row it leaves and the one it
+    // comes to, and no other.
+    assert_eq!(press(&mut choosing, Key::Down), Outcome::Stay);
+    mark_everything(&mut frame);
+    draw_list(&mut frame, &mut terminal, &mut choosing);
+    assert_eq!(repainted_rows(&frame), [1, 2]);
+    assert_eq!(frame.painted, [rows_rect(&frame, 1..3)]);
+    assert!(all(&cell(&frame, 0, 2), chosen_row));
+
+    // A character repaints what is typed and the rows of the list, and
+    // leaves the rows below the list alone. Two commands have `split_` in
+    // them: the rows below those two are the shell's again.
+    type_text(&mut choosing, "split_");
+    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 2);
+    mark_everything(&mut frame);
+    draw_list(&mut frame, &mut terminal, &mut choosing);
+    assert_eq!(repainted_rows(&frame), (0..11).collect::<Vec<u32>>());
+    let as_before = |row: &u32| row_pixels(&frame, *row) == row_in(&before, &frame, *row);
+    assert_eq!(
+        (0..11).filter(as_before).collect::<Vec<u32>>(),
+        (3..11).collect::<Vec<u32>>()
+    );
+    // One character more, with the same two commands found: what is
+    // typed is painted again, and the rows where another character is
+    // set apart, and not one row below the list.
+    type_text(&mut choosing, "t");
+    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 2);
+    mark_everything(&mut frame);
+    draw_list(&mut frame, &mut terminal, &mut choosing);
+    let repainted = repainted_rows(&frame);
+    assert!(
+        repainted.contains(&0) && repainted.iter().all(|&row| row < 3),
+        "{repainted:?}"
+    );
+
+    // Closed, it leaves the rows it had as they were before it.
+    mark_everything(&mut frame);
+    draw(&mut frame, &mut terminal, &Overlay::default());
+    assert_eq!(repainted_rows(&frame), [0, 1, 2]);
+    let as_before = |(now, then): (&u32, &u32)| *now == MARK || now == then;
+    assert!(frame.pixels.iter().zip(&before).all(as_before));
+}
+
+/// The pixels that `pixels`, an earlier picture of `frame`, has for the
+/// cells of one row.
+fn row_in(pixels: &[u32], frame: &Screen, row: u32) -> Vec<u32> {
+    let rect = rows_rect(frame, row..row + 1);
+    let (left, top) = (rect.left as u32, rect.top as u32);
+    let mut cells = Vec::new();
+    for y in top..top + rect.height {
+        let start = (y * frame.width() + left) as usize;
+        cells.extend(&pixels[start..start + rect.width as usize]);
+    }
+    cells
+}
+
+#[test]
+fn the_palette_is_drawn_in_a_pane_too_small_for_most_of_it() {
+    for (cols, rows) in [(1, 1), (2, 1), (3, 2), (8, 2), (24, 3)] {
+        let grid = Size::new(cols, rows);
+        let Some((mut frame, mut terminal)) = frame_of(grid) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l");
+        let mut choosing = Choosing::open(&bindings(Mode::Normal), &terminal);
+        type_text(&mut choosing, "s");
+        draw_list(&mut frame, &mut terminal, &mut choosing);
+        assert_eq!(
+            repainted_rows_of(&frame),
+            (0..u32::from(rows)).collect::<Vec<u32>>(),
+            "{grid:?}"
+        );
+        // Typing and moving in it goes on working.
+        press(&mut choosing, Key::Down);
+        type_text(&mut choosing, "plit");
+        draw_list(&mut frame, &mut terminal, &mut choosing);
+        // Of the two it is found in alike, the one with the shorter name.
+        assert_eq!(
+            press(&mut choosing, Key::Enter),
+            Outcome::Run(Command::Split(Axis::Vertical))
+        );
+    }
+}
+
+/// Which rows of a frame that was drawn once have something else than the
+/// terminal's background on them.
+fn repainted_rows_of(frame: &Screen) -> Vec<u32> {
+    let rows = 0..u32::from(frame.grid_size().rows);
+    let shows = |row: &u32| !all(&row_pixels(frame, *row), background());
+    rows.filter(shows).collect()
+}

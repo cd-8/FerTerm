@@ -152,12 +152,19 @@ bright_white = "#F2F2F2"    # 15
 #   scroll_page_up scroll_page_down
 #   yank copy paste
 #   search_forward search_backward search_next search_previous
+#   hint_copy hint_open
 #   split_horizontal split_vertical
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
 #   close_pane
 #   new_tab next_tab previous_tab close_tab
 #   increase_font_size decrease_font_size reset_font_size
+#   command_palette
 #   quit
+#
+# command_palette lists them all, each with what it does and the keys it has
+# in the mode the list was opened from. While the list is up, and while the
+# labels of hint_copy and hint_open are, every key belongs to it: nothing
+# that is bound here is looked up until it is gone again.
 
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]
