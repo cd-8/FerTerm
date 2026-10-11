@@ -836,25 +836,99 @@ fn a_match_is_repainted_in_its_colour_and_keeps_the_text_readable() {
 }
 
 #[test]
-fn text_with_a_label_on_it_keeps_its_colours_on_a_faint_tint() {
+fn text_with_a_label_on_it_is_in_the_plain_colours_on_a_faint_tint() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let theme = renderer.theme().clone();
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let tinted = theme.background.mix(theme.hint, HINTED_AMOUNT);
+    assert_ne!(tinted, theme.background);
+    // Not the tint of selected text, and near enough to the plain
+    // background for the plain text to read on it nearly as well.
+    assert_ne!(
+        tinted,
+        theme.background.mix(theme.selection, SELECTION_AMOUNT)
+    );
+    let plain = theme.foreground.contrast(theme.background);
+    assert!(theme.foreground.contrast(tinted) * 4 > plain * 3);
+
+    let labelled = highlighted(&mut renderer, &[letter('M')], HighlightKind::Hinted);
+    let colors = labelled.colors(cell);
+    assert!(is_mostly(&colors, tinted), "the background is not tinted");
+    assert!(colors.contains(&theme.foreground), "the text is not plain");
+    assert!(labelled.is_untouched_outside(cell));
+}
+
+#[test]
+fn text_with_a_label_on_it_can_be_read_whatever_colours_it_was_printed_in() {
     let Some(mut renderer) = large_renderer() else {
         return;
     };
     let cell = cells_at(&renderer, 1, 1, 1);
-    let (hint, selection) = (renderer.theme().hint, renderer.theme().selection);
-    let tinted = BLUE.mix(hint, HINTED_AMOUNT);
-    assert_ne!(tinted, BLUE);
-    // Not the tint of selected text, and nearer to what the cell was.
-    let selected = BLUE.mix(selection, SELECTION_AMOUNT);
-    assert_ne!(tinted, selected);
-    assert!(tinted.contrast(BLUE) < BLUE.mix(hint, SELECTION_AMOUNT).contrast(BLUE));
+    let on = |fg, bg| Cell {
+        fg,
+        bg,
+        ..letter('M')
+    };
+    // Text that only this theme keeps from showing: in its black, which is
+    // its background, on its white, which is its foreground, and in one
+    // colour asked for in two ways.
+    let unseen = [
+        on(Color::Indexed(0), Color::Default),
+        on(Color::Default, Color::Indexed(7)),
+        on(Color::Indexed(196), Color::Rgb(255, 0, 0)),
+    ];
+    for printed in unseen {
+        assert!(!printed.conceals());
+        let screen = Screen::showing(&mut renderer, 3, 3, 1, 1, &[printed]);
+        let colors = screen.colors(cell);
+        assert!(!has_ink(&colors, colors[0]), "{printed:?} shows");
+    }
 
-    let labelled = [colored('M', RED, BLUE)];
-    let screen = highlighted(&mut renderer, &labelled, HighlightKind::Hinted);
-    let colors = screen.colors(cell);
-    assert!(is_mostly(&colors, tinted), "the background is not tinted");
-    assert!(colors.contains(&RED), "the text lost its colour");
-    assert!(screen.is_untouched_outside(cell));
+    // With a label on it, that is drawn as plain text is, and so is text
+    // in any other two colours, dim, or with its colours exchanged.
+    let plain = highlighted(&mut renderer, &[letter('M')], HighlightKind::Hinted);
+    let others = [
+        colored('M', RED, BLUE),
+        colored('M', Rgb(1, 2, 3), Rgb(1, 2, 4)),
+        with(letter('M'), Attrs::DIM),
+        with(letter('M'), Attrs::INVERSE),
+    ];
+    for printed in unseen.into_iter().chain(others) {
+        let screen = highlighted(&mut renderer, &[printed], HighlightKind::Hinted);
+        assert!(screen.pixels == plain.pixels, "{printed:?}");
+    }
+}
+
+#[test]
+fn what_a_cell_conceals_shows_no_more_with_a_label_on_it() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let theme = renderer.theme().clone();
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let tinted = theme.background.mix(theme.hint, HINTED_AMOUNT);
+    let red = Cell {
+        fg: Color::Indexed(1),
+        bg: Color::Indexed(1),
+        ..letter('M')
+    };
+    // One colour on itself, also exchanged and with a line under it, and
+    // hidden in two colours that would show.
+    for printed in [
+        red,
+        colored('M', RED, RED),
+        with(red, Attrs::INVERSE),
+        with(red, Attrs::UNDERLINE | Attrs::STRIKETHROUGH),
+        with(colored('M', RED, BLUE), Attrs::HIDDEN | Attrs::UNDERLINE),
+    ] {
+        assert!(printed.conceals());
+        let screen = highlighted(&mut renderer, &[printed], HighlightKind::Hinted);
+        let colors = screen.colors(cell);
+        assert!(!has_ink(&colors, tinted), "{printed:?} shows");
+        assert!(screen.is_untouched_outside(cell));
+    }
 }
 
 #[test]

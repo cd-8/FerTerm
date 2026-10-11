@@ -37,6 +37,39 @@
 //! that is left out rather than found in part. So the work is in step with
 //! the size of the screen and never with the scrollback.
 //!
+//! # Only what can be seen
+//!
+//! What a hint picks is what the user can see on the screen. The text is
+//! what a shell printed, and a shell can print characters that do not show:
+//! an address the user knows and, in the cells after it, the rest of an
+//! address to somewhere else. So a character that does not show is read as
+//! the blank it looks like. It is part of nothing that is found, it ends
+//! what is before it, and it keeps apart what is on either side of it,
+//! exactly as a blank does: also where blanks are carried over, in a path
+//! in quotes and in a prompt, which then have blanks there.
+//!
+//! A character is known not to show when its cell conceals it, as
+//! `Cell::conceals` tells: the cell is `HIDDEN`, or it asks for one colour
+//! both for the character and for what lies behind it, the same entry of
+//! the palette or the same red, green and blue. The default colours are not
+//! one colour: the default for text is another than the default behind it.
+//!
+//! That is as far as a cell tells, and these are taken as shown:
+//!
+//! - text in a colour that the theme happens to give what lies behind it,
+//!   as black is on a black background. Which colours a theme gives is not
+//!   known here;
+//! - one colour asked for in two ways, as an entry of the palette and as
+//!   its red, green and blue, and two colours too near to tell apart;
+//! - a character without a shape of its own, or with the shape of another.
+//!
+//! Whoever draws hint mode makes up for the first two. What a label is on
+//! is to be drawn in colours of the theme's choosing, not of the cells',
+//! and without the characters that their cells conceal: then what is about
+//! to be picked is in front of the user, and nothing else is. One thing
+//! more is picked unseen: the part out of view of what lies across an edge
+//! of the viewport.
+//!
 //! # The same thing twice
 //!
 //! What is shown in several places, such as a path that every line of a
@@ -63,11 +96,12 @@
 mod labels;
 mod scan;
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use ferterm_core::{Point, Span, Terminal};
+use ferterm_core::{Cell, Point, Span, Terminal};
 
 use self::labels::Labels;
 
@@ -417,8 +451,9 @@ fn read(terminal: &Terminal) -> (Vec<Shown>, String) {
     (shown, text)
 }
 
-/// A line of text, or a part of one: its characters, and the cells that
-/// each of them is shown in.
+/// A line of text, or a part of one, as the screen shows it: its
+/// characters, with a blank for each that does not show, and the cells
+/// that each of them is in.
 #[derive(Default)]
 struct Line {
     chars: Vec<char>,
@@ -432,15 +467,22 @@ impl Line {
     fn read(&mut self, terminal: &Terminal, first: u64, last: u64) {
         self.chars.clear();
         self.cells.clear();
-        let lines = Span {
-            start: Point::new(first, 0),
-            end: Point::new(last, u16::MAX),
-        };
-        for (ch, cells) in terminal.char_cells(lines) {
-            // Only a line break is in no cell, and there is none between
-            // lines that wrapped.
-            if let Some(cells) = cells {
-                self.chars.push(ch);
+        for line in first..=last {
+            let all = Span {
+                start: Point::new(line, 0),
+                end: Point::new(line, u16::MAX),
+            };
+            let row = looks(terminal, line);
+            let row: &[Cell] = &row;
+            for (ch, cells) in terminal.char_cells(all) {
+                // Only a line break is in no cell, and there is none within
+                // a line.
+                let Some(cells) = cells else { continue };
+                // A character of two cells looks as the first of them does,
+                // and one whose cell is not there to look at does not show.
+                let cell = row.get(usize::from(cells.start.col));
+                let shown = cell.is_some_and(|cell| !cell.conceals());
+                self.chars.push(if shown { ch } else { ' ' });
                 self.cells.push(cells);
             }
         }
@@ -459,6 +501,21 @@ impl Line {
             end = self.chars.iter().rposition(blank).unwrap_or(0);
         }
         start..end
+    }
+}
+
+/// The cells of the line numbered `line`, which tell what shows there.
+///
+/// A line in view is asked for as the row of the viewport that it is on,
+/// whose cells the terminal lends wherever the viewport is. Any other is
+/// asked for by its number, which for a line in scrollback gives cells made
+/// for the call: that is a line which text in view runs on from or into. So
+/// the cells of a line are asked for once, and never once a character.
+fn looks(terminal: &Terminal, line: u64) -> Cow<'_, [Cell]> {
+    let row = line.checked_sub(terminal.viewport_top());
+    match row.and_then(|row| u16::try_from(row).ok()) {
+        Some(row) if row < terminal.size().rows => Cow::Borrowed(terminal.row(row)),
+        _ => terminal.line(line),
     }
 }
 

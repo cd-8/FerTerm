@@ -59,3 +59,53 @@ impl Default for Cell {
         }
     }
 }
+
+impl Cell {
+    /// True when the cell itself keeps its character from showing: it is
+    /// `HIDDEN`, or it asks for one colour both for the character and for
+    /// what lies behind it, the same entry of the palette or the same red,
+    /// green and blue. `INVERSE` exchanges the two and leaves them one.
+    /// `Color::Default` in both fields is not one colour: it is the theme's
+    /// foreground in the one and its background in the other.
+    ///
+    /// False does not mean that the character can be seen. Two colours that
+    /// differ here may come out alike, as an entry of the palette and the
+    /// default behind it do in a theme that has them the same, and that is
+    /// for whoever knows the theme to say.
+    pub fn conceals(&self) -> bool {
+        let on_itself = self.fg == self.bg && self.fg != Color::Default;
+        self.attrs.contains(Attrs::HIDDEN) || on_itself
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_conceals_a_character_that_is_hidden_or_in_one_colour_on_itself() {
+        let cell = |fg, bg, attrs| Cell {
+            ch: 'x',
+            fg,
+            bg,
+            attrs,
+        };
+        let plain = Attrs::empty();
+        let (red, direct) = (Color::Indexed(1), Color::Rgb(1, 2, 3));
+        assert!(cell(Color::Default, Color::Default, Attrs::HIDDEN).conceals());
+        assert!(cell(red, Color::Indexed(9), Attrs::HIDDEN).conceals());
+        assert!(cell(red, red, plain).conceals());
+        assert!(cell(direct, direct, plain).conceals());
+        assert!(cell(red, red, Attrs::INVERSE | Attrs::BOLD).conceals());
+
+        // The defaults are two colours, also when they are exchanged, and
+        // so are any two that differ here, whatever a theme makes of them.
+        assert!(!Cell::default().conceals());
+        assert!(!cell(Color::Default, Color::Default, Attrs::INVERSE).conceals());
+        assert!(!cell(red, Color::Default, plain).conceals());
+        assert!(!cell(Color::Default, red, plain).conceals());
+        assert!(!cell(red, Color::Indexed(9), Attrs::DIM).conceals());
+        assert!(!cell(Color::Indexed(196), Color::Rgb(255, 0, 0), plain).conceals());
+        assert!(!cell(direct, Color::Rgb(1, 2, 4), plain).conceals());
+    }
+}
