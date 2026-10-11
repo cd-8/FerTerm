@@ -44,6 +44,9 @@
 //! a character cut in two by the end of a piece is written whole, with the
 //! piece that finishes it.
 //!
+//! Times are kept to the microsecond. Sizes are kept up to 1000 columns and
+//! 500 rows; a larger one is read as that.
+//!
 //! # What is read
 //!
 //! Version 2, which is what is written, and version 3, which newer
@@ -75,10 +78,10 @@ const MAX_ENTRY_BYTES: usize = 64 * 1024;
 
 const _: () = assert!(6 * MAX_ENTRY_BYTES + 64 <= MAX_LINE_BYTES);
 
-/// The widest and the tallest grid a recording can ask for. Far beyond any
-/// window, and small enough that a file cannot ask for more memory than a
-/// terminal may take.
-const MAX_SIZE: Size = Size::new(2000, 1000);
+/// The widest and the tallest grid a recording can ask for: more than a 4K
+/// screen shows at the smallest font. A terminal of this size takes about
+/// 16 MiB, which is the most that a file can make a player take.
+const MAX_SIZE: Size = Size::new(1000, 500);
 
 /// The size of a recording whose header gives none, as asciinema has it.
 const DEFAULT_SIZE: Size = Size::new(80, 24);
