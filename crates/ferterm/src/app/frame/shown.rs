@@ -49,6 +49,9 @@ pub struct Scratch {
     line: Line,
     /// The cells of a row of the notice.
     notice: Vec<Cell>,
+    /// The cells of a row of the terminal with the overlay's patches over
+    /// them.
+    patched: Vec<Cell>,
 }
 
 impl Scratch {
@@ -59,6 +62,7 @@ impl Scratch {
             row_marks: Vec::new(),
             line: Line::new(),
             notice: Vec::new(),
+            patched: Vec::new(),
         }
     }
 }
@@ -193,6 +197,8 @@ impl Shown {
             } else {
                 let cells = terminal.row(row);
                 let cells = &cells[..cells.len().min(usize::from(cols))];
+                // From here on a patch is a cell of the row like any other.
+                let cells = view.overlay.patches.over(row, cells, &mut scratch.patched);
                 let (marks, row_marks) = (self.marks.row(row), &mut scratch.row_marks);
                 draw_marked(renderer, canvas, at, cells, marks, row_marks);
                 let cursor = cursor.filter(|cursor| cursor.row == row);
@@ -285,6 +291,15 @@ impl Shown {
             changed.for_each(&mut mark);
         }
 
+        // A row is repainted for its patches when the runs on it are not
+        // those that were, one for one. Rows that kept theirs are left
+        // alone, however many others changed.
+        let (patches, old_patches) = (&overlay.patches, &self.overlay.patches);
+        if patches != old_patches {
+            let changed = |&row: &u16| !patches.on_row(row).eq(old_patches.on_row(row));
+            (0..rows).filter(changed).for_each(&mut mark);
+        }
+
         // The prompt is on the last row, and so is its cursor.
         if overlay.prompt != self.overlay.prompt || (refocused && overlay.prompt.is_some()) {
             mark(rows.saturating_sub(1));
@@ -301,11 +316,13 @@ impl Shown {
         let Overlay {
             cursor,
             highlights,
+            patches,
             prompt,
             notice,
         } = overlay;
         self.overlay.cursor = *cursor;
         self.overlay.highlights.clone_from(highlights);
+        self.overlay.patches.clone_from(patches);
         self.overlay.prompt.clone_from(prompt);
         self.overlay.notice.clone_from(notice);
     }

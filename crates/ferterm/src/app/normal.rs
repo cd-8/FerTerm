@@ -60,8 +60,7 @@ use ferterm_core::{Key, Mods, Point, Span, Terminal};
 
 pub use self::search::Direction;
 use self::search::Search;
-pub use self::view::Scroll;
-use self::view::View;
+pub use self::view::{Scroll, View};
 use super::frame::{HighlightKind, Overlay};
 use super::keys::CHORD;
 use crate::command::{Motion, ScrollAmount};

@@ -234,9 +234,9 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
         &[
             "new_tab",
             "next_tab",
+            "hint_copy",
+            "hint_open",
             "enter_insert",
-            "enter_normal",
-            "enter_visual",
         ],
     ),
     (
@@ -296,9 +296,9 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
     // `tab` is a word of four names. Its letters are also, in their order,
-    // in what five other commands do: as a word in the first of them, and
-    // further and further apart in the rest, down to the `t` of `to`, the
-    // `a` of `and` and the `b` of `scrollback`.
+    // in what six other commands do: as a word in the first of them, and
+    // further and further apart in the rest, down to the `t` of `List`,
+    // the `a` of `command` and the `b` of `by`.
     assert_eq!(
         listed("tab"),
         [
@@ -311,6 +311,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "enter_normal",
             "focus_pane_down",
             "split_horizontal",
+            "command_palette",
         ]
     );
     // However well the one is found and however badly the other.

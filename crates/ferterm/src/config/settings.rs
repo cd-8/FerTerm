@@ -24,6 +24,10 @@ pub struct Settings {
     /// pane keeps. With zero, none are kept.
     pub scrollback: usize,
     pub shell: Shell,
+    /// The keys that the labels of hint mode are made of, the ones to use
+    /// first coming first. In settings that were loaded, at least two of
+    /// its characters are different ones that show.
+    pub hint_alphabet: String,
     pub colors: Colors,
     /// The changes to the built-in key bindings, in the order to make them:
     /// every removal comes before any binding, so that a prefix freed by
@@ -39,6 +43,8 @@ impl Default for Settings {
             grid: Size::new(100, 30),
             scrollback: 10_000,
             shell: Shell::default(),
+            // The home row, then the row above it, then the row below.
+            hint_alphabet: "asdfghjklqwertyuiopzxcvbnm".to_owned(),
             colors: Colors::default(),
             keys: Vec::new(),
         }
@@ -111,6 +117,9 @@ pub struct Colors {
     pub search_match: Rgb,
     /// The same for the one match the search is at.
     pub current_match: Rgb,
+    /// What lies behind the labels of hint mode, and what the text they
+    /// label is tinted with.
+    pub hint: Rgb,
     /// The strip along the top of the window: what lies behind its tabs
     /// and its buttons.
     pub strip: Rgb,
@@ -153,6 +162,7 @@ impl Default for Colors {
             selection: [0x2C, 0x54, 0xA4],
             search_match: [0xC1, 0x9C, 0x00],
             current_match: [0xFF, 0x9E, 0x3B],
+            hint: [0xE8, 0x79, 0xC5],
             strip: [0x1A, 0x1A, 0x1A],
             strip_text: [0xA6, 0xA6, 0xA6],
             close_hover: [0xC4, 0x2B, 0x1C],
@@ -206,6 +216,7 @@ mod tests {
         assert_eq!(settings.scrollback, 10_000);
         assert_eq!(settings.shell.program, None);
         assert!(settings.shell.args.is_empty());
+        assert_eq!(settings.hint_alphabet, "asdfghjklqwertyuiopzxcvbnm");
         assert!(settings.keys.is_empty());
 
         let colors = settings.colors;
@@ -223,6 +234,7 @@ mod tests {
         assert_eq!(colors.selection, [0x2C, 0x54, 0xA4]);
         assert_eq!(colors.search_match, [0xC1, 0x9C, 0x00]);
         assert_eq!(colors.current_match, [0xFF, 0x9E, 0x3B]);
+        assert_eq!(colors.hint, [0xE8, 0x79, 0xC5]);
         assert_eq!(colors.strip, [0x1A, 0x1A, 0x1A]);
         assert_eq!(colors.strip_text, [0xA6, 0xA6, 0xA6]);
         assert_eq!(colors.close_hover, [0xC4, 0x2B, 0x1C]);
@@ -253,6 +265,7 @@ mod tests {
         assert_eq!(before.grid, after.grid);
         assert_eq!(before.scrollback, after.scrollback);
         assert_eq!(before.shell, after.shell);
+        assert_eq!(before.hint_alphabet, after.hint_alphabet);
         assert_ne!(before.colors, after.colors);
         assert_ne!(before.keys, after.keys);
     }

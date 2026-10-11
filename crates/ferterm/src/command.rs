@@ -1,7 +1,7 @@
 //! Every user-facing action, and the modes that decide what a key means.
 //!
 //! A [`Command`] is the only way a user action reaches the app. The keymap
-//! produces commands; the config file and the command palette will refer to them
+//! produces commands; the config file and the command palette refer to them
 //! by name. The names are therefore a public interface that has to stay stable.
 //! They are all listed in one place, the `command_names!` table in this file.
 
@@ -10,7 +10,11 @@ use std::str::FromStr;
 
 /// What the keyboard is for at the moment. Each mode has its own key bindings.
 ///
-/// Search, hint and palette modes will join this list when they are built.
+/// A mode is what bindings are looked up in. Typing a search, picking a
+/// hint by its label and choosing from the command palette are no modes:
+/// each takes every key for itself for as long as it lasts, so there is
+/// nothing to bind in it, and the mode it was started from is still the
+/// mode when it is over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
     /// Keys go to the shell, except the few that are bound.
@@ -79,6 +83,16 @@ pub enum Axis {
     Vertical,
 }
 
+/// What is done with the thing a user picks by its label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HintAction {
+    /// Its text is copied to the clipboard.
+    Copy,
+    /// It is opened in the user's browser. Only an address of the web is
+    /// ever opened, so only those are there to pick.
+    Open,
+}
+
 /// An action the user can ask for.
 ///
 /// Every value has a stable name ([`Command::name`]) that parses back to it
@@ -117,6 +131,11 @@ pub enum Command {
     /// Jump to the previous match, against the direction of the current search.
     SearchPrevious,
 
+    /// Put a label of a few keys on what the focused pane shows that can be
+    /// picked, the addresses, paths and hashes, and do the given thing with
+    /// the one whose label is typed next.
+    Hint(HintAction),
+
     /// Divide the focused pane and start a shell in the new half.
     Split(Axis),
     /// Move the focus to the neighbouring pane in the given direction.
@@ -137,6 +156,10 @@ pub enum Command {
     DecreaseFontSize,
     /// Return to the configured font size.
     ResetFontSize,
+
+    /// List every command with what it does and its keys, to find one by
+    /// typing and run it.
+    Palette,
 
     /// Close every tab and exit.
     Quit,
@@ -202,6 +225,9 @@ command_names! {
     "search_next"           => SearchNext,
     "search_previous"       => SearchPrevious,
 
+    "hint_copy"             => Hint(HintAction::Copy),
+    "hint_open"             => Hint(HintAction::Open),
+
     "split_horizontal"      => Split(Axis::Horizontal),
     "split_vertical"        => Split(Axis::Vertical),
     "focus_pane_left"       => FocusPane(Direction::Left),
@@ -219,6 +245,8 @@ command_names! {
     "decrease_font_size"    => DecreaseFontSize,
     "reset_font_size"       => ResetFontSize,
 
+    "command_palette"       => Palette,
+
     "quit"                  => Quit,
 }
 
@@ -234,7 +262,7 @@ impl Command {
         // fails to compile.
         match self {
             EnterMode(Mode::Insert) => "Go to insert mode, where keys go to the shell",
-            EnterMode(Mode::Normal) => "Go to normal mode, to move over the screen and scrollback",
+            EnterMode(Mode::Normal) => "Go to normal mode, to move over screen and scrollback",
             EnterMode(Mode::Visual) => "Start selecting characters at the cursor",
             EnterVisualLine => "Start selecting whole lines at the cursor",
             Cancel => "Drop the selection and anything half done",
@@ -267,6 +295,9 @@ impl Command {
             SearchNext => "Jump to the next match of the search",
             SearchPrevious => "Jump to the previous match of the search",
 
+            Hint(HintAction::Copy) => "Label addresses, paths and hashes to copy one of them",
+            Hint(HintAction::Open) => "Label web addresses to open one of them in the browser",
+
             Split(Axis::Horizontal) => "Split the pane in two, the new one below",
             Split(Axis::Vertical) => "Split the pane in two, the new one on the right",
             FocusPane(Direction::Left) => "Move the focus to the pane on the left",
@@ -283,6 +314,8 @@ impl Command {
             IncreaseFontSize => "Make the text bigger",
             DecreaseFontSize => "Make the text smaller",
             ResetFontSize => "Return the text to its configured size",
+
+            Palette => "List every command, to find one by typing and run it",
 
             Quit => "Close every tab and exit",
         }
@@ -390,6 +423,8 @@ mod tests {
                 "search_backward",
                 "search_next",
                 "search_previous",
+                "hint_copy",
+                "hint_open",
                 "split_horizontal",
                 "split_vertical",
                 "focus_pane_left",
@@ -404,6 +439,7 @@ mod tests {
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size",
+                "command_palette",
                 "quit",
             ]
         );
@@ -471,6 +507,8 @@ mod tests {
         assert_eq!("enter_visual".parse(), Ok(Command::EnterMode(Mode::Visual)));
         assert_eq!("split_vertical".parse(), Ok(Command::Split(Axis::Vertical)));
         assert_eq!("move_word_end".parse(), Ok(Command::Move(Motion::WordEnd)));
+        assert_eq!("hint_open".parse(), Ok(Command::Hint(HintAction::Open)));
+        assert_eq!(Command::Hint(HintAction::Copy).name(), "hint_copy");
     }
 
     #[test]

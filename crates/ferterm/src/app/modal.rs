@@ -1,0 +1,83 @@
+//! What takes the keyboard away from the key bindings for a while: hint
+//! mode, and the command palette.
+//!
+//! Both are put up over the pane with the focus by a command, take every
+//! key for themselves while they are up, and are gone again after a few
+//! presses, with the keyboard in the mode it was in before. Neither is a
+//! [`Mode`](crate::command::Mode). A mode is what bindings are looked up
+//! in, and there is nothing to bind here: hint mode's keys are the keys of
+//! its labels, which a user chooses as an alphabet and not one by one, and
+//! the palette's are what is typed to find a command. A mode for each would
+//! be a table in the config file that says which key is Escape.
+//!
+//! So they are states of the session, as the prompt of a search is. The
+//! session holds one [`Modal`] at most. It hands it every key press, tells
+//! it when the terminal under it has changed, and does what each of those
+//! comes to, which a modal says as an [`Outcome`]. Whatever a modal wants
+//! done to the session it asks for that way. In particular a command chosen
+//! from the palette is handed back to be run where every command is run.
+//!
+//! Its parts, by what each one knows:
+//!
+//! - `hinting`: the keys of hint mode, what is done with the hint that is
+//!   picked, and where its labels are shown.
+//! - `choosing`: the keys of the palette, and how its list is laid out in
+//!   the cells of a pane.
+//!
+//! What there is to pick, and which commands are listed for what is typed,
+//! is the knowledge of the models, `hints` and `palette`.
+
+mod choosing;
+mod hinting;
+
+use ferterm_core::{Key, Mods, Terminal};
+
+pub use self::choosing::Choosing;
+pub use self::hinting::Hinting;
+use super::frame::Overlay;
+use crate::command::Command;
+
+/// Something that has the keyboard to itself, over the pane with the focus.
+///
+/// Every method that takes the terminal wants that pane's, as it is at the
+/// moment.
+pub trait Modal {
+    /// Takes a key press, as the core defines one: a character has Shift
+    /// applied and `mods` still reports Shift. Every press is the modal's
+    /// while it is up, also those it has no use for, which do nothing.
+    fn key(&mut self, key: Key, mods: Mods) -> Outcome;
+
+    /// Takes text that was not typed as one key press, such as what an
+    /// input method commits. It never ends a modal.
+    fn text(&mut self, text: &str);
+
+    /// Whether what is typed is text rather than keys, which is when an
+    /// input method has something to compose.
+    fn takes_text(&self) -> bool;
+
+    /// Brings the modal in line with a terminal whose content, size or
+    /// viewport has changed. Call it after every such change and before
+    /// [`Modal::overlay`]: what a modal shows is of the terminal as it was
+    /// when this was last called.
+    fn terminal_changed(&mut self, terminal: &Terminal) -> Outcome;
+
+    /// Adds to `overlay` what the window should show of the modal, over
+    /// whatever the mode beneath it has put there.
+    fn overlay(&mut self, terminal: &Terminal, overlay: &mut Overlay);
+}
+
+/// What a key press or a change of the terminal came to for a modal: what
+/// its owner is to do next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing. The modal stays up.
+    Stay,
+    /// Take the modal down. It is done, or the user left it.
+    Leave,
+    /// Take the modal down and tell the user this, in a line: why what was
+    /// asked for could not be done.
+    Tell(String),
+    /// Take the modal down and then run this command, as if its keys had
+    /// been pressed where the modal was put up.
+    Run(Command),
+}

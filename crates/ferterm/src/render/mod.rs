@@ -60,6 +60,15 @@ const DIM_AMOUNT: u8 = 85;
 /// selection colour, out of 255.
 const SELECTION_AMOUNT: u8 = 128;
 
+/// How far having a label moves a cell's background toward the theme's hint
+/// colour, out of 255: enough to see what the label is on, and little enough
+/// that the label itself, which is all that colour, stands out on it.
+const HINTED_AMOUNT: u8 = 64;
+
+/// How far the keys of a label that have been typed are moved toward what
+/// lies behind them, out of 255: they are done with, and still to be read.
+const TYPED_AMOUNT: u8 = 150;
+
 /// Why cells are set apart from the text around them, which decides how they
 /// look.
 ///
@@ -73,6 +82,16 @@ pub enum HighlightKind {
     Match,
     /// The one match the search is at.
     CurrentMatch,
+    /// Text that has a label on it, for the user to pick it by.
+    Hinted,
+    /// The keys of such a label that have been typed.
+    LabelTyped,
+    /// The keys of such a label that are still to type.
+    Label,
+    /// A row of a list that is shown over the text.
+    Listed,
+    /// The one row of such a list that is chosen.
+    Chosen,
 }
 
 /// Turns cells into pixels, in one font at one size and with one theme.
@@ -142,9 +161,14 @@ impl Renderer {
     ///
     /// Every cell keeps its character, and a hidden one stays hidden. A
     /// selected cell keeps its colours as well, with its background brought
-    /// halfway to the theme's selection colour. A match is repainted in the
-    /// theme's colour for it, with the character in whichever of the cell's
-    /// own two colours is easier to read there.
+    /// halfway to the theme's selection colour, and one with a label on it
+    /// likewise, a quarter of the way to the hint colour. Any other is
+    /// repainted, with the character in whichever of the cell's own two
+    /// colours is easier to read there: a match in the theme's colour for
+    /// it, a label in the hint colour, and the row of a list in the colour
+    /// of the strip, which for the chosen row is brought halfway to the
+    /// selection colour. The keys of a label that have been typed are
+    /// fainter than those still to type.
     pub fn draw_highlighted(
         &mut self,
         canvas: &mut Canvas<'_>,
@@ -297,11 +321,20 @@ impl Renderer {
     /// The colours, as (foreground, background), of a highlighted cell that
     /// is `fg` on `bg` when it is not.
     fn highlighted(&self, kind: HighlightKind, fg: Rgb, bg: Rgb) -> (Rgb, Rgb) {
+        let theme = &self.theme;
         let repainted = |surface: Rgb| (readable_on(surface, fg, bg), surface);
         match kind {
-            HighlightKind::Selection => (fg, bg.mix(self.theme.selection, SELECTION_AMOUNT)),
-            HighlightKind::Match => repainted(self.theme.search_match),
-            HighlightKind::CurrentMatch => repainted(self.theme.current_match),
+            HighlightKind::Selection => (fg, bg.mix(theme.selection, SELECTION_AMOUNT)),
+            HighlightKind::Match => repainted(theme.search_match),
+            HighlightKind::CurrentMatch => repainted(theme.current_match),
+            HighlightKind::Hinted => (fg, bg.mix(theme.hint, HINTED_AMOUNT)),
+            HighlightKind::LabelTyped => {
+                let (text, surface) = repainted(theme.hint);
+                (text.mix(surface, TYPED_AMOUNT), surface)
+            }
+            HighlightKind::Label => repainted(theme.hint),
+            HighlightKind::Listed => repainted(theme.strip),
+            HighlightKind::Chosen => repainted(theme.strip.mix(theme.selection, SELECTION_AMOUNT)),
         }
     }
 

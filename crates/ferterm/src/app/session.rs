@@ -13,6 +13,8 @@
 //! - `panes` runs a shell for every pane that is named there.
 //! - `normal` works out where the cursor of normal mode goes, what is
 //!   selected and what a search finds, from one terminal alone.
+//! - `modal` is hint mode and the command palette: what each does with
+//!   the keys while it is up, and what it shows.
 //!
 //! Whatever changes the model goes through one function here, which then
 //! does all that follows from the change: `Session::change`.
@@ -37,6 +39,27 @@
 //! Typing, pasting, copying, searching and scrolling all act on the pane
 //! with the focus. The font size is the window's, one for all panes.
 //!
+//! # Hint mode and the palette
+//!
+//! A command puts either of them up over the pane with the focus, as a
+//! modal (`modal`), and from then on every key press is the modal's: no
+//! binding is looked up until it is gone. The mode stays what it was
+//! underneath, with its cursor, its selection and its search, so when the
+//! modal goes the keyboard is where it was. A command chosen from the
+//! palette is run after the palette has gone, here like any other, which
+//! makes it do exactly what its keys would have done in that mode.
+//!
+//! One thing is up at a time, and nothing is ever up over something else:
+//!
+//! - Whatever runs a command takes the modal down first. So the palette
+//!   run from the palette is a new palette, and hint mode run from it
+//!   labels the pane and not the list. A command that comes from
+//!   elsewhere than the keyboard, as from a click in the strip, does the
+//!   same.
+//! - A modal belongs to the pane it was put up over. When the focus moves
+//!   to another pane, because of a click on a tab or a shell that exited,
+//!   it is taken down.
+//!
 //! # Notices
 //!
 //! What the program has to tell the user, such as what was wrong with the
@@ -57,13 +80,14 @@ use std::time::Duration;
 use ferterm_core::{Key, Mods, Size, Terminal};
 
 use super::area::Area;
-use super::frame::{Overlay, PaneView};
+use super::frame::{Overlay, PaneView, Patches};
+use super::modal::{self, Choosing, Hinting, Modal};
 use super::normal::{Direction, Normal, Scroll, Selection};
 use super::pane::{Pane, PaneId};
 use super::panes::{Panes, Spawn};
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
-use crate::command::{Command, Mode, ScrollAmount};
+use crate::command::{Command, HintAction, Mode, ScrollAmount};
 use crate::config;
 use crate::input::{KeyPress, Keymap, Outcome};
 
@@ -74,6 +98,7 @@ const DEFAULT_TITLE: &str = "FerTerm";
 static NO_OVERLAY: Overlay = Overlay {
     cursor: None,
     highlights: Vec::new(),
+    patches: Patches::new(),
     prompt: None,
     notice: Vec::new(),
 };
@@ -106,6 +131,11 @@ pub struct Session {
     /// its search. `None` in insert mode: the mode is told by what is here,
     /// so the two cannot disagree.
     normal: Option<Normal>,
+    /// Hint mode or the palette, while one of them is up over the focused
+    /// pane and has the keyboard.
+    modal: Option<Box<dyn Modal>>,
+    /// The keys that the labels of hint mode are made of.
+    hint_alphabet: String,
     /// The lines of the notice that is up. None when there is no notice.
     notice: Vec<String>,
     /// What the window shows over the focused pane, as last worked out.
@@ -131,12 +161,20 @@ impl Session {
     ///
     /// `keymap` holds the bindings the keys are matched against. `font_px`
     /// is the font size the session starts with and `ResetFontSize` returns
-    /// to, in pixels per em on a display at 100% scale.
+    /// to, in pixels per em on a display at 100% scale. `hint_alphabet` is
+    /// the keys that the labels of hint mode are made of, the ones to use
+    /// first coming first.
     ///
     /// # Errors
     ///
     /// Returns the message of `spawn` if the first shell cannot be started.
-    pub fn new(grid: Size, spawn: Spawn, keymap: Keymap, font_px: f32) -> Result<Session, String> {
+    pub fn new(
+        grid: Size,
+        spawn: Spawn,
+        keymap: Keymap,
+        font_px: f32,
+        hint_alphabet: &str,
+    ) -> Result<Session, String> {
         let mut panes = Panes::new(spawn);
         let first = panes.start(grid)?;
         let mut session = Session {
@@ -146,6 +184,8 @@ impl Session {
             separators: Vec::new(),
             keymap,
             normal: None,
+            modal: None,
+            hint_alphabet: hint_alphabet.to_owned(),
             notice: Vec::new(),
             overlay: Overlay::default(),
             overlay_stale: false,
@@ -184,7 +224,8 @@ impl Session {
     /// the other modes.
     ///
     /// While a search is being typed, every press belongs to its prompt and
-    /// the bindings are not looked at.
+    /// the bindings are not looked at. Nor are they while hint mode or the
+    /// palette is up: the press is the modal's, whatever it is.
     ///
     /// A notice that is up goes away with the press, which then does what
     /// it would have done anyway.
@@ -193,6 +234,11 @@ impl Session {
     /// Shift applied and `mods` still reports Shift.
     pub fn key_press(&mut self, key: Key, mods: Mods) {
         self.drop_notice();
+        if let Some(modal) = &mut self.modal {
+            let became = modal.key(key, mods);
+            self.follow(became);
+            return;
+        }
         if self.normal.as_ref().is_some_and(Normal::is_prompting) {
             self.browse(|normal, terminal| normal.prompt_key(key, mods, terminal));
             return;
@@ -213,10 +259,17 @@ impl Session {
     /// Takes text that was not typed as one key press, such as what an input
     /// method commits. It reaches the shell of the focused pane in insert
     /// mode and the prompt while a search is being typed, and nothing
-    /// otherwise; bindings are never matched against it. Like a key press,
-    /// it takes down a notice that is up.
+    /// otherwise; bindings are never matched against it. While hint mode or
+    /// the palette is up it is the modal's, of which the palette types it
+    /// and hint mode has no use for it. Like a key press, it takes down a
+    /// notice that is up.
     pub fn type_text(&mut self, text: &str) {
         self.drop_notice();
+        if let Some(modal) = &mut self.modal {
+            modal.text(text);
+            self.overlay_stale = true;
+            return;
+        }
         match self.focus() {
             Some((pane, None)) => pane.send_text(text),
             _ => self.browse(|normal, _| normal.prompt_text(text)),
@@ -228,7 +281,11 @@ impl Session {
     ///
     /// The commands that move the cursor of normal mode, select with it or
     /// search from it do nothing in insert mode, which has no such cursor.
+    ///
+    /// Hint mode or the palette, if one is up, is taken down first: a
+    /// command is run in the mode beneath it.
     pub fn execute(&mut self, command: Command) {
+        self.modal = None;
         match command {
             Command::EnterMode(Mode::Insert) => self.enter_insert(),
             Command::EnterMode(Mode::Normal) => self.enter_normal(None),
@@ -260,6 +317,9 @@ impl Session {
             }
             Command::SearchNext => self.browse(Normal::next_match),
             Command::SearchPrevious => self.browse(Normal::previous_match),
+
+            Command::Hint(action) => self.hint(action),
+            Command::Palette => self.open_palette(),
 
             Command::Split(axis) => self.change(|tabs, new| tabs.split(axis, new)),
             Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
@@ -396,20 +456,29 @@ impl Session {
 
     /// What the window should show over the focused pane: the cursor of
     /// normal mode, the selection, the matches of a search and its prompt,
-    /// of which there are none in insert mode, and in any mode the notice
-    /// that is up.
+    /// of which there are none in insert mode, and in any mode the labels
+    /// of hint mode or the list of the palette, and the notice that is up.
     ///
     /// This is cheap to ask for after every event. The overlay is worked
     /// out again only once something it depends on has changed, which is a
-    /// command, a key press in the prompt, output from the pane's shell, a
-    /// resize, the focus moving or a notice that comes or goes; otherwise
-    /// the one from before is handed out as it is.
+    /// command, a key press in the prompt or in a modal, output from the
+    /// pane's shell, a resize, the focus moving or a notice that comes or
+    /// goes; otherwise the one from before is handed out as it is.
     pub fn overlay(&mut self) -> &Overlay {
         if mem::take(&mut self.overlay_stale) {
             let pane = self.tabs.focused().and_then(|pane| self.panes.get(pane));
             match (&mut self.normal, pane) {
                 (Some(normal), Some(pane)) => normal.overlay(pane.terminal(), &mut self.overlay),
                 _ => self.overlay = Overlay::default(),
+            }
+            // Normal mode has nothing of the kind, and so leaves what a
+            // modal put there before.
+            match (&mut self.modal, pane) {
+                (Some(modal), Some(pane)) => {
+                    self.overlay.patches.clear();
+                    modal.overlay(pane.terminal(), &mut self.overlay);
+                }
+                _ => self.overlay.patches = Patches::new(),
             }
             self.overlay.notice.clone_from(&self.notice);
         }
@@ -427,10 +496,15 @@ impl Session {
     }
 
     /// True while what is typed is text and not keys for the bindings: in
-    /// insert mode, where it goes to the shell, and while a search is being
-    /// typed. That is when an input method has something to compose.
+    /// insert mode, where it goes to the shell, while a search is being
+    /// typed, and while the palette is up. That is when an input method has
+    /// something to compose. It has not in hint mode, whatever the mode
+    /// beneath it: the keys of a label are keys.
     pub fn takes_text(&self) -> bool {
-        self.normal.as_ref().is_none_or(Normal::is_prompting)
+        match &self.modal {
+            Some(modal) => modal.takes_text(),
+            None => self.normal.as_ref().is_none_or(Normal::is_prompting),
+        }
     }
 
     /// The font size the user has chosen, in pixels per em on a display at
@@ -515,7 +589,7 @@ impl Session {
     /// - The panes on show are given their cells, and their terminals the
     ///   sizes of those.
     /// - The keyboard follows the focus, by the rules in the module
-    ///   documentation.
+    ///   documentation, and a modal does not: it is taken down.
     fn change(&mut self, operation: impl FnOnce(&mut Tabs, PaneId) -> Change) {
         let (tab, focused) = (self.tabs.active(), self.tabs.focused());
         let change = operation(&mut self.tabs, self.panes.next_id());
@@ -538,6 +612,7 @@ impl Session {
             self.lay_out();
         }
         if change.focus {
+            self.modal = None;
             // What leaving normal mode does to a pane is done to the one
             // the focus leaves, if it is still there.
             if let Some(left) = focused.and_then(|pane| self.panes.get_mut(pane)) {
@@ -649,9 +724,55 @@ impl Session {
 
     /// Brings normal mode in line with a terminal that has changed under
     /// it: lines may have left, and the cursor's line may no longer be in
-    /// view.
+    /// view. Then the modal, which is over what the view shows once normal
+    /// mode has had it scrolled.
     fn terminal_changed(&mut self) {
         self.browse(|_, _| {});
+        let pane = self.tabs.focused().and_then(|pane| self.panes.get(pane));
+        if let (Some(modal), Some(pane)) = (&mut self.modal, pane) {
+            let became = modal.terminal_changed(pane.terminal());
+            self.follow(became);
+        }
+    }
+
+    /// Does what a modal said became of it, after a key press or a change
+    /// of the terminal under it.
+    fn follow(&mut self, became: modal::Outcome) {
+        match became {
+            modal::Outcome::Stay => {}
+            modal::Outcome::Leave => self.modal = None,
+            modal::Outcome::Tell(what) => {
+                self.modal = None;
+                self.notify(vec![what]);
+            }
+            modal::Outcome::Run(command) => self.execute(command),
+        }
+        // Whatever it was, the modal may show something else now.
+        self.overlay_stale = true;
+    }
+
+    /// Starts hint mode over the focused pane, to do `action` with the
+    /// hint that is picked. Where the pane shows nothing to label, the
+    /// user is told so instead.
+    fn hint(&mut self, action: HintAction) {
+        let Some(pane) = self.tabs.focused().and_then(|pane| self.panes.get(pane)) else {
+            return;
+        };
+        match Hinting::start(action, &self.hint_alphabet, pane.terminal()) {
+            Ok(hinting) => self.modal = Some(Box::new(hinting)),
+            Err(nothing) => self.notify(vec![nothing.to_owned()]),
+        }
+    }
+
+    /// Opens the palette over the focused pane, with the keys each command
+    /// has in the mode the keyboard is in.
+    fn open_palette(&mut self) {
+        let Some(pane) = self.tabs.focused().and_then(|pane| self.panes.get(pane)) else {
+            return;
+        };
+        let bindings = self.keymap.bindings(self.mode());
+        let choosing = Choosing::open(&bindings, pane.terminal());
+        self.modal = Some(Box::new(choosing));
     }
 
     /// Scrolls the view of the focused pane by `amount`. In normal mode the
@@ -716,6 +837,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::frame::{Highlight, HighlightKind};
+    use super::super::hints::ALPHABET;
     use super::super::pane::tests::{TIMEOUT, rows, screen};
     use super::super::panes::tests::{Shells, spawner};
     use super::*;
@@ -723,6 +845,8 @@ mod tests {
     use crate::command::Direction::{Left, Right, Up};
     use crate::command::Motion;
     use std::time::Instant;
+
+    mod modal;
 
     const NO_MODS: Mods = Mods::empty();
 
@@ -747,7 +871,7 @@ mod tests {
     /// As `session`, in a window with `grid` cells for its panes.
     fn session_in(grid: Size) -> (Session, Shells) {
         let (spawn, shells) = spawner();
-        let session = Session::new(grid, spawn, Keymap::default(), FONT_PX);
+        let session = Session::new(grid, spawn, Keymap::default(), FONT_PX, ALPHABET);
         (session.unwrap(), shells)
     }
 
@@ -1539,7 +1663,8 @@ mod tests {
     #[test]
     fn the_font_size_a_session_is_given_is_the_one_it_starts_with_and_resets_to() {
         let (spawn, _shells) = spawner();
-        let mut session = Session::new(GRID, spawn, Keymap::default(), 21.5).unwrap();
+        let session = Session::new(GRID, spawn, Keymap::default(), 21.5, ALPHABET);
+        let mut session = session.unwrap();
         assert_eq!(session.font_px(), 21.5);
         session.execute(Command::DecreaseFontSize);
         session.execute(Command::DecreaseFontSize);
@@ -1566,7 +1691,7 @@ mod tests {
         keymap.bind(Mode::Insert, "f2 n", TO_NORMAL).unwrap();
         keymap.bind(Mode::Normal, "q", Command::Quit).unwrap();
         let (spawn, _shells) = spawner();
-        let mut session = Session::new(SMALL, spawn, keymap, FONT_PX).unwrap();
+        let mut session = Session::new(SMALL, spawn, keymap, FONT_PX, ALPHABET).unwrap();
 
         press(&mut session, "ctrl+t");
         assert_eq!(session.tab_titles().len(), 2);
@@ -2005,7 +2130,7 @@ mod tests {
         // Without a first shell there is no session.
         let (spawn, shells) = spawner();
         shells.fail();
-        let error = Session::new(GRID, spawn, Keymap::default(), FONT_PX)
+        let error = Session::new(GRID, spawn, Keymap::default(), FONT_PX, ALPHABET)
             .err()
             .expect("a session without a shell");
         assert!(error.starts_with("cannot start a shell"), "{error}");

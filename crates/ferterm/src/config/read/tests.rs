@@ -58,7 +58,7 @@ fn a_text_that_sets_nothing_gives_the_defaults() {
         "",
         "\n\n",
         "# only a comment\n",
-        "[font]\n[window]\n[scrollback]\n[shell]\n[colors]\n[colors.ansi]\n",
+        "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[colors]\n[colors.ansi]\n",
         "[keys]\n[keys.insert]\n[keys.normal]\n[keys.visual]\n",
         "font = {}\nkeys = { normal = {} }\n",
     ];
@@ -85,6 +85,9 @@ lines = 2000
 program = "pwsh.exe"
 args = ["-NoLogo", "-NoProfile"]
 
+[hints]
+alphabet = "aoeuidhtns"
+
 [colors]
 foreground = "#010203"
 background = "#040506"
@@ -92,6 +95,7 @@ cursor = "#070809"
 selection = "#0A0B0C"
 search_match = "#0D0E0F"
 current_match = "#101112"
+hint = "#222324"
 strip = "#131415"
 strip_text = "#161718"
 close_hover = "#191A1B"
@@ -140,6 +144,7 @@ fn every_key_is_applied() {
             program: Some("pwsh.exe".to_owned()),
             args: vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
         },
+        hint_alphabet: "aoeuidhtns".to_owned(),
         colors: Colors {
             foreground: [1, 2, 3],
             background: [4, 5, 6],
@@ -148,6 +153,7 @@ fn every_key_is_applied() {
             selection: [10, 11, 12],
             search_match: [13, 14, 15],
             current_match: [16, 17, 18],
+            hint: [34, 35, 36],
             strip: [19, 20, 21],
             strip_text: [22, 23, 24],
             close_hover: [25, 26, 27],
@@ -378,6 +384,63 @@ fn scrollback_is_a_whole_number_within_its_limits() {
 }
 
 #[test]
+fn a_hint_alphabet_is_different_characters_that_show_within_its_limits() {
+    // As many as there can be: the letters in both cases, the digits and
+    // two more.
+    let most: String = ('a'..='z')
+        .chain('A'..='Z')
+        .chain('0'..='9')
+        .chain(['-', '_'])
+        .collect();
+    assert_eq!(most.chars().count(), 64);
+    for keys in [
+        "ab",
+        "asdfghjkl",
+        "jfkdls;a",
+        "aAbB",
+        "\u{e9}\u{e0}\u{fc}",
+        "\u{4e16}\u{754c}",
+        most.as_str(),
+    ] {
+        let read = settings(&format!("[hints]\nalphabet = \"{keys}\"\n"));
+        assert_eq!(read.hint_alphabet, keys);
+    }
+
+    let expected = "expected a string of 2 to 64 different characters, none of them a blank";
+    for written in [
+        "\"\"",
+        "\"a\"",
+        "\"aa\"",
+        "\"asdfa\"",
+        "\"as df\"",
+        "\"asdf \"",
+        "\"as\\tdf\"",
+        "\"as\\u0007df\"",
+        "\"as\u{a0}df\"",
+        "5",
+        "[\"a\", \"s\"]",
+    ] {
+        let found = if written.starts_with('[') {
+            "an array"
+        } else {
+            written
+        };
+        assert_eq!(
+            refused(&format!("[hints]\nalphabet = {written}\n")),
+            format!("line 2: hints.alphabet: {expected}, found {found}; the default is used")
+        );
+    }
+    // One more than there can be, and far more.
+    for longer in [format!("{most}+"), "ab".repeat(400_000)] {
+        let shown: String = longer.chars().take(39).collect();
+        assert_eq!(
+            refused(&format!("[hints]\nalphabet = \"{longer}\"\n")),
+            format!("line 2: hints.alphabet: {expected}, found \"{shown}…; the default is used")
+        );
+    }
+}
+
+#[test]
 fn a_colour_is_six_hexadecimal_digits_after_a_hash() {
     for (written, rgb) in [
         ("#000000", [0, 0, 0]),
@@ -492,7 +555,7 @@ fn a_text_of_nothing_but_mistakes_is_read_like_any_other() {
         [
             format!(
                 "line 1: \"{cut}…\": unknown key, ignored; the known ones here are font, window, \
-                 scrollback, shell, colors and keys"
+                 scrollback, shell, hints, colors and keys"
             ),
             format!(
                 "line 3: keys.normal.q: unknown command \"{}…, the binding is ignored",
@@ -512,7 +575,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("title = \"mine\"\n"),
         [
             "line 1: title: unknown key, ignored; the known ones here are font, window, \
-          scrollback, shell, colors and keys"
+          scrollback, shell, hints, colors and keys"
         ]
     );
     assert_eq!(
@@ -545,8 +608,8 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("[colors.dim]\nred = \"#800000\"\n"),
         [
             "line 1: colors.dim: unknown table, ignored; the known ones here are foreground, \
-          background, cursor, selection, search_match, current_match, strip, strip_text, \
-          close_hover, separator, accent and ansi"
+          background, cursor, selection, search_match, current_match, hint, strip, \
+          strip_text, close_hover, separator, accent and ansi"
         ]
     );
     assert_eq!(
@@ -564,7 +627,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("[\"my table\"]\n\"a key\" = 1\n"),
         [
             "line 1: \"my table\": unknown table, ignored; the known ones here are font, \
-          window, scrollback, shell, colors and keys"
+          window, scrollback, shell, hints, colors and keys"
         ]
     );
 }
@@ -724,7 +787,7 @@ fn every_mistake_gets_its_own_warning_in_the_order_of_the_file() {
             "line 6: window.columns: expected a whole number from 20 to 1000, found 3; the \
              default is used",
             "line 8: tabs: unknown table, ignored; the known ones here are font, window, \
-             scrollback, shell, colors and keys",
+             scrollback, shell, hints, colors and keys",
             "line 12: colors.cursor: expected a colour written as \"#RRGGBB\", found \"white\"; \
              the default is used",
             "line 15: keys.normal.\"g x\": unknown command \"explode\", the binding is ignored",

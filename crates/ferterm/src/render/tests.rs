@@ -726,11 +726,35 @@ fn an_outline_cursor_on_a_wide_character_is_two_cells_wide() {
     assert!(screen.is_untouched_outside(pair));
 }
 
-const HIGHLIGHTS: [HighlightKind; 3] = [
+const HIGHLIGHTS: [HighlightKind; 8] = [
     HighlightKind::Selection,
     HighlightKind::Match,
     HighlightKind::CurrentMatch,
+    HighlightKind::Hinted,
+    HighlightKind::LabelTyped,
+    HighlightKind::Label,
+    HighlightKind::Listed,
+    HighlightKind::Chosen,
 ];
+
+/// The list is the order they are shown in where two are on one cell: a
+/// highlight added to the code and not to the list fails here.
+#[test]
+fn every_highlight_is_stronger_than_the_one_before_it() {
+    assert!(HIGHLIGHTS.is_sorted_by(|weaker, stronger| weaker < stronger));
+    assert_eq!(HIGHLIGHTS.last(), Some(&HighlightKind::Chosen));
+    let listed = |kind| match kind {
+        HighlightKind::Selection
+        | HighlightKind::Match
+        | HighlightKind::CurrentMatch
+        | HighlightKind::Hinted
+        | HighlightKind::LabelTyped
+        | HighlightKind::Label
+        | HighlightKind::Listed
+        | HighlightKind::Chosen => HIGHLIGHTS.contains(&kind),
+    };
+    assert!(HIGHLIGHTS.into_iter().all(listed));
+}
 
 /// A screen with `cells` drawn highlighted in the middle of its three rows,
 /// with a cell to spare on either side: at `cells_at(renderer, 1, 1, ..)`.
@@ -808,6 +832,97 @@ fn a_match_is_repainted_in_its_colour_and_keeps_the_text_readable() {
             );
             assert!(screen.is_untouched_outside(cell));
         }
+    }
+}
+
+#[test]
+fn text_with_a_label_on_it_keeps_its_colours_on_a_faint_tint() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let (hint, selection) = (renderer.theme().hint, renderer.theme().selection);
+    let tinted = BLUE.mix(hint, HINTED_AMOUNT);
+    assert_ne!(tinted, BLUE);
+    // Not the tint of selected text, and nearer to what the cell was.
+    let selected = BLUE.mix(selection, SELECTION_AMOUNT);
+    assert_ne!(tinted, selected);
+    assert!(tinted.contrast(BLUE) < BLUE.mix(hint, SELECTION_AMOUNT).contrast(BLUE));
+
+    let labelled = [colored('M', RED, BLUE)];
+    let screen = highlighted(&mut renderer, &labelled, HighlightKind::Hinted);
+    let colors = screen.colors(cell);
+    assert!(is_mostly(&colors, tinted), "the background is not tinted");
+    assert!(colors.contains(&RED), "the text lost its colour");
+    assert!(screen.is_untouched_outside(cell));
+}
+
+#[test]
+fn a_label_is_in_the_hint_colour_whatever_it_is_on_and_fainter_once_typed() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let theme = renderer.theme().clone();
+    let cell = cells_at(&renderer, 1, 1, 1);
+    // The hint colour is bright: the theme's dark background reads better
+    // on it than its light foreground.
+    let ink = theme.background;
+    let typed = ink.mix(theme.hint, TYPED_AMOUNT);
+    assert!(typed.contrast(theme.hint) * 4 > ink.contrast(theme.hint));
+    assert!(typed.contrast(theme.hint) < ink.contrast(theme.hint));
+
+    for key in [
+        letter('M'),
+        with(letter('M'), Attrs::INVERSE),
+        colored('M', ink, theme.hint),
+    ] {
+        let screen = highlighted(&mut renderer, &[key], HighlightKind::Label);
+        let colors = screen.colors(cell);
+        assert!(is_mostly(&colors, theme.hint), "not mostly its colour");
+        assert!(colors.contains(&ink), "the key is not dark");
+        assert!(screen.is_untouched_outside(cell));
+
+        let screen = highlighted(&mut renderer, &[key], HighlightKind::LabelTyped);
+        let colors = screen.colors(cell);
+        assert!(is_mostly(&colors, theme.hint), "not mostly its colour");
+        assert!(colors.contains(&typed), "the typed key is not fainter");
+        assert!(
+            !colors.contains(&ink),
+            "the typed key is as dark as one to type"
+        );
+    }
+}
+
+#[test]
+fn a_row_of_a_list_is_in_the_colour_of_the_strip_and_the_chosen_one_is_tinted() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let theme = renderer.theme().clone();
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let chosen = theme.strip.mix(theme.selection, SELECTION_AMOUNT);
+    assert_ne!(chosen, theme.strip);
+    for (kind, surface) in [
+        (HighlightKind::Listed, theme.strip),
+        (HighlightKind::Chosen, chosen),
+    ] {
+        let screen = highlighted(&mut renderer, &[letter('M')], kind);
+        let colors = screen.colors(cell);
+        assert!(is_mostly(&colors, surface), "{kind:?}");
+        assert!(colors.contains(&theme.foreground), "{kind:?}: no text");
+        assert!(screen.is_untouched_outside(cell));
+
+        // What sets a character apart within the row still does: a dim
+        // one is fainter than a plain one, and an underline is drawn.
+        let dim_ink = theme.foreground.mix(theme.background, DIM_AMOUNT);
+        let screen = highlighted(&mut renderer, &[with(letter('M'), Attrs::DIM)], kind);
+        let colors = screen.colors(cell);
+        assert!(colors.contains(&dim_ink), "{kind:?}: not dim");
+        assert!(!colors.contains(&theme.foreground), "{kind:?}: not dim");
+        let underlined = [with(letter(' '), Attrs::UNDERLINE)];
+        let screen = highlighted(&mut renderer, &underlined, kind);
+        let lines = screen.solid_rows(cell, theme.foreground);
+        assert!(!lines.is_empty(), "{kind:?}: no underline");
     }
 }
 

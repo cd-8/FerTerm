@@ -1,6 +1,7 @@
 //! Reads the text of a config file into settings, with a warning for each
 //! part of it that could not be used.
 
+use std::ops::RangeInclusive;
 use std::thread;
 
 use super::document::{self, Entry, Item, Lines, Table, Value};
@@ -133,6 +134,9 @@ impl<'a> Reader<'a> {
             (Takes::Bindings(mode), Value::Table(table)) => self.bindings(*mode, table),
             (Takes::Text(set), Value::Text(text)) => set(&mut self.settings, text.clone()),
             (Takes::Texts(set), Value::List(items)) => set(&mut self.settings, texts(items)?),
+            (Takes::Alphabet(limits, set), Value::Text(keys)) if is_alphabet(keys, limits) => {
+                set(&mut self.settings, keys.clone());
+            }
             (Takes::Number(limits, set), value) => {
                 // Not a number is within no limits.
                 let within = number(value).filter(|number| limits.contains(number));
@@ -298,6 +302,18 @@ fn texts(items: &[Item]) -> Result<Vec<String>, &Item> {
             _ => Err(item),
         })
         .collect()
+}
+
+/// Whether `keys` is keys to type, as many of them as `limits` allow: each
+/// character is one that shows, so neither a blank nor a control character,
+/// and none is there twice.
+fn is_alphabet(keys: &str, limits: &RangeInclusive<usize>) -> bool {
+    // The count first: it keeps the comparing below to a few characters,
+    // whatever the length of the string.
+    let keys: Vec<char> = keys.chars().take(limits.end() + 1).collect();
+    let shows = |key: &char| !key.is_whitespace() && !key.is_control();
+    let twice = |(index, key): (usize, &char)| keys[..index].contains(key);
+    limits.contains(&keys.len()) && keys.iter().all(shows) && !keys.iter().enumerate().any(twice)
 }
 
 /// Reads a colour written as `#RRGGBB`, in hexadecimal digits of either
