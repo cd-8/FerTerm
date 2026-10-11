@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::command::{Axis, Mode, Motion};
+use crate::command::{Direction, Mode, Motion};
 use crate::input::Keymap;
 
 /// More rows than there are commands: a list that is on show whole.
@@ -84,8 +84,12 @@ fn an_entry_has_the_keys_that_run_its_command() {
     assert_eq!(keys_of(&normal, Command::Quit), ["Z Z"]);
     assert_eq!(keys_of(&normal, Command::Move(Motion::Down)), ["j", "down"]);
     assert_eq!(
-        keys_of(&normal, Command::Split(Axis::Vertical)),
-        ["ctrl+w v"]
+        keys_of(&normal, Command::Split(Direction::Right)),
+        ["ctrl+shift+l", "ctrl+w v"]
+    );
+    assert_eq!(
+        keys_of(&normal, Command::Split(Direction::Up)),
+        ["ctrl+shift+k"]
     );
     assert_eq!(
         keys_of(&normal, Command::ClosePane),
@@ -157,7 +161,10 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
     // A whole name, and the start of names.
     ("quit", &["quit"]),
     ("paste", &["paste"]),
-    ("split", &["split_vertical", "split_horizontal"]),
+    (
+        "split",
+        &["split_up", "split_left", "split_down", "split_right"],
+    ),
     (
         "search",
         &[
@@ -191,6 +198,7 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
         "up",
         &[
             "move_up",
+            "split_up",
             "focus_pane_up",
             "scroll_line_up",
             "scroll_page_up",
@@ -218,23 +226,19 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
     (
         "s",
         &[
+            "split_up",
+            "split_left",
+            "split_down",
             "search_next",
-            "scroll_line_up",
-            "scroll_page_up",
-            "search_forward",
-            "split_vertical",
+            "split_right",
         ],
     ),
     // The first letters of words.
-    ("sv", &["split_vertical", "search_previous"]),
     (
-        "sh",
-        &[
-            "split_horizontal",
-            "scroll_half_page_up",
-            "scroll_half_page_down",
-        ],
+        "sd",
+        &["split_down", "scroll_line_down", "scroll_page_down"],
     ),
+    ("sh", &["scroll_half_page_up", "scroll_half_page_down"]),
     (
         "nt",
         &[
@@ -262,7 +266,7 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
     ),
     ("st", &["move_line_start"]),
     // Some of one word and some of the next.
-    ("splitv", &["split_vertical"]),
+    ("splitr", &["split_right"]),
     ("newt", &["new_tab"]),
     ("scrpd", &["scroll_page_down"]),
 ];
@@ -302,7 +306,7 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
     // `tab` is a word of four names. Its letters are also, in their order,
-    // in what seven other commands do: as a word in the first two of them,
+    // in what eight other commands do: as a word in the first two of them,
     // the one with the shorter name first, and further and further apart
     // in the rest, down to the `t` of `List`, the `a` of `command` and the
     // `b` of `by`.
@@ -315,10 +319,11 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "previous_tab",
             "quit",
             "play_recording",
+            "split_up",
             "focus_pane_up",
+            "split_down",
             "enter_normal",
             "focus_pane_down",
-            "split_horizontal",
             "command_palette",
         ]
     );
@@ -348,8 +353,8 @@ fn of_entries_found_alike_the_shorter_name_is_first_and_then_the_one_given_first
 
 #[test]
 fn case_and_blanks_do_not_count_in_what_is_typed() {
-    for typed in ["splitv", "SplitV", "split v", " SPLIT  V "] {
-        assert_eq!(listed(typed), ["split_vertical"], "`{typed}`");
+    for typed in ["splitr", "SplitR", "split r", " SPLIT  R "] {
+        assert_eq!(listed(typed), ["split_right"], "`{typed}`");
     }
     assert_eq!(listed("Tab"), listed("tab"));
     // Nor case in what is looked through.
@@ -397,10 +402,10 @@ fn the_characters_found_are_told_for_picking_out() {
         .collect()
     };
     assert_eq!(
-        hits("sv"),
+        hits("sd"),
         [
-            ("split_vertical", vec![0, 6]),
-            ("search_previous", vec![0, 10])
+            ("split_down", vec![0, 6]),
+            ("scroll_line_down", vec![0, 12])
         ]
     );
     // The `t` that starts `tab`, not the one that ends `next`.
@@ -413,7 +418,7 @@ fn the_characters_found_are_told_for_picking_out() {
         [("new_tab", vec![4, 5, 6]), ("next_tab", vec![5, 6, 7])]
     );
     // One for each character typed that is not a blank.
-    assert_eq!(hits("s p l v")[0], ("split_vertical", vec![0, 1, 2, 6]));
+    assert_eq!(hits("s p l d")[0], ("split_down", vec![0, 1, 2, 6]));
 }
 
 // Typing.
@@ -423,13 +428,16 @@ fn what_is_typed_is_kept_as_it_was_typed() {
     let mut palette = palette(5);
     palette.type_text("Split");
     palette.type_text(" ");
-    palette.type_text("V");
-    assert_eq!(palette.query(), "Split V");
-    assert_eq!(names(&palette), ["split_vertical"]);
+    palette.type_text("R");
+    assert_eq!(palette.query(), "Split R");
+    assert_eq!(names(&palette), ["split_right"]);
 
     assert!(palette.backspace());
     assert_eq!(palette.query(), "Split ");
-    assert_eq!(names(&palette), ["split_vertical", "split_horizontal"]);
+    assert_eq!(
+        names(&palette),
+        ["split_up", "split_left", "split_down", "split_right"]
+    );
     for _ in 0.."Split ".len() {
         assert!(palette.backspace());
     }
@@ -684,25 +692,23 @@ fn whenever_what_is_typed_changes_the_best_find_is_selected() {
     let mut palette = self::palette(3);
     palette.select(Step::Last);
     palette.type_text("s");
-    assert_eq!(
-        names(&palette),
-        ["search_next", "scroll_line_up", "scroll_page_up"]
-    );
-    assert_eq!(selected(&palette), Some("search_next"));
+    assert_eq!(names(&palette), ["split_up", "split_left", "split_down"]);
+    assert_eq!(selected(&palette), Some("split_up"));
 }
 
 #[test]
 fn a_list_shorter_than_the_rows_on_show_is_shown_whole() {
     let mut palette = palette(10);
     palette.type_text("split");
-    assert_eq!(names(&palette), ["split_vertical", "split_horizontal"]);
+    let four = ["split_up", "split_left", "split_down", "split_right"];
+    assert_eq!(names(&palette), four);
     palette.select(Step::PageDown);
-    assert_eq!(selected(&palette), Some("split_horizontal"));
+    assert_eq!(selected(&palette), Some("split_right"));
     palette.select(Step::Down);
-    assert_eq!(selected(&palette), Some("split_horizontal"));
+    assert_eq!(selected(&palette), Some("split_right"));
     palette.select(Step::PageUp);
-    assert_eq!(selected(&palette), Some("split_vertical"));
-    assert_eq!(names(&palette).len(), 2);
+    assert_eq!(selected(&palette), Some("split_up"));
+    assert_eq!(names(&palette).len(), 4);
 }
 
 /// Numbers that look random and are the same every time.

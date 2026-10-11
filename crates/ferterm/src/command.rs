@@ -3,7 +3,8 @@
 //! A [`Command`] is the only way a user action reaches the app. The keymap
 //! produces commands; the config file and the command palette refer to them
 //! by name. The names are therefore a public interface that has to stay stable.
-//! They are all listed in one place, the `command_names!` table in this file.
+//! They are all listed in one place, the `command_names!` table in this file,
+//! with the names of before, which are still read, right below it.
 
 use std::fmt;
 use std::str::FromStr;
@@ -30,7 +31,8 @@ pub enum Mode {
     Visual,
 }
 
-/// One of the four neighbours of a pane.
+/// One of the four ways from a pane: to a neighbour of it, or to the side of
+/// it that a new pane is put on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
     Left,
@@ -72,15 +74,6 @@ pub enum ScrollAmount {
     Line,
     HalfPage,
     Page,
-}
-
-/// How a split divides a pane. The names describe the dividing line, as in vim.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Axis {
-    /// A horizontal divider: the new pane goes below (vim's `:split`).
-    Horizontal,
-    /// A vertical divider: the new pane goes to the right (vim's `:vsplit`).
-    Vertical,
 }
 
 /// What is done with the thing a user picks by its label.
@@ -143,8 +136,9 @@ pub enum Command {
     /// in a tab of its own.
     PlayRecording,
 
-    /// Divide the focused pane and start a shell in the new half.
-    Split(Axis),
+    /// Divide the focused pane and start a shell in the new half, which is
+    /// the one on the given side of it.
+    Split(Direction),
     /// Move the focus to the neighbouring pane in the given direction.
     FocusPane(Direction),
     /// Close the focused pane and end its shell.
@@ -238,8 +232,10 @@ command_names! {
     "toggle_recording"      => ToggleRecording,
     "play_recording"        => PlayRecording,
 
-    "split_horizontal"      => Split(Axis::Horizontal),
-    "split_vertical"        => Split(Axis::Vertical),
+    "split_left"            => Split(Direction::Left),
+    "split_down"            => Split(Direction::Down),
+    "split_up"              => Split(Direction::Up),
+    "split_right"           => Split(Direction::Right),
     "focus_pane_left"       => FocusPane(Direction::Left),
     "focus_pane_down"       => FocusPane(Direction::Down),
     "focus_pane_up"         => FocusPane(Direction::Up),
@@ -260,6 +256,18 @@ command_names! {
     "quit"                  => Quit,
 }
 
+/// The names that commands had once and have no longer, each with the
+/// command it is read as. A name that is in somebody's config file goes on
+/// being read: one that leaves the table above is added here, and none
+/// leaves this one.
+const FORMER_NAMES: &[(&str, Command)] = &[
+    // From when a split was called after the line that divides the pane, as
+    // vim calls it, and the new pane was always the one below or on the
+    // right.
+    ("split_horizontal", Command::Split(Direction::Down)),
+    ("split_vertical", Command::Split(Direction::Right)),
+];
+
 impl Command {
     /// What the command does, in one line of plain words, for a list in
     /// which a user looks for a command whose name or keys they do not
@@ -272,7 +280,7 @@ impl Command {
         // fails to compile.
         match self {
             EnterMode(Mode::Insert) => "Go to insert mode, where keys go to the shell",
-            EnterMode(Mode::Normal) => "Go to normal mode, to move over screen and scrollback",
+            EnterMode(Mode::Normal) => "Go to normal mode to move over screen and scrollback",
             EnterMode(Mode::Visual) => "Start selecting characters at the cursor",
             EnterVisualLine => "Start selecting whole lines at the cursor",
             Cancel => "Drop the selection and anything half done",
@@ -305,14 +313,16 @@ impl Command {
             SearchNext => "Jump to the next match of the search",
             SearchPrevious => "Jump to the previous match of the search",
 
-            Hint(HintAction::Copy) => "Label addresses, paths and hashes to copy one of them",
-            Hint(HintAction::Open) => "Label web addresses to open one of them in the browser",
+            Hint(HintAction::Copy) => "Label addresses, paths and hashes to copy one",
+            Hint(HintAction::Open) => "Label web addresses to open one in the browser",
 
-            ToggleRecording => "Record what the focused pane shows to a file, or stop",
+            ToggleRecording => "Record what the pane shows to a file, or stop",
             PlayRecording => "Play a recording chosen from a list, in a new tab",
 
-            Split(Axis::Horizontal) => "Split the pane in two, the new one below",
-            Split(Axis::Vertical) => "Split the pane in two, the new one on the right",
+            Split(Direction::Left) => "Split the pane in two, the new one on the left",
+            Split(Direction::Down) => "Split the pane in two, the new one below",
+            Split(Direction::Up) => "Split the pane in two, the new one above",
+            Split(Direction::Right) => "Split the pane in two, the new one on the right",
             FocusPane(Direction::Left) => "Move the focus to the pane on the left",
             FocusPane(Direction::Down) => "Move the focus to the pane below",
             FocusPane(Direction::Up) => "Move the focus to the pane above",
@@ -338,12 +348,17 @@ impl Command {
 impl FromStr for Command {
     type Err = UnknownCommand;
 
-    /// Parses a name as returned by [`Command::name`]. The match is exact.
+    /// Parses a name as returned by [`Command::name`], or one that a
+    /// command had before, which gives the command it has become. The match
+    /// is exact.
     fn from_str(name: &str) -> Result<Self, UnknownCommand> {
-        Command::ALL
+        let current = Command::ALL
             .iter()
-            .copied()
-            .find(|command| command.name() == name)
+            .map(|&command| (command.name(), command));
+        let mut known = current.chain(FORMER_NAMES.iter().copied());
+        known
+            .find(|&(known, _)| known == name)
+            .map(|(_, command)| command)
             .ok_or_else(|| UnknownCommand(name.to_owned()))
     }
 }
@@ -440,8 +455,10 @@ mod tests {
                 "hint_open",
                 "toggle_recording",
                 "play_recording",
-                "split_horizontal",
-                "split_vertical",
+                "split_left",
+                "split_down",
+                "split_up",
+                "split_right",
                 "focus_pane_left",
                 "focus_pane_down",
                 "focus_pane_up",
@@ -458,6 +475,26 @@ mod tests {
                 "quit",
             ]
         );
+    }
+
+    /// A name that leaves the list above is still in users' config files,
+    /// and goes on meaning what it meant: this list only grows.
+    #[test]
+    fn the_names_of_before_are_still_read() {
+        let below = Command::Split(Direction::Down);
+        let on_the_right = Command::Split(Direction::Right);
+        assert_eq!("split_horizontal".parse(), Ok(below));
+        assert_eq!("split_vertical".parse(), Ok(on_the_right));
+
+        // Each is read as a command there is, which is called something
+        // else now, and no name is read two ways.
+        let mut seen: HashSet<&str> = Command::ALL.iter().map(|command| command.name()).collect();
+        for &(former, command) in FORMER_NAMES {
+            assert!(Command::ALL.contains(&command), "`{former}`");
+            assert!(seen.insert(former), "`{former}` is read two ways");
+            assert_eq!(former.parse(), Ok(command));
+        }
+        assert_eq!(seen.len(), Command::ALL.len() + 2);
     }
 
     /// A description is one row of a list: short, one line, and telling
@@ -499,8 +536,12 @@ mod tests {
         let described = |name: &str| name.parse::<Command>().unwrap().description();
         assert_eq!(described("quit"), "Close every tab and exit");
         assert_eq!(
-            described("split_vertical"),
+            described("split_right"),
             "Split the pane in two, the new one on the right"
+        );
+        assert_eq!(
+            described("split_up"),
+            "Split the pane in two, the new one above"
         );
         assert_eq!(described("move_up"), "Move the cursor one line up");
         assert_eq!(
@@ -520,7 +561,8 @@ mod tests {
             "scroll_half_page_up"
         );
         assert_eq!("enter_visual".parse(), Ok(Command::EnterMode(Mode::Visual)));
-        assert_eq!("split_vertical".parse(), Ok(Command::Split(Axis::Vertical)));
+        assert_eq!("split_left".parse(), Ok(Command::Split(Direction::Left)));
+        assert_eq!(Command::Split(Direction::Down).name(), "split_down");
         assert_eq!("move_word_end".parse(), Ok(Command::Move(Motion::WordEnd)));
         assert_eq!("hint_open".parse(), Ok(Command::Hint(HintAction::Open)));
         assert_eq!(Command::Hint(HintAction::Copy).name(), "hint_copy");

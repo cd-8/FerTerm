@@ -35,10 +35,10 @@ use std::mem;
 
 use ferterm_core::Size;
 
-use super::{Layout, Separator};
+use super::{Axis, Layout, Separator};
 use crate::app::area::Area;
 use crate::app::pane::PaneId;
-use crate::command::{Axis, Direction};
+use crate::command::Direction;
 
 /// What the share of a split is counted in: a side that got all of the space
 /// would have a share of `WHOLE`.
@@ -123,18 +123,25 @@ impl Splits {
         }
     }
 
-    /// Divides `pane` in two by a line along `axis`. `pane` keeps the half
-    /// above the line or to the left of it and `new` gets the other; no
+    /// Divides `pane` in two and gives `new` the half that lies in
+    /// `direction`: the one on the left or on the right of a line down the
+    /// pane, or the one above or below a line across it. `pane` keeps the
+    /// other half, and so has `new` for its neighbour in `direction`; no
     /// other pane moves.
     ///
     /// Does nothing if `pane` is not held. `new` must not be.
-    pub fn split(&mut self, pane: PaneId, axis: Axis, new: PaneId) {
+    pub fn split(&mut self, pane: PaneId, direction: Direction, new: PaneId) {
         if let Some(leaf) = self.root.leaf_mut(pane) {
+            let (axis, side) = line_across(direction);
+            let (first, second) = match side {
+                Side::First => (new, pane),
+                Side::Second => (pane, new),
+            };
             *leaf = Node::Split(Box::new(Split {
                 axis,
                 share: HALF,
-                first: Node::Pane(pane),
-                second: Node::Pane(new),
+                first: Node::Pane(first),
+                second: Node::Pane(second),
             }));
         }
     }
@@ -406,11 +413,22 @@ fn towards(axis: Axis, side: Side) -> Direction {
     }
 }
 
+/// The way the line runs that `direction` leads across, and the side of it
+/// that `direction` leads to: what `towards` gives `direction` for.
+fn line_across(direction: Direction) -> (Axis, Side) {
+    match direction {
+        Direction::Left => (Axis::Vertical, Side::First),
+        Direction::Right => (Axis::Vertical, Side::Second),
+        Direction::Up => (Axis::Horizontal, Side::First),
+        Direction::Down => (Axis::Horizontal, Side::Second),
+    }
+}
+
 /// The side of a line along `axis` that `direction` leads to, or `None` if
 /// it leads along the line.
 fn side_towards(axis: Axis, direction: Direction) -> Option<Side> {
-    let leads_to = |side: &Side| towards(axis, *side) == direction;
-    [Side::First, Side::Second].into_iter().find(leads_to)
+    let (across, side) = line_across(direction);
+    (across == axis).then_some(side)
 }
 
 /// The part of `area` that a line along `axis` cuts off: `count` columns
@@ -463,22 +481,23 @@ fn share_out(cells: u16, share: u32, least: (u32, u32)) -> (u16, Option<u16>) {
 #[cfg(test)]
 mod tests {
     use super::super::testing::{Dice, EXACT, beside, picture};
+    use super::Axis::{Horizontal, Vertical};
     use super::*;
-    use crate::command::Axis::{Horizontal, Vertical};
+    use crate::command::Direction::{Down, Left, Right, Up};
 
     fn pane(number: u32) -> PaneId {
         PaneId(number)
     }
 
-    /// A split to make: the pane to divide, the line to divide it by and
-    /// the pane that gets the second half.
-    type Step = (u32, Axis, u32);
+    /// A split to make: the pane to divide, the side of it that the new
+    /// pane goes on, and the new pane.
+    type Step = (u32, Direction, u32);
 
     /// Pane 0 with `steps` made in turn.
     fn splits(steps: &[Step]) -> Splits {
         let mut splits = Splits::new(pane(0));
-        for &(divided, axis, new) in steps {
-            splits.split(pane(divided), axis, pane(new));
+        for &(divided, side, new) in steps {
+            splits.split(pane(divided), side, pane(new));
         }
         splits
     }
@@ -495,12 +514,7 @@ mod tests {
     /// 2222|4444
     /// ```
     fn five() -> Splits {
-        splits(&[
-            (0, Vertical, 1),
-            (0, Horizontal, 2),
-            (1, Horizontal, 3),
-            (3, Horizontal, 4),
-        ])
+        splits(&[(0, Right, 1), (0, Down, 2), (1, Down, 3), (3, Down, 4)])
     }
 
     /// The picture of `splits` in a grid of `cols` by `rows` cells, which
@@ -527,29 +541,87 @@ mod tests {
     }
 
     #[test]
-    fn a_vertical_line_puts_the_new_pane_on_the_right() {
-        let splits = splits(&[(0, Vertical, 1)]);
-        assert_eq!(drawn(&splits, 9, 2), ["0000|1111", "0000|1111"]);
+    fn a_line_down_the_pane_puts_the_new_pane_on_its_right_or_on_its_left() {
+        let right = splits(&[(0, Right, 1)]);
+        assert_eq!(drawn(&right, 9, 2), ["0000|1111", "0000|1111"]);
+        let left = splits(&[(0, Left, 1)]);
+        assert_eq!(drawn(&left, 9, 2), ["1111|0000", "1111|0000"]);
     }
 
     #[test]
-    fn a_horizontal_line_puts_the_new_pane_below() {
-        let splits = splits(&[(0, Horizontal, 1)]);
-        assert_eq!(drawn(&splits, 2, 5), ["00", "00", "--", "11", "11"]);
+    fn a_line_across_the_pane_puts_the_new_pane_below_it_or_above_it() {
+        let below = splits(&[(0, Down, 1)]);
+        assert_eq!(drawn(&below, 2, 5), ["00", "00", "--", "11", "11"]);
+        let above = splits(&[(0, Up, 1)]);
+        assert_eq!(drawn(&above, 2, 5), ["11", "11", "--", "00", "00"]);
     }
 
     #[test]
     fn the_side_above_or_on_the_left_keeps_the_odd_cell() {
-        assert_eq!(row(&splits(&[(0, Vertical, 1)]), 8), "0000|111");
-        assert_eq!(
-            drawn(&splits(&[(0, Horizontal, 1)]), 1, 4),
-            ["0", "0", "-", "1"]
-        );
+        assert_eq!(row(&splits(&[(0, Right, 1)]), 8), "0000|111");
+        assert_eq!(drawn(&splits(&[(0, Down, 1)]), 1, 4), ["0", "0", "-", "1"]);
+        // Which is the new pane, where that is the side it was put on.
+        assert_eq!(row(&splits(&[(0, Left, 1)]), 8), "1111|000");
+        assert_eq!(drawn(&splits(&[(0, Up, 1)]), 1, 4), ["1", "1", "-", "0"]);
+    }
+
+    #[test]
+    fn a_new_pane_is_the_neighbour_on_the_side_it_was_put_on() {
+        for way in WAYS {
+            // In the middle of nine, where every side has a neighbour.
+            let mut splits = splits(&[
+                (0, Right, 1),
+                (1, Right, 2),
+                (0, Down, 3),
+                (1, Down, 4),
+                (2, Down, 5),
+                (3, Down, 6),
+                (4, Down, 7),
+                (5, Down, 8),
+            ]);
+            let others = [Some(3), Some(7), Some(1), Some(5)];
+            assert_eq!(neighbours(&splits, 4), others);
+
+            splits.split(pane(4), way, pane(9));
+            assert_eq!(splits.neighbour(pane(4), way), Some(pane(9)), "{way:?}");
+            // From the new pane the way back leads to the pane it was
+            // split off, and every other way to what was there before.
+            let back = splits.root.towards_other_side(pane(9)).unwrap();
+            assert_eq!(splits.neighbour(pane(9), back), Some(pane(4)), "{way:?}");
+            for (other, was) in WAYS.into_iter().zip(others) {
+                if other != back {
+                    let found = splits.neighbour(pane(9), other);
+                    assert_eq!(found.map(|pane| pane.0), was, "{other:?} of {way:?}");
+                }
+            }
+            // The panes are listed with the one above or on the left first.
+            let listed = splits.panes();
+            let place = |number| listed.iter().position(|&held| held == pane(number));
+            let new_first = matches!(way, Left | Up);
+            assert_eq!(place(9) < place(4), new_first, "{way:?}");
+        }
+    }
+
+    #[test]
+    fn the_ways_across_a_line_lead_to_its_two_sides() {
+        for axis in [Vertical, Horizontal] {
+            for side in [Side::First, Side::Second] {
+                let way = towards(axis, side);
+                assert_eq!(line_across(way), (axis, side));
+                assert_eq!(side_towards(axis, way), Some(side));
+            }
+        }
+        for way in [Up, Down] {
+            assert_eq!(side_towards(Vertical, way), None);
+        }
+        for way in [Left, Right] {
+            assert_eq!(side_towards(Horizontal, way), None);
+        }
     }
 
     #[test]
     fn either_half_can_be_split_again() {
-        let mut splits = splits(&[(0, Vertical, 1), (1, Horizontal, 2)]);
+        let mut splits = splits(&[(0, Right, 1), (1, Down, 2)]);
         assert_eq!(
             drawn(&splits, 9, 5),
             [
@@ -560,8 +632,8 @@ mod tests {
                 "0000|2222"
             ]
         );
-        splits.split(pane(2), Vertical, pane(3));
-        splits.split(pane(0), Horizontal, pane(4));
+        splits.split(pane(2), Right, pane(3));
+        splits.split(pane(0), Down, pane(4));
         assert_eq!(
             drawn(&splits, 9, 5),
             [
@@ -576,7 +648,7 @@ mod tests {
 
     #[test]
     fn a_separator_is_as_long_as_the_sides_it_is_between() {
-        let splits = splits(&[(0, Vertical, 1), (1, Horizontal, 2)]);
+        let splits = splits(&[(0, Right, 1), (1, Down, 2)]);
         let layout = splits.layout(Size::new(9, 5));
         assert_eq!(
             layout.panes,
@@ -606,13 +678,13 @@ mod tests {
     #[test]
     fn a_split_halves_its_pane_and_leaves_the_others_where_they_were() {
         let grid = Size::new(80, 24);
-        let mut splits = splits(&[(0, Vertical, 1), (1, Horizontal, 2)]);
+        let mut splits = splits(&[(0, Right, 1), (1, Down, 2)]);
         let before = splits.layout(grid);
         assert_eq!(before.area(pane(0)), Some(Area::new(0, 0, 40, 24)));
         assert_eq!(before.area(pane(1)), Some(Area::new(41, 0, 39, 12)));
         assert_eq!(before.area(pane(2)), Some(Area::new(41, 13, 39, 11)));
 
-        splits.split(pane(1), Vertical, pane(3));
+        splits.split(pane(1), Right, pane(3));
         let after = splits.layout(grid);
         assert_eq!(after.area(pane(1)), Some(Area::new(41, 0, 19, 12)));
         assert_eq!(after.area(pane(3)), Some(Area::new(61, 0, 19, 12)));
@@ -624,7 +696,7 @@ mod tests {
             assert_eq!(after.area(other), before.area(other), "{other:?}");
         }
 
-        splits.split(pane(0), Horizontal, pane(4));
+        splits.split(pane(0), Down, pane(4));
         let last = splits.layout(grid);
         assert_eq!(last.area(pane(0)), Some(Area::new(0, 0, 40, 12)));
         assert_eq!(last.area(pane(4)), Some(Area::new(0, 13, 40, 11)));
@@ -635,8 +707,8 @@ mod tests {
 
     #[test]
     fn splitting_a_pane_that_is_not_held_does_nothing() {
-        let mut splits = splits(&[(0, Vertical, 1)]);
-        splits.split(pane(5), Horizontal, pane(6));
+        let mut splits = splits(&[(0, Right, 1)]);
+        splits.split(pane(5), Down, pane(6));
         assert_eq!(splits.panes(), [pane(0), pane(1)]);
         assert_eq!(row(&splits, 9), "0000|1111");
     }
@@ -655,9 +727,9 @@ mod tests {
 
     #[test]
     fn the_other_side_of_a_split_takes_over_from_a_pane_removed() {
-        for axis in [Vertical, Horizontal] {
+        for way in WAYS {
             for (removed, left) in [(0, 1), (1, 0)] {
-                let mut splits = splits(&[(0, axis, 1)]);
+                let mut splits = splits(&[(0, way, 1)]);
                 assert_eq!(splits.remove(pane(removed)), Some(pane(left)));
                 let all = Area::new(0, 0, 9, 5);
                 let layout = splits.layout(all.size());
@@ -732,13 +804,13 @@ mod tests {
     fn removing_the_pane_a_split_made_takes_the_split_back() {
         let grid = Size::new(31, 17);
         for divided in 0..5 {
-            for axis in [Vertical, Horizontal] {
+            for way in WAYS {
                 let mut splits = five();
                 let before = splits.layout(grid);
-                splits.split(pane(divided), axis, pane(9));
+                splits.split(pane(divided), way, pane(9));
                 assert_ne!(splits.layout(grid), before);
                 assert_eq!(splits.remove(pane(9)), Some(pane(divided)));
-                assert_eq!(splits.layout(grid), before, "{divided} by {axis:?}");
+                assert_eq!(splits.layout(grid), before, "{way:?} of {divided}");
             }
         }
     }
@@ -767,13 +839,17 @@ mod tests {
         };
         // Of several panes on the other side, one that is next to the
         // line: here 0|1|2 loses its last pane, then its first.
-        assert_eq!(heir(&[(0, Vertical, 2), (0, Vertical, 1)], 2), Some(1));
-        assert_eq!(heir(&[(0, Vertical, 1), (1, Vertical, 2)], 0), Some(1));
+        assert_eq!(heir(&[(0, Right, 2), (0, Right, 1)], 2), Some(1));
+        assert_eq!(heir(&[(0, Right, 1), (1, Right, 2)], 0), Some(1));
         // And of those the one at the top or on the left: a pane beside
         // two, on either side of them, and a pane above two.
-        assert_eq!(heir(&[(0, Vertical, 1), (1, Horizontal, 2)], 0), Some(1));
-        assert_eq!(heir(&[(0, Vertical, 3), (0, Horizontal, 2)], 3), Some(0));
-        assert_eq!(heir(&[(0, Horizontal, 1), (1, Vertical, 2)], 0), Some(1));
+        assert_eq!(heir(&[(0, Right, 1), (1, Down, 2)], 0), Some(1));
+        assert_eq!(heir(&[(0, Right, 3), (0, Down, 2)], 3), Some(0));
+        assert_eq!(heir(&[(0, Down, 1), (1, Right, 2)], 0), Some(1));
+        // The same arrangements, made from their other ends.
+        assert_eq!(heir(&[(0, Left, 1), (1, Left, 2)], 0), Some(1));
+        assert_eq!(heir(&[(0, Left, 1), (1, Up, 2)], 0), Some(2));
+        assert_eq!(heir(&[(0, Up, 1), (1, Left, 2)], 0), Some(2));
     }
 
     #[test]
@@ -820,11 +896,11 @@ mod tests {
 
     #[test]
     fn two_panes_are_neighbours_across_their_line_and_nowhere_else() {
-        let beside = splits(&[(0, Vertical, 1)]);
+        let beside = splits(&[(0, Right, 1)]);
         assert_eq!(neighbours(&beside, 0), [None, None, None, Some(1)]);
         assert_eq!(neighbours(&beside, 1), [Some(0), None, None, None]);
 
-        let above = splits(&[(0, Horizontal, 1)]);
+        let above = splits(&[(0, Down, 1)]);
         assert_eq!(neighbours(&above, 0), [None, Some(1), None, None]);
         assert_eq!(neighbours(&above, 1), [None, None, Some(0), None]);
 
@@ -837,7 +913,7 @@ mod tests {
         // 0000|1111
         // 0000|----
         // 0000|2222
-        let splits = splits(&[(0, Vertical, 1), (1, Horizontal, 2)]);
+        let splits = splits(&[(0, Right, 1), (1, Down, 2)]);
         assert_eq!(neighbours(&splits, 0), [None, None, None, Some(1)]);
         assert_eq!(neighbours(&splits, 1), [Some(0), Some(2), None, None]);
         assert_eq!(neighbours(&splits, 2), [Some(0), None, Some(1), None]);
@@ -848,7 +924,7 @@ mod tests {
         // 0000|1111
         // ----|----
         // 2222|3333
-        let splits = splits(&[(0, Vertical, 1), (0, Horizontal, 2), (1, Horizontal, 3)]);
+        let splits = splits(&[(0, Right, 1), (0, Down, 2), (1, Down, 3)]);
         assert_eq!(neighbours(&splits, 0), [None, Some(2), None, Some(1)]);
         assert_eq!(neighbours(&splits, 1), [Some(0), Some(3), None, None]);
         assert_eq!(neighbours(&splits, 2), [None, None, Some(0), Some(3)]);
@@ -871,12 +947,7 @@ mod tests {
         // 00000|11|22
         // -----------
         // 33333|44444
-        let splits = splits(&[
-            (0, Horizontal, 3),
-            (0, Vertical, 1),
-            (1, Vertical, 2),
-            (3, Vertical, 4),
-        ]);
+        let splits = splits(&[(0, Down, 3), (0, Right, 1), (1, Right, 2), (3, Right, 4)]);
         assert_eq!(
             drawn(&splits, 11, 3),
             ["00000|11|22", "-----------", "33333|44444"]
@@ -898,11 +969,11 @@ mod tests {
         // ---|666
         // 444|666
         let splits = splits(&[
-            (0, Vertical, 5),
-            (0, Horizontal, 3),
-            (0, Horizontal, 2),
-            (3, Horizontal, 4),
-            (5, Horizontal, 6),
+            (0, Right, 5),
+            (0, Down, 3),
+            (0, Down, 2),
+            (3, Down, 4),
+            (5, Down, 6),
         ]);
         assert_eq!(
             drawn(&splits, 7, 7),
@@ -980,47 +1051,56 @@ mod tests {
     #[test]
     fn every_pane_has_a_cell_as_soon_as_the_grid_has_room() {
         // Half, a quarter and a quarter, were there room to follow that.
-        let wide_first = splits(&[(0, Vertical, 1), (1, Vertical, 2)]);
+        let wide_first = splits(&[(0, Right, 1), (1, Right, 2)]);
         assert_eq!(row(&wide_first, 5), "0|1|2");
         assert_eq!(row(&wide_first, 6), "00|1|2");
         assert_eq!(row(&wide_first, 7), "000|1|2");
         assert_eq!(row(&wide_first, 9), "0000|11|2");
 
-        let wide_last = splits(&[(0, Vertical, 2), (0, Vertical, 1)]);
+        let wide_last = splits(&[(0, Right, 2), (0, Right, 1)]);
         assert_eq!(row(&wide_last, 5), "0|1|2");
         assert_eq!(row(&wide_last, 6), "0|1|22");
         assert_eq!(row(&wide_last, 8), "00|1|222");
 
-        let stacked = splits(&[(0, Horizontal, 1), (1, Horizontal, 2)]);
+        let stacked = splits(&[(0, Down, 1), (1, Down, 2)]);
         assert_eq!(drawn(&stacked, 1, 5), ["0", "-", "1", "-", "2"]);
     }
 
     #[test]
     fn a_grid_without_room_leaves_out_the_panes_below_and_on_the_right() {
-        let wide_first = splits(&[(0, Vertical, 1), (1, Vertical, 2)]);
+        let wide_first = splits(&[(0, Right, 1), (1, Right, 2)]);
         assert_eq!(row(&wide_first, 4), "0|11");
         assert_eq!(row(&wide_first, 3), "0|1");
         assert_eq!(row(&wide_first, 2), "00");
         assert_eq!(row(&wide_first, 1), "0");
 
-        let wide_last = splits(&[(0, Vertical, 2), (0, Vertical, 1)]);
+        let wide_last = splits(&[(0, Right, 2), (0, Right, 1)]);
         assert_eq!(row(&wide_last, 4), "00|1");
         assert_eq!(row(&wide_last, 3), "0|1");
         assert_eq!(row(&wide_last, 2), "00");
         assert_eq!(row(&wide_last, 1), "0");
 
         // Too few rows on one side of a line are that side's alone.
-        let columns = splits(&[(0, Vertical, 1), (1, Horizontal, 2)]);
+        let columns = splits(&[(0, Right, 1), (1, Down, 2)]);
         assert_eq!(drawn(&columns, 3, 3), ["0|1", "0|-", "0|2"]);
         assert_eq!(drawn(&columns, 3, 2), ["0|1", "0|1"]);
         assert_eq!(drawn(&columns, 3, 1), ["0|1"]);
         assert_eq!(drawn(&columns, 2, 3), ["00", "00", "00"]);
+
+        // The pane left out is the one that was divided, where the new one
+        // was put on its left or above it.
+        let new_on_the_left = splits(&[(0, Left, 1)]);
+        assert_eq!(row(&new_on_the_left, 3), "1|0");
+        assert_eq!(row(&new_on_the_left, 2), "11");
+        let new_above = splits(&[(0, Up, 1)]);
+        assert_eq!(drawn(&new_above, 1, 3), ["1", "-", "0"]);
+        assert_eq!(drawn(&new_above, 1, 2), ["1", "1"]);
     }
 
     #[test]
     fn one_cell_shows_one_pane_of_six() {
         let mut six = five();
-        six.split(pane(2), Vertical, pane(5));
+        six.split(pane(2), Right, pane(5));
         let grid = Size::new(1, 1);
         let layout = six.layout(grid);
         assert_eq!(layout.panes, [(pane(0), Area::new(0, 0, 1, 1))]);
@@ -1046,14 +1126,14 @@ mod tests {
         }
     }
 
-    /// Up to `most` panes, numbered from 0, split off one another at random.
+    /// Up to `most` panes, numbered from 0, split off one another at random,
+    /// on any side.
     fn random(dice: &mut Dice, most: u64) -> Splits {
         let count = 1 + dice.roll(most) as u32;
         let mut splits = Splits::new(pane(0));
         for new in 1..count {
             let divided = dice.roll(u64::from(new)) as u32;
-            let axis = dice.pick(&[Horizontal, Vertical]);
-            splits.split(pane(divided), axis, pane(new));
+            splits.split(pane(divided), dice.pick(&WAYS), pane(new));
         }
         splits
     }

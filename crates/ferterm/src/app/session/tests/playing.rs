@@ -320,7 +320,7 @@ fn what_a_pane_that_plays_shows_can_be_picked_by_a_label() {
     play(&mut session, &shells, "lines");
     clipboard::set_text("").unwrap();
 
-    press(&mut session, "ctrl+shift+h");
+    press(&mut session, "ctrl+shift+f");
     assert_eq!(patches(&mut session), ["a"]);
     // While the labels are up the keys are theirs, also the player's own:
     // the one that would close the pane does not.
@@ -413,7 +413,7 @@ fn a_recording_of_another_size_than_the_pane_is_shown_as_far_as_it_fits() {
     // 19 are left to it.
     session.resize(Size::new(39, 10));
     assert_eq!(session.title(), format!("{PAUSED} 0:00/0:03 demo.cast"));
-    session.execute(Command::Split(Vertical));
+    session.execute(Command::Split(Right));
     press(&mut session, "ctrl+shift+space ctrl+w h i");
     assert_eq!(session.title(), cut);
     assert_eq!(

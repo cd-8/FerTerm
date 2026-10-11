@@ -3,6 +3,7 @@
 use ferterm_core::Size;
 
 use super::super::area::Area;
+use super::super::pane::PaneId;
 use super::super::strip::{Metrics, Part};
 
 /// The space left blank around the grid on a display at 100% scale, in
@@ -46,8 +47,12 @@ pub enum Target {
     Edge(Edge),
     /// A part of the strip along the top.
     Strip(Part),
-    /// Everything below the strip: the terminal and the space around it.
-    Terminal,
+    /// A pane: its cells, and the space around the grid where they are the
+    /// nearest cells.
+    Pane(PaneId),
+    /// What is left below the strip, which is no pane's: the cells of a
+    /// line between panes, and all of it where no pane is shown.
+    Between,
 }
 
 /// A rectangle of pixels of the window: `width` by `height` of them, the
@@ -269,7 +274,11 @@ impl Layout {
     /// window. A window that is `maximized` has no edges to resize it by.
     ///
     /// What is in the strip is the strip's to know: `strip` is asked what a
-    /// pixel is part of, and answers `None` for one that is below it.
+    /// pixel is part of, and answers `None` for one that is below it. Below
+    /// it are `panes`, each with the cells it has, which is its caller's to
+    /// know: a place there is the pane's whose cell it is in. The space
+    /// around the grid goes with the cell nearest to it, so that a pane at
+    /// the edge of the grid reaches as far as it looks to.
     ///
     /// Positions are as the windowing system reports the pointer: possibly
     /// between two pixels, and possibly outside the window.
@@ -279,6 +288,7 @@ impl Layout {
         y: f64,
         maximized: bool,
         strip: impl FnOnce(u32, u32) -> Option<Part>,
+        panes: impl IntoIterator<Item = (PaneId, Area)>,
     ) -> Option<Target> {
         // Phrased so that a position that is not a number is outside too.
         if !(x >= 0.0 && y >= 0.0) {
@@ -293,9 +303,28 @@ impl Layout {
         let edge = if maximized { None } else { self.edge_at(x, y) };
         let below_edges = || match strip(x, y) {
             Some(part) => Target::Strip(part),
-            None => Target::Terminal,
+            None => {
+                let (col, row) = self.cell_near(x, y);
+                let mut panes = panes.into_iter();
+                let pane = panes.find(|(_, area)| has(area, col, row));
+                pane.map_or(Target::Between, |(pane, _)| Target::Pane(pane))
+            }
         };
         Some(edge.map_or_else(below_edges, Target::Edge))
+    }
+
+    /// The cell of the grid that the pixel at (x, y) is in, as (column,
+    /// row), or the cell nearest to it if it is in none.
+    fn cell_near(&self, x: u32, y: u32) -> (u16, u16) {
+        let grid = self.grid_size();
+        // The grid has a cell each way, whatever the size of the window.
+        let along = |pixel: u32, origin: u32, cell: u32, cells: u16| {
+            let index = pixel.saturating_sub(origin) / cell;
+            index.min(u32::from(cells.saturating_sub(1))) as u16
+        };
+        let col = along(x, self.pad_sides, self.cell_width, grid.cols);
+        let row = along(y, self.above_grid(), self.cell_height, grid.rows);
+        (col, row)
     }
 
     /// The edge or corner that reaches the pixel at (x, y), which must be in
@@ -490,8 +519,21 @@ mod tests {
     /// has the button for a new tab, which starts 16 pixels from the left
     /// at 100% scale and is 32 wide.
     fn target(layout: &Layout, x: f64, y: f64, maximized: bool) -> Option<Target> {
+        target_among(layout, &[], x, y, maximized)
+    }
+
+    /// As `target`, with `panes` shown below the strip: the number of each
+    /// and the cells it has.
+    fn target_among(
+        layout: &Layout,
+        panes: &[(u32, Area)],
+        x: f64,
+        y: f64,
+        maximized: bool,
+    ) -> Option<Target> {
         let places = Places::new(layout.strip, layout.width, Contents::Title(0));
-        layout.target_at(x, y, maximized, |x, y| places.part_at(x, y))
+        let panes = panes.iter().map(|&(number, area)| (PaneId(number), area));
+        layout.target_at(x, y, maximized, |x, y| places.part_at(x, y), panes)
     }
 
     /// The layout of the smallest window for `grid` at `scale`, whose cells
@@ -818,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn a_place_is_an_edge_a_part_of_the_strip_or_the_terminal() {
+    fn a_place_is_an_edge_a_part_of_the_strip_or_below_it() {
         let layout = layout(800, 600);
         let at = |x: u32, y: u32| target(&layout, f64::from(x), f64::from(y), false);
         let button = |button| Some(Target::Strip(Part::Button(button)));
@@ -837,11 +879,77 @@ mod tests {
         // And whatever else the strip says it has.
         assert_eq!(at(20, 31), button(Button::NewTab));
 
-        // Below the strip everything is the terminal, the space around the
-        // cells included.
-        assert_eq!(at(400, 32), Some(Target::Terminal));
-        assert_eq!(at(6, 300), Some(Target::Terminal));
-        assert_eq!(at(794, 594), Some(Target::Terminal));
+        // Below the strip everything is the panes', the space around the
+        // cells included, and nobody's where there is no pane.
+        assert_eq!(at(400, 32), Some(Target::Between));
+        assert_eq!(at(6, 300), Some(Target::Between));
+        assert_eq!(at(794, 594), Some(Target::Between));
+    }
+
+    #[test]
+    fn a_place_below_the_strip_is_the_panes_whose_cell_it_is_in() {
+        // A grid of 100 by 30 cells from (8, 38) to (908, 608), with eight
+        // pixels over on the right and eighteen at the bottom: a pane on
+        // the left, two on the right, and the cells of the lines between.
+        let layout = layout(924, 630);
+        assert_eq!(layout.grid_size(), Size::new(100, 30));
+        let panes = [
+            (0, Area::new(0, 0, 49, 30)),
+            (1, Area::new(50, 0, 50, 14)),
+            (2, Area::new(50, 15, 50, 15)),
+        ];
+        let among = |x: u32, y: u32, maximized: bool| {
+            target_among(&layout, &panes, f64::from(x), f64::from(y), maximized)
+        };
+        let at = |x: u32, y: u32| among(x, y, false);
+        let pane = |number: u32| Some(Target::Pane(PaneId(number)));
+
+        // The first pixel of each pane's cells, and the last.
+        assert_eq!((at(8, 38), at(448, 607)), (pane(0), pane(0)));
+        assert_eq!((at(458, 38), at(907, 303)), (pane(1), pane(1)));
+        assert_eq!((at(458, 323), at(907, 607)), (pane(2), pane(2)));
+        // The cells between them are no pane's, from edge to edge of each
+        // and not only where its line is drawn.
+        for (x, y) in [(449, 38), (457, 607), (453, 313), (458, 304), (907, 322)] {
+            assert_eq!(at(x, y), Some(Target::Between), "({x}, {y})");
+        }
+
+        // The space around the grid goes with the cell nearest to it: below
+        // the strip, beside the first column, and past the last column and
+        // the last row, as far as the edges of the window reach in.
+        assert_eq!((at(200, 32), at(600, 37)), (pane(0), pane(1)));
+        assert_eq!((at(5, 38), at(7, 607)), (pane(0), pane(0)));
+        assert_eq!((at(908, 100), at(918, 400)), (pane(1), pane(2)));
+        assert_eq!((at(200, 608), at(600, 624)), (pane(0), pane(2)));
+        assert_eq!(at(918, 624), pane(2));
+        assert_eq!(at(453, 620), Some(Target::Between));
+        assert_eq!(at(915, 313), Some(Target::Between));
+        assert_eq!(at(4, 300), Some(Target::Edge(Edge::Left)));
+        assert_eq!(at(200, 625), Some(Target::Edge(Edge::Bottom)));
+        // Which is the very corner in a window without edges.
+        assert_eq!(among(0, 32, true), pane(0));
+        assert_eq!(among(923, 629, true), pane(2));
+        // The strip stays the strip's.
+        assert_eq!(at(400, 31), Some(Target::Strip(Part::Grip)));
+
+        // Of panes that are given the same cell, the first has it, and one
+        // without cells has none.
+        let odd = [
+            (5, Area::new(0, 0, 0, 30)),
+            (6, Area::new(0, 0, 10, 10)),
+            (7, Area::new(0, 0, 100, 30)),
+        ];
+        let at = |x: f64, y: f64| target_among(&layout, &odd, x, y, false);
+        assert_eq!(at(8.0, 38.0), pane(6));
+        assert_eq!(at(98.5, 228.9), pane(7));
+
+        // In a window too small for a cell, the one cell there is said to
+        // be has all that is below the strip.
+        let tiny = self::layout(24, 60);
+        let alone = [(9, Area::new(0, 0, 1, 1))];
+        for (x, y) in [(0.0, 32.0), (12.0, 45.0), (23.0, 59.0)] {
+            assert_eq!(target_among(&tiny, &alone, x, y, true), pane(9));
+        }
     }
 
     #[test]
@@ -855,13 +963,13 @@ mod tests {
         assert_eq!(at(400, 5), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(400, 599), edge(Edge::Bottom));
         assert_eq!(at(400, 595), edge(Edge::Bottom));
-        assert_eq!(at(400, 594), Some(Target::Terminal));
+        assert_eq!(at(400, 594), Some(Target::Between));
         assert_eq!(at(0, 300), edge(Edge::Left));
         assert_eq!(at(4, 300), edge(Edge::Left));
-        assert_eq!(at(5, 300), Some(Target::Terminal));
+        assert_eq!(at(5, 300), Some(Target::Between));
         assert_eq!(at(799, 300), edge(Edge::Right));
         assert_eq!(at(795, 300), edge(Edge::Right));
-        assert_eq!(at(794, 300), Some(Target::Terminal));
+        assert_eq!(at(794, 300), Some(Target::Between));
 
         // A corner goes twelve pixels along each of its two edges.
         assert_eq!(at(0, 0), edge(Edge::TopLeft));
@@ -893,8 +1001,8 @@ mod tests {
         assert_eq!(at(730, 0), button(Button::Maximize));
         assert_eq!(at(0, 0), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(400, 0), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(0, 300), Some(Target::Terminal));
-        assert_eq!(at(799, 599), Some(Target::Terminal));
+        assert_eq!(at(0, 300), Some(Target::Between));
+        assert_eq!(at(799, 599), Some(Target::Between));
     }
 
     #[test]
@@ -907,7 +1015,7 @@ mod tests {
         assert_eq!(at(24, 9), Some(Target::Edge(Edge::Top)));
         // The strip is 64 pixels tall there, and a button 92 wide.
         assert_eq!(at(800, 63), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(800, 64), Some(Target::Terminal));
+        assert_eq!(at(800, 64), Some(Target::Between));
         let button = |button| Some(Target::Strip(Part::Button(button)));
         assert_eq!(at(1600 - 93, 30), button(Button::Maximize));
         assert_eq!(at(1600 - 92, 30), button(Button::Close));

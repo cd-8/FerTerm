@@ -175,6 +175,7 @@ fn the_bindings_the_example_shows_are_read_without_a_warning() {
     assert_eq!(
         shown,
         [
+            ("alt+h", None),
             ("Z Z", None),
             ("ctrl+shift+t", Some("new_tab")),
             ("ctrl+w z", Some("close_pane")),

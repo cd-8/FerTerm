@@ -276,6 +276,14 @@ mod tests {
             character("X", "x", ALT | SHIFT),
             key(Key::Char('X'), Mods::ALT | Mods::SHIFT)
         );
+        // Windows sends a key pressed with Alt as a system key and its
+        // character as a system character. winit makes one press of the
+        // two, which is the chord a binding is written as.
+        assert_eq!(binding(character("h", "h", ALT)), press("alt+h"));
+        assert_eq!(
+            binding(character("H", "h", ALT | SHIFT)),
+            press("alt+shift+h")
+        );
     }
 
     #[test]
@@ -293,6 +301,7 @@ mod tests {
         assert_eq!(character("C", "c", CTRL), key(Key::Char('c'), Mods::CTRL));
         assert_eq!(binding(character("C", "c", CTRL)), press("ctrl+c"));
         assert_eq!(character("X", "x", ALT), key(Key::Char('x'), Mods::ALT));
+        assert_eq!(binding(character("L", "l", ALT)), press("alt+l"));
 
         // With Caps Lock on, Shift gives the small letter. The chord is still
         // the one with Shift in it.

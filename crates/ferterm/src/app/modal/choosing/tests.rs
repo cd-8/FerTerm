@@ -8,15 +8,15 @@ use crate::app::frame::tests::{
     MARK, Screen, all, background, cell, draw, frame_of, highlight_color, mark_everything,
     repainted_rows, row as row_pixels, rows_rect,
 };
-use crate::command::{Axis, Mode};
+use crate::command::{Direction, Mode};
 use crate::input::Keymap;
 
 const NO_MODS: Mods = Mods::empty();
 
 /// The widths the two columns have for the built-in bindings of normal
-/// mode: those of `scroll_half_page_down` and of `ctrl+w c, ctrl+w q`.
+/// mode: those of `scroll_half_page_down` and of `ctrl+shift+j, ctrl+w s`.
 const NAME: usize = 21;
-const KEYS: usize = 18;
+const KEYS: usize = 22;
 
 /// The built-in bindings of `mode`.
 fn bindings(mode: Mode) -> Vec<(String, Command)> {
@@ -127,7 +127,7 @@ fn the_palette_opens_on_the_first_commands_with_nothing_typed() {
             row(
                 "enter_normal",
                 "",
-                "Go to normal mode, to move over screen and scrollback"
+                "Go to normal mode to move over screen and scrollback"
             ),
             row(
                 "enter_visual",
@@ -187,13 +187,13 @@ fn the_columns_are_as_wide_as_the_longest_name_and_the_longest_keys() {
     type_text(&mut choosing, "scroll_half_page_down");
     assert_eq!(
         listed(&mut choosing, &terminal)[1],
-        " scroll_half_page_down  ctrl+d              Scroll half a page towards newer output"
+        " scroll_half_page_down  ctrl+d                  Scroll half a page towards newer output"
     );
     let (mut choosing, terminal) = open(120, 30);
-    type_text(&mut choosing, "close_pane");
+    type_text(&mut choosing, "split_down");
     assert_eq!(
         listed(&mut choosing, &terminal)[1],
-        " close_pane             ctrl+w c, ctrl+w q  Close the focused pane and end its shell"
+        " split_down             ctrl+shift+j, ctrl+w s  Split the pane in two, the new one below"
     );
 }
 
@@ -215,7 +215,7 @@ fn the_keys_of_a_command_are_those_of_the_mode_the_palette_was_opened_from() {
     assert_eq!(keys_of(Mode::Insert, "enter_normal"), "ctrl+shift+space");
     assert_eq!(keys_of(Mode::Visual, "enter_normal"), "v, esc");
     assert_eq!(keys_of(Mode::Normal, "command_palette"), "ctrl+shift+p, :");
-    assert_eq!(keys_of(Mode::Insert, "hint_copy"), "ctrl+shift+h");
+    assert_eq!(keys_of(Mode::Insert, "hint_copy"), "ctrl+shift+f");
     assert_eq!(keys_of(Mode::Normal, "hint_copy"), "f");
 
     // With no keys at all there is no column for them.
@@ -372,55 +372,55 @@ fn what_the_palette_shows_is_put_over_what_the_mode_beneath_it_shows() {
 
 #[test]
 fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name() {
-    // The row of `close_pane`: the name column of 21 cells after a blank,
-    // then the keys, which are 18 cells, then what it does, which is 40.
+    // The row of `split_down`: the name column of 21 cells after a blank,
+    // then the keys, which are 22 cells, then what it does, which is 40.
     let row_at = |cols: u16| -> String {
         let (mut choosing, terminal) = open(cols, 4);
-        type_text(&mut choosing, "close_pane");
+        type_text(&mut choosing, "split_down");
         let overlay = shown(&mut choosing, &terminal);
         let cells = cells(&overlay, 1);
         assert_eq!(cells.len(), usize::from(cols), "at {cols} columns");
         rows(&overlay)[1].clone()
     };
-    let name = " close_pane";
-    let keys = "ctrl+w c, ctrl+w q";
+    let name = " split_down";
+    let keys = "ctrl+shift+j, ctrl+w s";
     let whole = row(
-        "close_pane",
+        "split_down",
         keys,
-        "Close the focused pane and end its shell",
+        "Split the pane in two, the new one below",
     );
-    assert_eq!(whole.chars().count(), 84);
+    assert_eq!(whole.chars().count(), 88);
     assert_eq!(row_at(120), whole);
-    assert_eq!(row_at(84), whole);
+    assert_eq!(row_at(88), whole);
     // A cell short: the description ends in an ellipsis.
     let cut = row(
-        "close_pane",
+        "split_down",
         keys,
-        "Close the focused pane and end its she\u{2026}",
+        "Split the pane in two, the new one bel\u{2026}",
     );
-    assert_eq!(row_at(83), cut);
+    assert_eq!(row_at(87), cut);
     assert_eq!(
-        row_at(60),
-        row("close_pane", keys, "Close the focus\u{2026}")
+        row_at(65),
+        row("split_down", keys, "Split the pane i\u{2026}")
     );
     // Four cells are the fewest a description is shown in.
-    assert_eq!(row_at(48), row("close_pane", keys, "Clo\u{2026}"));
-    let without = format!(" {:<NAME$}  {keys}", "close_pane");
-    for cols in [47, 45, 42] {
+    assert_eq!(row_at(52), row("split_down", keys, "Spl\u{2026}"));
+    let without = format!(" {:<NAME$}  {keys}", "split_down");
+    for cols in [51, 49, 46] {
         assert_eq!(row_at(cols), without, "at {cols} columns");
     }
     // Then the keys are cut short, down to four cells, and go.
     assert_eq!(
-        row_at(41),
-        format!(" {:<NAME$}  ctrl+w c, ctrl+w\u{2026}", "close_pane")
+        row_at(45),
+        format!(" {:<NAME$}  ctrl+shift+j, ctrl+w\u{2026}", "split_down")
     );
-    assert_eq!(row_at(28), format!(" {:<NAME$}  ctr\u{2026}", "close_pane"));
+    assert_eq!(row_at(28), format!(" {:<NAME$}  ctr\u{2026}", "split_down"));
     for cols in [27, 24, 22, 12, 11] {
         assert_eq!(row_at(cols), name, "at {cols} columns");
     }
     // And at last the name is.
-    assert_eq!(row_at(10), " close_pa\u{2026}");
-    assert_eq!(row_at(3), " c\u{2026}");
+    assert_eq!(row_at(10), " split_do\u{2026}");
+    assert_eq!(row_at(3), " s\u{2026}");
     assert_eq!(row_at(2), " \u{2026}");
     assert_eq!(row_at(1), "");
 
@@ -521,10 +521,10 @@ fn enter_has_the_selected_command_run() {
         press(&mut choosing, Key::Enter),
         Outcome::Run(Command::EnterMode(Mode::Insert))
     );
-    type_text(&mut choosing, "horiz");
+    type_text(&mut choosing, "splitu");
     assert_eq!(
         press(&mut choosing, Key::Enter),
-        Outcome::Run(Command::Split(Axis::Horizontal))
+        Outcome::Run(Command::Split(Direction::Up))
     );
 }
 
@@ -717,35 +717,35 @@ fn the_palette_is_drawn_on_its_rows_alone_and_a_key_repaints_what_it_changed() {
     assert!(all(&cell(&frame, 0, 2), chosen_row));
 
     // A character repaints what is typed and the rows of the list, and
-    // leaves the rows below the list alone. Two commands have `split_` in
-    // them: the rows below those two are the shell's again.
-    type_text(&mut choosing, "split_");
-    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 2);
+    // leaves the rows below the list alone. Four commands have `focus_`
+    // in them: the rows below those four are the shell's again.
+    type_text(&mut choosing, "focus_");
+    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 4);
     mark_everything(&mut frame);
     draw_list(&mut frame, &mut terminal, &mut choosing);
     assert_eq!(repainted_rows(&frame), (0..11).collect::<Vec<u32>>());
     let as_before = |row: &u32| row_pixels(&frame, *row) == row_in(&before, &frame, *row);
     assert_eq!(
         (0..11).filter(as_before).collect::<Vec<u32>>(),
-        (3..11).collect::<Vec<u32>>()
+        (5..11).collect::<Vec<u32>>()
     );
-    // One character more, with the same two commands found: what is
+    // One character more, with the same four commands found: what is
     // typed is painted again, and the rows where another character is
     // set apart, and not one row below the list.
-    type_text(&mut choosing, "t");
-    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 2);
+    type_text(&mut choosing, "p");
+    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 4);
     mark_everything(&mut frame);
     draw_list(&mut frame, &mut terminal, &mut choosing);
     let repainted = repainted_rows(&frame);
     assert!(
-        repainted.contains(&0) && repainted.iter().all(|&row| row < 3),
+        repainted.contains(&0) && repainted.iter().all(|&row| row < 5),
         "{repainted:?}"
     );
 
     // Closed, it leaves the rows it had as they were before it.
     mark_everything(&mut frame);
     draw(&mut frame, &mut terminal, &Overlay::default());
-    assert_eq!(repainted_rows(&frame), [0, 1, 2]);
+    assert_eq!(repainted_rows(&frame), [0, 1, 2, 3, 4]);
     let as_before = |(now, then): (&u32, &u32)| *now == MARK || now == then;
     assert!(frame.pixels.iter().zip(&before).all(as_before));
 }
@@ -783,10 +783,10 @@ fn the_palette_is_drawn_in_a_pane_too_small_for_most_of_it() {
         press(&mut choosing, Key::Down);
         type_text(&mut choosing, "plit");
         draw_list(&mut frame, &mut terminal, &mut choosing);
-        // Of the two it is found in alike, the one with the shorter name.
+        // Of the four it is found in alike, the one with the shortest name.
         assert_eq!(
             press(&mut choosing, Key::Enter),
-            Outcome::Run(Command::Split(Axis::Vertical))
+            Outcome::Run(Command::Split(Direction::Up))
         );
     }
 }

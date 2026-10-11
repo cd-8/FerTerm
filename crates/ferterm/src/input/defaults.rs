@@ -20,11 +20,13 @@ const ANY: &[Mode] = &[Mode::Insert, Mode::Normal, Mode::Visual];
 #[rustfmt::skip]
 const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // Insert mode leaves the keyboard to the shell. It takes only chords that
-    // no terminal program expects to receive, so in particular not `esc`.
+    // no terminal program expects to receive, so in particular not `esc`,
+    // and the four that go from pane to pane further down.
     (INSERT, "ctrl+shift+space", "enter_normal"),
     (INSERT, "ctrl+shift+c",     "copy"),
     (INSERT, "ctrl+shift+v",     "paste"),
-    (INSERT, "ctrl+shift+h",     "hint_copy"),
+    // Hints: the `f` that they have in normal mode, and `o` for opening.
+    (INSERT, "ctrl+shift+f",     "hint_copy"),
     (INSERT, "ctrl+shift+o",     "hint_open"),
     // A recording is started with a shell in front of one, about to do what
     // is to be recorded there.
@@ -35,6 +37,21 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (ANY,    "ctrl+0",           "reset_font_size"),
     // The way to every other command, so it is the same keys everywhere.
     (ANY,    "ctrl+shift+p",     "command_palette"),
+
+    // Panes, from whatever mode the keyboard is in: a new one on the side
+    // that vim's `h`, `j`, `k` and `l` lead to.
+    (ANY,    "ctrl+shift+h",     "split_left"),
+    (ANY,    "ctrl+shift+j",     "split_down"),
+    (ANY,    "ctrl+shift+k",     "split_up"),
+    (ANY,    "ctrl+shift+l",     "split_right"),
+    // And the focus to the pane on that side. Of all the chords of insert
+    // mode, these four are the ones that a program in the shell may have a
+    // use for: going from pane to pane is worth them, and a user who thinks
+    // otherwise unbinds them.
+    (ANY,    "alt+h",            "focus_pane_left"),
+    (ANY,    "alt+j",            "focus_pane_down"),
+    (ANY,    "alt+k",            "focus_pane_up"),
+    (ANY,    "alt+l",            "focus_pane_right"),
 
     // Modes.
     (NORMAL, "i",                "enter_insert"),
@@ -101,8 +118,8 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (CURSOR, ":",                "command_palette"),
 
     // Panes, behind `ctrl+w` as in vim.
-    (NORMAL, "ctrl+w s",         "split_horizontal"),
-    (NORMAL, "ctrl+w v",         "split_vertical"),
+    (NORMAL, "ctrl+w s",         "split_down"),
+    (NORMAL, "ctrl+w v",         "split_right"),
     (NORMAL, "ctrl+w h",         "focus_pane_left"),
     (NORMAL, "ctrl+w j",         "focus_pane_down"),
     (NORMAL, "ctrl+w k",         "focus_pane_up"),
@@ -146,7 +163,7 @@ mod tests {
     use super::super::keymap::Outcome;
     use super::super::press::{KeyPress, parse_sequence};
     use super::*;
-    use crate::command::{Axis, Direction, HintAction, Motion, ScrollAmount};
+    use crate::command::{Direction, HintAction, Motion, ScrollAmount};
     use ferterm_core::{Key, Mods};
     use std::collections::HashSet;
 
@@ -189,6 +206,22 @@ mod tests {
 
     const HINT_COPY: Command = Command::Hint(HintAction::Copy);
     const HINT_OPEN: Command = Command::Hint(HintAction::Open);
+
+    /// The chords that split a pane, which are the same in every mode.
+    const SPLITS: &[(&str, Command)] = &[
+        ("ctrl+shift+h", Command::Split(Direction::Left)),
+        ("ctrl+shift+j", Command::Split(Direction::Down)),
+        ("ctrl+shift+k", Command::Split(Direction::Up)),
+        ("ctrl+shift+l", Command::Split(Direction::Right)),
+    ];
+
+    /// The chords that move the focus to another pane, in every mode too.
+    const FOCUS: &[(&str, Command)] = &[
+        ("alt+h", Command::FocusPane(Direction::Left)),
+        ("alt+j", Command::FocusPane(Direction::Down)),
+        ("alt+k", Command::FocusPane(Direction::Up)),
+        ("alt+l", Command::FocusPane(Direction::Right)),
+    ];
 
     /// Types a key sequence and returns the outcome of its last press, having
     /// checked that the presses before it were swallowed.
@@ -258,8 +291,16 @@ mod tests {
             (KeyPress::new(Key::Char(' '), ctrl_shift), TO_NORMAL),
             (KeyPress::new(Key::Char('C'), ctrl_shift), Command::Copy),
             (KeyPress::new(Key::Char('V'), ctrl_shift), Command::Paste),
-            (KeyPress::new(Key::Char('H'), ctrl_shift), HINT_COPY),
+            (KeyPress::new(Key::Char('F'), ctrl_shift), HINT_COPY),
             (KeyPress::new(Key::Char('O'), ctrl_shift), HINT_OPEN),
+            (KeyPress::new(Key::Char('H'), ctrl_shift), SPLITS[0].1),
+            (KeyPress::new(Key::Char('J'), ctrl_shift), SPLITS[1].1),
+            (KeyPress::new(Key::Char('K'), ctrl_shift), SPLITS[2].1),
+            (KeyPress::new(Key::Char('L'), ctrl_shift), SPLITS[3].1),
+            (KeyPress::new(Key::Char('h'), Mods::ALT), FOCUS[0].1),
+            (KeyPress::new(Key::Char('j'), Mods::ALT), FOCUS[1].1),
+            (KeyPress::new(Key::Char('k'), Mods::ALT), FOCUS[2].1),
+            (KeyPress::new(Key::Char('l'), Mods::ALT), FOCUS[3].1),
             (
                 KeyPress::new(Key::Char('R'), ctrl_shift),
                 Command::ToggleRecording,
@@ -321,23 +362,26 @@ mod tests {
         );
     }
 
-    /// Every key under every set of modifiers: only the ten chords are
-    /// taken.
+    /// Every key under every set of modifiers: only the eighteen chords
+    /// are taken.
     #[test]
     fn insert_mode_binds_nothing_else() {
         let taken: Vec<(KeyPress, Command)> = [
             ("ctrl+shift+space", TO_NORMAL),
             ("ctrl+shift+c", Command::Copy),
             ("ctrl+shift+v", Command::Paste),
-            ("ctrl+shift+h", HINT_COPY),
+            ("ctrl+shift+f", HINT_COPY),
             ("ctrl+shift+o", HINT_OPEN),
             ("ctrl+shift+r", Command::ToggleRecording),
             ("ctrl+shift+p", Command::Palette),
         ]
         .iter()
         .chain(FONT_SIZE)
+        .chain(SPLITS)
+        .chain(FOCUS)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
+        assert_eq!(taken.len(), 18);
 
         let named = [
             Key::Enter,
@@ -375,9 +419,8 @@ mod tests {
             }
         }
         // Each chord is met once per state of Shift where Shift is dropped
-        // (`C`, `V`, `H`, `O`, `R`, `P`, `=`, `-`, `0`) and once where it
-        // is kept (space).
-        assert_eq!(commands, 9 * 2 + 1);
+        // (the letters, `=`, `-`, `0`) and once where it is kept (space).
+        assert_eq!(commands, 17 * 2 + 1);
     }
 
     #[test]
@@ -476,8 +519,8 @@ mod tests {
         assert_bound(
             Mode::Normal,
             &[
-                ("ctrl+w s", Command::Split(Axis::Horizontal)),
-                ("ctrl+w v", Command::Split(Axis::Vertical)),
+                ("ctrl+w s", Command::Split(Direction::Down)),
+                ("ctrl+w v", Command::Split(Direction::Right)),
                 ("ctrl+w h", Command::FocusPane(Direction::Left)),
                 ("ctrl+w j", Command::FocusPane(Direction::Down)),
                 ("ctrl+w k", Command::FocusPane(Direction::Up)),
@@ -507,10 +550,36 @@ mod tests {
                 "enter",
                 "ctrl+c",
                 "ctrl+shift+c",
-                "ctrl+shift+h",
+                "ctrl+shift+f",
                 "ctrl+shift+o",
             ],
         );
+    }
+
+    /// A pane is split where one is, which is in any mode: the chords are
+    /// not the shell's to begin with, and nothing else has them.
+    #[test]
+    fn a_pane_is_split_to_any_side_by_the_same_chords_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, SPLITS);
+        }
+        // Without Shift the letters are the shell's, as its backspace, its
+        // new line and the keys that cut a line short and clear the screen.
+        assert_unbound(Mode::Insert, &["ctrl+h", "ctrl+j", "ctrl+k", "ctrl+l"]);
+    }
+
+    /// The focus goes from pane to pane in any mode as well, also in the
+    /// one that leaves the keyboard to the shell.
+    #[test]
+    fn the_focus_goes_to_a_neighbour_by_the_same_chords_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, FOCUS);
+        }
+        // No other Alt chord is taken from the shell, and not these four
+        // under another modifier.
+        let others = ["alt+b", "alt+f", "alt+d", "alt+.", "alt+enter", "alt+left"];
+        assert_unbound(Mode::Insert, &others);
+        assert_unbound(Mode::Insert, &["alt+shift+h", "ctrl+alt+j", "alt+super+l"]);
     }
 
     #[test]

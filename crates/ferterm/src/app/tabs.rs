@@ -53,7 +53,7 @@ use ferterm_core::Size;
 use self::splits::Splits;
 use super::area::Area;
 use super::pane::PaneId;
-use crate::command::{Axis, Direction};
+use crate::command::Direction;
 
 /// The tabs of a window, the panes in each of them, and where the focus is.
 ///
@@ -95,6 +95,10 @@ pub struct Change {
     /// The pane that joined the model and has no shell yet: the one the
     /// operation was given.
     pub opened: Option<PaneId>,
+    /// The pane that was divided to make room for the one that opened, with
+    /// which it now shares the cells it had. `None` if no pane opened, or
+    /// one opened in a tab of its own.
+    pub divided: Option<PaneId>,
     /// The panes that left the model, whose shells are to be ended.
     pub closed: Vec<PaneId>,
     /// [`Tabs::layout`] may answer differently than before: another tab is
@@ -108,6 +112,7 @@ impl Change {
     /// Nothing changed.
     pub const NONE: Change = Change {
         opened: None,
+        divided: None,
         closed: Vec::new(),
         layout: false,
         focus: false,
@@ -116,6 +121,7 @@ impl Change {
     /// Other panes are on show than before, and another has the focus.
     const SHOWN: Change = Change {
         opened: None,
+        divided: None,
         closed: Vec::new(),
         layout: true,
         focus: true,
@@ -131,35 +137,36 @@ impl Tabs {
         }
     }
 
-    /// Divides the focused pane in two and puts `new` in the second half,
-    /// where it gets the focus, as in tmux.
+    /// Divides the focused pane in two and puts `new` in the half that lies
+    /// in `direction`, where it gets the focus, as in tmux: on the left or
+    /// on the right of a line down the pane, or above or below a line
+    /// across it. The pane that is divided keeps the other half, and the
+    /// [`Change`] names it. No other pane gets other cells for it, unless
+    /// the grid is so small that a pane would be left without any:
+    /// [`Layout`] has the rules.
     ///
-    /// `axis` is the way the line between the two halves runs, which is
-    /// what it is for `Command::Split` and in vim: `Axis::Horizontal` puts
-    /// `new` below (vim's `ctrl+w s`) and `Axis::Vertical` puts it on the
-    /// right (`ctrl+w v`). The pane that is divided keeps the half above or
-    /// on the left. No other pane gets other cells for it, unless the grid
-    /// is so small that a pane would be left without any: [`Layout`] has
-    /// the rules.
-    ///
-    /// A split is made whatever the size of the window. An owner that does
-    /// not want a pane which the [`Layout`] then has no room for can close
-    /// `new` again, which puts everything back as it was.
+    /// A split is made whatever the size of the window. In a grid too
+    /// small for the two halves, the [`Layout`] has room for the one above
+    /// or on the left alone, whichever of the two panes that is. An owner
+    /// that does not want such a split can close `new` again, which puts
+    /// everything back as it was.
     ///
     /// An empty model has no pane to divide, and `new` gets a tab of its
     /// own as it does from [`Tabs::new_tab`]. A `new` that is held already
     /// is not added a second time: nothing changes.
-    pub fn split(&mut self, axis: Axis, new: PaneId) -> Change {
+    pub fn split(&mut self, direction: Direction, new: PaneId) -> Change {
         if self.tab_of(new).is_some() {
             return Change::NONE;
         }
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return self.new_tab(new);
         };
-        tab.splits.split(tab.focused, axis, new);
+        let divided = tab.focused;
+        tab.splits.split(divided, direction, new);
         tab.focused = new;
         Change {
             opened: Some(new),
+            divided: Some(divided),
             ..Change::SHOWN
         }
     }
@@ -194,10 +201,10 @@ impl Tabs {
             }
         }
         Change {
-            opened: None,
             closed: vec![pane],
             layout: shown,
             focus: shown && had_focus,
+            ..Change::NONE
         }
     }
 
@@ -224,6 +231,24 @@ impl Tabs {
             return Change::NONE;
         };
         tab.focused = neighbour;
+        Change {
+            focus: true,
+            ..Change::NONE
+        }
+    }
+
+    /// Moves the focus to `pane`, wherever in the active tab it is: the
+    /// pane that is pointed at. Does nothing if `pane` has the focus
+    /// already or is not a pane of the active tab. The focus of a tab that
+    /// is not on show is not changed this way, nor is that tab shown.
+    pub fn focus(&mut self, pane: PaneId) -> Change {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Change::NONE;
+        };
+        if tab.focused == pane || !tab.splits.holds(pane) {
+            return Change::NONE;
+        }
+        tab.focused = pane;
         Change {
             focus: true,
             ..Change::NONE
@@ -402,6 +427,16 @@ pub struct Separator {
     pub axis: Axis,
 }
 
+/// The way the line between the two sides of a split runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    /// Across: one side is above the line and the other below it.
+    Horizontal,
+    /// Down: one side is on the left of the line and the other on its
+    /// right.
+    Vertical,
+}
+
 /// What the tests of this module and of its parts start from.
 #[cfg(test)]
 mod testing {
@@ -494,9 +529,9 @@ mod testing {
 
 #[cfg(test)]
 mod tests {
+    use super::Axis::{Horizontal, Vertical};
     use super::testing::{Dice, EXACT, beside, picture};
     use super::*;
-    use crate::command::Axis::{Horizontal, Vertical};
     use crate::command::Command;
     use crate::command::Direction::{Down, Left, Right, Up};
 
@@ -506,6 +541,9 @@ mod tests {
     /// What going to another tab changes.
     const SHOWN: Change = Change::SHOWN;
 
+    /// The four directions, in the order of the keys `h`, `j`, `k` and `l`.
+    const WAYS: [Direction; 4] = [Left, Down, Up, Right];
+
     fn pane(number: u32) -> PaneId {
         PaneId(number)
     }
@@ -514,7 +552,7 @@ mod tests {
         numbers.map(pane)
     }
 
-    /// What adding pane `number` changes.
+    /// What adding pane `number` in a tab of its own changes.
     fn opened(number: u32) -> Change {
         Change {
             opened: Some(pane(number)),
@@ -522,14 +560,27 @@ mod tests {
         }
     }
 
+    /// Divides the focused pane with pane `number` on the side that lies
+    /// in `direction`, and checks that the change says so.
+    fn split(tabs: &mut Tabs, direction: Direction, number: u32) {
+        let divided = tabs.focused();
+        assert!(divided.is_some(), "no pane to divide");
+        let change = tabs.split(direction, pane(number));
+        let expected = Change {
+            divided,
+            ..opened(number)
+        };
+        assert_eq!(change, expected, "{direction:?} of {divided:?}");
+    }
+
     /// What closing the panes `numbers` changes, given whether they were on
     /// show and whether the pane the keyboard was for is among them.
     fn closed(numbers: &[u32], layout: bool, focus: bool) -> Change {
         Change {
-            opened: None,
             closed: numbers.iter().copied().map(pane).collect(),
             layout,
             focus,
+            ..Change::NONE
         }
     }
 
@@ -576,8 +627,8 @@ mod tests {
     /// ```
     fn three() -> Tabs {
         let mut tabs = Tabs::new(pane(0));
-        assert_eq!(tabs.split(Vertical, pane(1)), opened(1));
-        assert_eq!(tabs.split(Horizontal, pane(2)), opened(2));
+        split(&mut tabs, Right, 1);
+        split(&mut tabs, Down, 2);
         tabs
     }
 
@@ -594,8 +645,8 @@ mod tests {
     fn five_in_three_tabs() -> Tabs {
         let mut tabs = Tabs::new(pane(0));
         assert_eq!(tabs.new_tab(pane(1)), opened(1));
-        assert_eq!(tabs.split(Vertical, pane(2)), opened(2));
-        assert_eq!(tabs.split(Horizontal, pane(3)), opened(3));
+        split(&mut tabs, Right, 2);
+        split(&mut tabs, Down, 3);
         assert_eq!(tabs.new_tab(pane(4)), opened(4));
         tabs
     }
@@ -620,12 +671,12 @@ mod tests {
     #[test]
     fn a_split_puts_the_new_pane_beside_or_below_and_gives_it_the_focus() {
         let mut tabs = Tabs::new(pane(0));
-        assert_eq!(tabs.split(Vertical, pane(1)), opened(1));
+        split(&mut tabs, Right, 1);
         assert_eq!(focused(&tabs), Some(1));
         assert_eq!(drawn(&tabs), ["0000|1111"; 5]);
 
         // The pane with the focus is the one divided next.
-        assert_eq!(tabs.split(Horizontal, pane(2)), opened(2));
+        split(&mut tabs, Down, 2);
         assert_eq!(focused(&tabs), Some(2));
         assert_eq!(
             drawn(&tabs),
@@ -642,10 +693,39 @@ mod tests {
     }
 
     #[test]
+    fn a_split_puts_the_new_pane_on_the_left_or_above_as_well() {
+        let mut tabs = Tabs::new(pane(0));
+        split(&mut tabs, Left, 1);
+        assert_eq!(focused(&tabs), Some(1));
+        assert_eq!(drawn(&tabs), ["1111|0000"; 5]);
+
+        // It is the new pane again that is divided next, and the one it
+        // was split off stays where it is.
+        split(&mut tabs, Up, 2);
+        assert_eq!(focused(&tabs), Some(2));
+        assert_eq!(
+            drawn(&tabs),
+            [
+                "2222|0000",
+                "2222|0000",
+                "----|0000",
+                "1111|0000",
+                "1111|0000"
+            ]
+        );
+        // A pane is listed before the one below it or on its right.
+        assert_eq!(tabs.panes(), panes([2, 1, 0]));
+        // The focus finds each of them where it lies.
+        assert_eq!(go(&mut tabs, Down), Some(1));
+        assert_eq!(go(&mut tabs, Right), Some(0));
+        assert_eq!(go(&mut tabs, Left), Some(2));
+    }
+
+    #[test]
     fn a_split_divides_the_focused_pane_wherever_the_focus_has_gone() {
         let mut tabs = three();
         assert_eq!(go(&mut tabs, Left), Some(0));
-        assert_eq!(tabs.split(Horizontal, pane(3)), opened(3));
+        split(&mut tabs, Down, 3);
         assert_eq!(focused(&tabs), Some(3));
         assert_eq!(
             drawn(&tabs),
@@ -660,28 +740,40 @@ mod tests {
     }
 
     #[test]
-    fn the_axes_are_those_of_the_split_commands() {
-        let axis = |name: &str| match name.parse() {
-            Ok(Command::Split(axis)) => axis,
-            other => panic!("`{name}` is {other:?}"),
+    fn the_sides_are_those_of_the_split_commands() {
+        let split_by = |name: &str| {
+            let direction = match name.parse() {
+                Ok(Command::Split(direction)) => direction,
+                other => panic!("`{name}` is {other:?}"),
+            };
+            let mut tabs = Tabs::new(pane(0));
+            split(&mut tabs, direction, 1);
+            drawn(&tabs)
         };
-        // Bound to `ctrl+w s`, which in vim puts one window above another.
-        let mut tabs = Tabs::new(pane(0));
-        assert_eq!(tabs.split(axis("split_horizontal"), pane(1)), opened(1));
-        assert_eq!(
-            drawn(&tabs),
-            [
-                "000000000",
-                "000000000",
-                "---------",
-                "111111111",
-                "111111111"
-            ]
-        );
-        // Bound to `ctrl+w v`, which puts them side by side.
-        let mut tabs = Tabs::new(pane(0));
-        assert_eq!(tabs.split(axis("split_vertical"), pane(1)), opened(1));
-        assert_eq!(drawn(&tabs), ["0000|1111"; 5]);
+        assert_eq!(split_by("split_left"), ["1111|0000"; 5]);
+        assert_eq!(split_by("split_right"), ["0000|1111"; 5]);
+        let below = [
+            "000000000",
+            "000000000",
+            "---------",
+            "111111111",
+            "111111111",
+        ];
+        assert_eq!(split_by("split_down"), below);
+        let above = [
+            "111111111",
+            "111111111",
+            "---------",
+            "000000000",
+            "000000000",
+        ];
+        assert_eq!(split_by("split_up"), above);
+
+        // The names these two had when a split was called after the line
+        // that divides the pane, as vim calls it: `ctrl+w s` puts one
+        // window above another, and `ctrl+w v` puts them side by side.
+        assert_eq!(split_by("split_horizontal"), below);
+        assert_eq!(split_by("split_vertical"), ["0000|1111"; 5]);
     }
 
     #[test]
@@ -689,7 +781,9 @@ mod tests {
         let mut tabs = three();
         assert_eq!(tabs.new_tab(pane(3)), opened(3));
         for held in 0..4 {
-            assert_eq!(tabs.split(Vertical, pane(held)), Change::NONE);
+            for direction in WAYS {
+                assert_eq!(tabs.split(direction, pane(held)), Change::NONE);
+            }
             assert_eq!(tabs.new_tab(pane(held)), Change::NONE);
         }
         assert_eq!(tabs.panes(), panes([0, 1, 2, 3]));
@@ -736,14 +830,16 @@ mod tests {
     #[test]
     fn closing_the_pane_a_split_made_takes_the_split_back() {
         let grid = Size::new(80, 24);
-        let mut tabs = three();
-        assert_eq!(go(&mut tabs, Up), Some(1));
-        let before = tabs.layout(grid);
-        assert_eq!(tabs.split(Vertical, pane(3)), opened(3));
-        assert_ne!(tabs.layout(grid), before);
-        assert_eq!(tabs.close(pane(3)), closed(&[3], true, true));
-        assert_eq!(tabs.layout(grid), before);
-        assert_eq!(focused(&tabs), Some(1));
+        for direction in WAYS {
+            let mut tabs = three();
+            assert_eq!(go(&mut tabs, Up), Some(1));
+            let before = tabs.layout(grid);
+            split(&mut tabs, direction, 3);
+            assert_ne!(tabs.layout(grid), before);
+            assert_eq!(tabs.close(pane(3)), closed(&[3], true, true));
+            assert_eq!(tabs.layout(grid), before, "{direction:?}");
+            assert_eq!(focused(&tabs), Some(1), "{direction:?}");
+        }
     }
 
     #[test]
@@ -827,7 +923,8 @@ mod tests {
         assert_eq!(tabs.select_tab(0), Change::NONE);
         assert!(tabs.is_empty());
 
-        assert_eq!(tabs.split(Horizontal, pane(1)), opened(1));
+        // With no pane to divide, a split is a tab of one pane.
+        assert_eq!(tabs.split(Down, pane(1)), opened(1));
         assert_eq!((focuses(&tabs), tabs.active()), (vec![1], Some(0)));
         assert_eq!(drawn(&tabs), ["111111111"; 5]);
 
@@ -876,12 +973,12 @@ mod tests {
     #[test]
     fn the_focus_finds_its_way_round_an_uneven_arrangement() {
         let mut tabs = Tabs::new(pane(0));
-        for (number, axis) in [(1, Vertical), (3, Horizontal), (4, Horizontal)] {
-            assert_eq!(tabs.split(axis, pane(number)), opened(number));
+        for (number, direction) in [(1, Right), (3, Down), (4, Down)] {
+            split(&mut tabs, direction, number);
         }
         // Left of the lowest of three panes there is only pane 0 so far.
         assert_eq!(go(&mut tabs, Left), Some(0));
-        assert_eq!(tabs.split(Horizontal, pane(2)), opened(2));
+        split(&mut tabs, Down, 2);
         let grid = Size::new(9, 7);
         assert_eq!(
             picture(&tabs.layout(grid), grid),
@@ -921,15 +1018,8 @@ mod tests {
     #[test]
     fn a_pane_without_room_in_the_grid_is_held_and_focused_all_the_same() {
         let mut tabs = Tabs::new(pane(0));
-        let splits = [
-            (1, Vertical),
-            (2, Vertical),
-            (3, Horizontal),
-            (4, Horizontal),
-            (5, Vertical),
-        ];
-        for (number, axis) in splits {
-            assert_eq!(tabs.split(axis, pane(number)), opened(number));
+        for (number, direction) in [(1, Right), (2, Right), (3, Down), (4, Down), (5, Right)] {
+            split(&mut tabs, direction, number);
         }
 
         // Six panes and one cell.
@@ -953,6 +1043,43 @@ mod tests {
         assert_eq!(tabs.layout(cell), layout);
     }
 
+    #[test]
+    fn the_focus_goes_to_a_pane_that_is_named_wherever_in_the_tab_it_is() {
+        let mut tabs = three();
+        let layout = tabs.layout(GRID);
+        let moved = Change {
+            focus: true,
+            ..Change::NONE
+        };
+        // Not only to a neighbour, and with nothing else changed.
+        for number in [0, 2, 1, 0] {
+            assert_eq!(tabs.focus(pane(number)), moved, "to {number}");
+            assert_eq!(focused(&tabs), Some(number));
+            // It has the focus now, and nothing is left to do.
+            assert_eq!(tabs.focus(pane(number)), Change::NONE, "to {number}");
+        }
+        assert_eq!(tabs.layout(GRID), layout);
+        assert_eq!(tabs.panes(), panes([0, 1, 2]));
+
+        // A pane that is not held, and one of a tab that is not on show:
+        // that tab keeps its own focus, and stays out of sight.
+        assert_eq!(tabs.new_tab(pane(3)), opened(3));
+        for elsewhere in [7, 0, 1, 2] {
+            assert_eq!(tabs.focus(pane(elsewhere)), Change::NONE, "{elsewhere}");
+        }
+        assert_eq!((focuses(&tabs), tabs.active()), (vec![0, 3], Some(1)));
+
+        // A pane the grid has no room for is named like any other.
+        assert_eq!(tabs.previous_tab(), SHOWN);
+        assert_eq!(tabs.layout(Size::new(1, 1)).area(pane(2)), None);
+        assert_eq!(tabs.focus(pane(2)), moved);
+        assert_eq!(focused(&tabs), Some(2));
+
+        let mut none = Tabs::new(pane(0));
+        assert_eq!(none.close(pane(0)), closed(&[0], true, true));
+        assert_eq!(none.focus(pane(0)), Change::NONE);
+    }
+
     // Tabs.
 
     #[test]
@@ -974,7 +1101,7 @@ mod tests {
         let mut tabs = three();
         assert_eq!(go(&mut tabs, Left), Some(0));
         assert_eq!(tabs.new_tab(pane(3)), opened(3));
-        assert_eq!(tabs.split(Vertical, pane(4)), opened(4));
+        split(&mut tabs, Right, 4);
         assert_eq!(focuses(&tabs), [0, 4]);
         assert_eq!(go(&mut tabs, Left), Some(3));
         assert_eq!(focuses(&tabs), [0, 3]);
@@ -1088,9 +1215,10 @@ mod tests {
     /// Something to do to a model.
     #[derive(Clone, Copy, Debug)]
     enum Op {
-        Split(Axis),
+        Split(Direction),
         Close(PaneId),
         MoveFocus(Direction),
+        Focus(PaneId),
         NewTab,
         NextTab,
         PreviousTab,
@@ -1160,7 +1288,7 @@ mod tests {
             let all: Vec<PaneId> = self.held.iter().flatten().copied().collect();
             let unheld = pane(self.next + dice.roll(3) as u32);
             match dice.roll(24) {
-                0..=7 if !self.crowded() => Op::Split(dice.pick(&[Horizontal, Vertical])),
+                0..=7 if !self.crowded() => Op::Split(dice.pick(&WAYS)),
                 0..=9 => Op::Close(self.tabs.focused().unwrap_or(unheld)),
                 10..=11 if !all.is_empty() => Op::Close(dice.pick(&all)),
                 10..=12 => Op::Close(unheld),
@@ -1170,7 +1298,10 @@ mod tests {
                 15 => Op::NextTab,
                 16 => Op::PreviousTab,
                 17 => Op::SelectTab(dice.roll(self.held.len() as u64 + 2) as usize),
-                _ => Op::MoveFocus(dice.pick(&[Left, Down, Up, Right])),
+                // Any pane, of the tab on show or of another, or none.
+                18..=19 if !all.is_empty() => Op::Focus(dice.pick(&all)),
+                18..=19 => Op::Focus(unheld),
+                _ => Op::MoveFocus(dice.pick(&WAYS)),
             }
         }
 
@@ -1185,13 +1316,13 @@ mod tests {
 
             let count = self.held.len();
             let (change, opened, mut closed) = match op {
-                Op::Split(axis) => {
+                Op::Split(direction) => {
                     let new = self.new_pane();
                     match self.held.get_mut(self.active) {
                         Some(panes) => panes.push(new),
                         None => self.held.push(vec![new]),
                     }
-                    (self.tabs.split(axis, new), Some(new), Vec::new())
+                    (self.tabs.split(direction, new), Some(new), Vec::new())
                 }
                 Op::NewTab => {
                     let new = self.new_pane();
@@ -1218,6 +1349,7 @@ mod tests {
                     (self.tabs.close_tab(), None, closed)
                 }
                 Op::MoveFocus(direction) => (self.tabs.move_focus(direction), None, Vec::new()),
+                Op::Focus(pane) => (self.tabs.focus(pane), None, Vec::new()),
                 Op::NextTab => {
                     self.active = (self.active + 1) % count.max(1);
                     (self.tabs.next_tab(), None, Vec::new())
@@ -1240,23 +1372,26 @@ mod tests {
             reported.sort_by_key(|pane| pane.0);
             closed.sort_by_key(|pane| pane.0);
             assert_eq!((change.opened, reported), (opened, closed), "{op:?}");
+            // Only a split divides a pane: the one that had the focus.
+            let divided = before.focused.filter(|_| matches!(op, Op::Split(_)));
+            assert_eq!(change.divided, divided, "{op:?}");
             assert_eq!(change.layout, after.layout != before.layout, "{op:?}");
             assert_eq!(change.focus, after.focused != before.focused, "{op:?}");
             assert_eq!(change == Change::NONE, after == before, "{op:?}");
 
             self.check_held(&after);
             self.check_focuses(op, &before, &after, &held_before, active_before);
-            if let (Op::Split(axis), Some(divided)) = (op, before.focused) {
+            if let (Op::Split(direction), Some(divided)) = (op, before.focused) {
                 // Where every pane had a cell and this one had three to
                 // divide, no other pane has to give way.
-                let cells = laid_out.area(divided).map(|area| match axis {
-                    Vertical => area.cols,
-                    Horizontal => area.rows,
+                let cells = laid_out.area(divided).map(|area| match direction {
+                    Left | Right => area.cols,
+                    Up | Down => area.rows,
                 });
                 let all_shown = laid_out.panes.len() == held_before[active_before].len();
                 if all_shown && cells.is_some_and(|cells| cells >= 3) {
                     let now = self.tabs.layout(grid);
-                    assert_halved(&laid_out, &now, divided, axis);
+                    assert_halved(&laid_out, &now, divided, direction);
                 }
             }
             self.check_layouts(dice);
@@ -1330,6 +1465,10 @@ mod tests {
                         let neighbour = beside(&before.layout, old, way);
                         assert_eq!(new, neighbour.unwrap_or(old), "{way:?} of {old:?}");
                     }
+                    // To any pane of the tab on show, and to no other.
+                    Op::Focus(named) if on_show && panes.contains(&named) => {
+                        assert_eq!(new, named);
+                    }
                     Op::Close(closed) if closed == old => {
                         assert!(panes.contains(&new));
                         if on_show {
@@ -1386,34 +1525,42 @@ mod tests {
         cols && rows
     }
 
-    /// Checks that, from `before` to `after`, a split by a line along
-    /// `axis` gave `divided` and the new pane half of its cells each, and
-    /// the odd one to `divided`, and left every other pane where it was.
-    fn assert_halved(before: &Layout, after: &Layout, divided: PaneId, axis: Axis) {
+    /// Checks that, from `before` to `after`, a split of `divided` with the
+    /// new pane in `direction` gave the two of them half of its cells each
+    /// with a line between, the new pane on the side asked for and the odd
+    /// cell to whichever is above or on the left, and left every other pane
+    /// where it was.
+    fn assert_halved(before: &Layout, after: &Layout, divided: PaneId, direction: Direction) {
         let old = before.area(divided).unwrap();
         let halves = |cells: u16| ((cells - 1).div_ceil(2), (cells - 1) / 2);
-        let (first, line, second) = match axis {
-            Vertical => {
-                let (kept, given) = halves(old.cols);
-                let first = Area { cols: kept, ..old };
-                let line = Area::new(old.col + kept, old.row, 1, old.rows);
-                let second = Area::new(old.col + kept + 1, old.row, given, old.rows);
-                (first, line, second)
+        let (first, line, second, axis) = match direction {
+            Left | Right => {
+                let (more, fewer) = halves(old.cols);
+                let first = Area { cols: more, ..old };
+                let line = Area::new(old.col + more, old.row, 1, old.rows);
+                let second = Area::new(old.col + more + 1, old.row, fewer, old.rows);
+                (first, line, second, Vertical)
             }
-            Horizontal => {
-                let (kept, given) = halves(old.rows);
-                let first = Area { rows: kept, ..old };
-                let line = Area::new(old.col, old.row + kept, old.cols, 1);
-                let second = Area::new(old.col, old.row + kept + 1, old.cols, given);
-                (first, line, second)
+            Up | Down => {
+                let (more, fewer) = halves(old.rows);
+                let first = Area { rows: more, ..old };
+                let line = Area::new(old.col, old.row + more, old.cols, 1);
+                let second = Area::new(old.col, old.row + more + 1, old.cols, fewer);
+                (first, line, second, Horizontal)
             }
         };
         let mut expected = before.clone();
         let place = expected.panes.iter().position(|&(pane, _)| pane == divided);
         let place = place.unwrap();
-        expected.panes[place].1 = first;
-        let new = after.panes[place + 1].0;
-        expected.panes.insert(place + 1, (new, second));
+        // The two are listed where the one was, the upper or left one first.
+        let new_first = matches!(direction, Left | Up);
+        let new = after.panes[place + usize::from(!new_first)].0;
+        let two = if new_first {
+            [(new, first), (divided, second)]
+        } else {
+            [(divided, first), (new, second)]
+        };
+        expected.panes.splice(place..=place, two);
         expected.separators.push(Separator { area: line, axis });
 
         let lines = |layout: &Layout| {
@@ -1443,7 +1590,7 @@ mod tests {
                 // leaves no trace.
                 if dice.roll(8) == 0 && !checked.crowded() {
                     let before = Seen::of(&checked.tabs);
-                    checked.apply(Op::Split(dice.pick(&[Horizontal, Vertical])), &mut dice);
+                    checked.apply(Op::Split(dice.pick(&WAYS)), &mut dice);
                     checked.apply(Op::Close(pane(checked.next - 1)), &mut dice);
                     assert_eq!(Seen::of(&checked.tabs), before);
                 }
