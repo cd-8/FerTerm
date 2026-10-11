@@ -23,7 +23,8 @@ pub struct Fonts {
     pub(super) bold_italic: Option<Font>,
 }
 
-/// One face: a font file, read into memory.
+/// One face: a font file read into memory, and which of the fonts in the
+/// file the face is. A file mostly holds one font, and a collection several.
 ///
 /// Clones share the bytes. They are a `Vec` behind the `Arc`, although they
 /// never change, because that is what reading a file gives: an `Arc<[u8]>`
@@ -31,13 +32,15 @@ pub struct Fonts {
 #[derive(Clone)]
 pub(super) struct Font {
     bytes: Arc<Vec<u8>>,
+    index: u32,
 }
 
 impl Font {
-    /// Reads the file at `path`.
+    /// Reads the file at `path`, for the first of the fonts in it.
     fn read(path: &Path) -> io::Result<Font> {
         Ok(Font {
             bytes: Arc::new(fs::read(path)?),
+            index: 0,
         })
     }
 
@@ -45,11 +48,16 @@ impl Font {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    /// Which of the fonts in the file this is, counted from zero.
+    pub fn index(&self) -> u32 {
+        self.index
+    }
 }
 
 impl Fonts {
     /// Reads a TrueType or OpenType file as the regular face, with no bold or
-    /// italic faces.
+    /// italic faces. Of a collection of fonts, the first is the one read.
     ///
     /// Only reading the file can fail here. Whether it holds a usable font is
     /// found out by `Renderer::new`.
@@ -230,6 +238,15 @@ pub(super) mod tests {
         pub fn holding(bytes: &[u8]) -> Font {
             Font {
                 bytes: Arc::new(bytes.to_vec()),
+                index: 0,
+            }
+        }
+
+        /// The font at `index` in the same file, if the file has that many.
+        pub fn numbered(&self, index: u32) -> Font {
+            Font {
+                bytes: self.bytes.clone(),
+                index,
             }
         }
     }

@@ -314,10 +314,10 @@ impl Faces {
 struct Face(Font);
 
 impl Face {
-    /// Fails, with the reason, if the file of `font` is not a font. Of a
-    /// collection of fonts, the first is the one used.
+    /// Fails, with the reason, if the file of `font` does not hold a font
+    /// where `font` says it does.
     fn new(font: Font) -> Result<Face, &'static str> {
-        match ttf_parser::Face::parse(font.bytes(), 0) {
+        match ttf_parser::Face::parse(font.bytes(), font.index()) {
             Ok(_) => Ok(Face(font)),
             Err(error) => Err(reason(error)),
         }
@@ -329,7 +329,8 @@ impl Face {
     /// That is why it is done for every glyph rather than once: the result
     /// borrows the bytes, and keeping the two together would take `unsafe`.
     fn parsed(&self) -> ttf_parser::Face<'_> {
-        ttf_parser::Face::parse(self.0.bytes(), 0).expect("these bytes parsed in `Face::new`")
+        ttf_parser::Face::parse(self.0.bytes(), self.0.index())
+            .expect("these bytes parsed in `Face::new`")
     }
 }
 
@@ -337,7 +338,7 @@ impl Face {
 fn reason(error: FaceParsingError) -> &'static str {
     match error {
         FaceParsingError::UnknownMagic => "it is not a TrueType or OpenType file",
-        FaceParsingError::FaceIndexOutOfBounds => "it is a collection with no font in it",
+        FaceParsingError::FaceIndexOutOfBounds => "its file does not hold that many fonts",
         FaceParsingError::MalformedFont => "it is cut short or damaged",
         FaceParsingError::NoHeadTable
         | FaceParsingError::NoHheaTable
@@ -676,6 +677,40 @@ mod tests {
             panic!("parsed nonsense as a font");
         };
         assert!(error.to_string().starts_with("unusable font: "));
+    }
+
+    #[test]
+    fn a_font_further_into_a_collection_is_drawn_as_itself() {
+        // The file of MS Gothic holds three fonts. Every Latin letter of the
+        // first is half an em wide, and an i of the third is narrower.
+        let gothic = std::path::Path::new(r"C:\Windows\Fonts\msgothic.ttc");
+        let Ok(fonts) = Fonts::from_file(gothic) else {
+            eprintln!("skipped: MS Gothic is not installed");
+            return;
+        };
+        let advance_of_i = |index: u32| {
+            let fonts = Fonts {
+                regular: fonts.regular.numbered(index),
+                ..fonts.clone()
+            };
+            let mut cache = GlyphCache::new(fonts, 16.0).expect("MS Gothic is usable");
+            cache.rasterize('i', Style::Regular).advance
+        };
+        assert_eq!(advance_of_i(0), 8);
+        assert!(advance_of_i(2) < 8, "{}", advance_of_i(2));
+    }
+
+    #[test]
+    fn a_font_that_its_file_does_not_reach_is_refused() {
+        let Some(system) = system_fonts() else { return };
+        let fonts = Fonts {
+            regular: system.regular.numbered(1000),
+            ..system
+        };
+        let Err(error) = GlyphCache::new(fonts, 16.0) else {
+            panic!("found a thousand fonts in one file");
+        };
+        assert!(error.to_string().ends_with("that many fonts"), "{error}");
     }
 
     #[test]
