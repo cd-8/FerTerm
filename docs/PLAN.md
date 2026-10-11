@@ -19,7 +19,7 @@ draws the result in its own window.
 | Key model | Vim-like and modal |
 | Escape-sequence syntax | The `vte` crate, hidden inside the core |
 | Window and input | `winit` |
-| Rendering | CPU: glyph outlines read with `ttf-parser` when first drawn and filled with `ab_glyph_rasterizer`, drawn straight into the pixels of the window's `softbuffer` surface. Only what changed is painted and presented |
+| Rendering | CPU: glyph outlines read with `ttf-parser` when first drawn and filled with `ab_glyph_rasterizer`, drawn straight into the pixels of the window's `softbuffer` surface. Only what changed is painted and presented. A character the font lacks is borrowed from a short list of fonts the platform comes with, looked for when it is first shown and mapped, not read; emoji are drawn in one colour. Box-drawing lines and block elements (U+2500 to U+259F) are drawn by code, so that they join from cell to cell |
 | Threading | The main thread owns all state. Each PTY has a reader thread that forwards output over a bounded channel, and a writer thread inside `pty` so that sending input never blocks |
 | Window chrome | No system title bar. FerTerm draws its own strip, in the style of Tabby: the title now, the tabs later, and the minimise, maximise and close buttons |
 | Config file | TOML, read with the parser of the `toml` crate alone (no serde) and walked by hand against a declared layout. The crate is confined to `config/document.rs` |
@@ -129,9 +129,9 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [ ] Restore after restart, opt-in: scrollback comes back with a fresh shell under it. Processes are not restored. To decide first: `to_output` gives back the alternate screen and the modes too, which a fresh shell should not find itself in.
   - Rules: off by default; keystrokes are never recorded; the log has a size cap; writing happens off the main thread; no cost while off. Seeking replays from the start, with in-memory checkpoints only if that proves slow. No snapshots of internal state on disk. Look at the asciinema format first.
 - [ ] **M9 Linux and macOS.** POSIX PTY, font discovery, packaging. Put off for now: not to be started until it is asked for.
-- [ ] **M10 Panes by direction, clicks, and characters the font lacks.** Asked for after the first days of use.
+- [x] **M10 Panes by direction, clicks, and characters the font lacks.** Asked for after the first days of use.
   - [x] Panes: `ctrl+shift+h`, `j`, `k` and `l` split the focused pane with the new one on that side, and `alt+h`, `j`, `k` and `l` move the focus that way, in every mode. A click in a pane gives it the focus. Copying a hint from insert mode moves off `ctrl+shift+h`, to `ctrl+shift+f`.
-  - [ ] Glyphs: a character the font lacks is drawn from another installed font, which is looked for when the character is first shown, in place of the missing-glyph box. Programs such as Claude Code draw much of their screen with such characters. The lines and blocks that have to join from one cell to the next are drawn by code where the fonts do not make them join.
+  - [x] Glyphs: a character the font lacks is drawn from another installed font, which is looked for when the character is first shown, in place of the missing-glyph box. Programs such as Claude Code draw much of their screen with such characters. The lines and blocks that have to join from one cell to the next are drawn by code where the fonts do not make them join. Checked with a sample of Claude Code's characters and not with the program itself. Still a box: private-use characters (Powerline, Nerd Font icons) and scripts whose fonts are not on the list (Thai, Indic). The core drops what has no width of its own, so a combining mark, a variation selector and a joiner between emoji are lost before they are drawn.
 
 ## Working agreements
 
