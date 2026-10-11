@@ -323,6 +323,7 @@ impl Columns {
             );
         }
         // Blank to the edge, where the columns end before it.
+        debug_assert!(cells.len() <= usize::from(self.cols));
         cells.resize(usize::from(self.cols), Cell::default());
     }
 }
@@ -341,7 +342,8 @@ fn put(
     attrs: Attrs,
 ) {
     let end = cells.len() + usize::from(width);
-    // Which character of the text the cell before this one shows.
+    // Which character of the text a cell shows, counted from 0. None
+    // before the first cell.
     let mut character = None;
     for cell in line.start(text, width) {
         // The second half of a double-width character goes with the

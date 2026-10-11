@@ -421,6 +421,16 @@ fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name
     assert_eq!(row_at(3), " c\u{2026}");
     assert_eq!(row_at(2), " \u{2026}");
     assert_eq!(row_at(1), "");
+
+    // At every width in between, the row is the start of the whole row,
+    // give or take the blanks before a column that was left out and an
+    // ellipsis where it was cut.
+    for cols in 1..=130 {
+        let row = row_at(cols);
+        let shown = row.trim_end_matches('\u{2026}');
+        assert!(whole.starts_with(shown), "at {cols} columns: {row:?}");
+        assert!(row.chars().count() <= usize::from(cols), "{row:?}");
+    }
 }
 
 #[test]
