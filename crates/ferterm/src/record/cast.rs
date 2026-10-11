@@ -523,19 +523,19 @@ impl Times {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::tests::{Fed, Lcg, hostile_output, in_pieces, joined, session};
+    use super::super::tests::{Lcg, Step, hostile_output, in_pieces, joined, session};
     use super::*;
 
     /// The lines of a recording of `fed`, each piece of it a tenth of a
     /// second after the one before, without the header.
-    pub fn entries_of(fed: &[Fed]) -> Vec<u8> {
+    pub fn entries_of(fed: &[Step]) -> Vec<u8> {
         let mut encoder = Encoder::default();
         let mut out = Vec::new();
         for (index, item) in fed.iter().enumerate() {
             let time = index as u64 * 100_000;
             match item {
-                Fed::Output(bytes) => encoder.output(time, bytes, &mut out),
-                Fed::Resize(size) => encoder.resize(time, *size, &mut out),
+                Step::Output(bytes) => encoder.output(time, bytes, &mut out),
+                Step::Resize(size) => encoder.resize(time, *size, &mut out),
             }
         }
         encoder.end(&mut out);
@@ -544,7 +544,7 @@ pub(super) mod tests {
 
     /// What the entries in `lines` hold, each with its time, read as a
     /// recording with `header` is.
-    fn read_with(header: &str, lines: &[u8]) -> Vec<(u64, Fed)> {
+    fn read_with(header: &str, lines: &[u8]) -> Vec<(u64, Step)> {
         let mut times = read_header(header.as_bytes()).unwrap().times;
         let mut data = Vec::new();
         let mut read = Vec::new();
@@ -556,8 +556,8 @@ pub(super) mod tests {
                 .unwrap_or_else(|| panic!("not an entry: {}", String::from_utf8_lossy(line)));
             let time = times.next(written);
             match entry {
-                Entry::Output => read.push((time, Fed::Output(data.clone()))),
-                Entry::Resize(size) => read.push((time, Fed::Resize(size))),
+                Entry::Output => read.push((time, Step::Output(data.clone()))),
+                Entry::Resize(size) => read.push((time, Step::Resize(size))),
                 Entry::Other => {}
             }
         }
@@ -567,17 +567,17 @@ pub(super) mod tests {
     const V2: &str = r#"{"version": 2, "width": 80, "height": 24}"#;
     const V3: &str = r#"{"version": 3, "term": {"cols": 80, "rows": 24}}"#;
 
-    fn read(lines: &[u8]) -> Vec<(u64, Fed)> {
+    fn read(lines: &[u8]) -> Vec<(u64, Step)> {
         read_with(V2, lines)
     }
 
     /// What reading `lines` feeds a terminal, without the times.
-    fn fed_by(lines: &[u8]) -> Vec<Fed> {
+    fn fed_by(lines: &[u8]) -> Vec<Step> {
         read(lines).into_iter().map(|(_, fed)| fed).collect()
     }
 
-    fn output(bytes: &[u8]) -> Fed {
-        Fed::Output(bytes.to_vec())
+    fn output(bytes: &[u8]) -> Step {
+        Step::Output(bytes.to_vec())
     }
 
     fn text(lines: &[u8]) -> &str {
@@ -828,9 +828,9 @@ pub(super) mod tests {
     fn a_resize_is_written_after_every_byte_that_came_before_it() {
         let fed = [
             output(b"wide\xe4\xb8"),
-            Fed::Resize(Size::new(132, 43)),
+            Step::Resize(Size::new(132, 43)),
             output(b"\x96 narrow"),
-            Fed::Resize(Size::new(0, 0)),
+            Step::Resize(Size::new(0, 0)),
         ];
         let lines = entries_of(&fed);
         assert_eq!(
@@ -845,7 +845,7 @@ pub(super) mod tests {
             )
         );
         let mut expected = fed.to_vec();
-        expected[3] = Fed::Resize(Size::new(1, 1));
+        expected[3] = Step::Resize(Size::new(1, 1));
         assert_eq!(joined(&fed_by(&lines)), joined(&expected));
     }
 
@@ -935,7 +935,7 @@ pub(super) mod tests {
             [
                 (248_848, output(b"\x1b[1;31mHello \x1b[32mWorld!\x1b[0m\n")),
                 (1_001_376, output(b"That was ok\rThis is better.")),
-                (2_000_000, Fed::Resize(Size::new(100, 50))),
+                (2_000_000, Step::Resize(Size::new(100, 50))),
                 (2_143_733, output("Now... 😀 and 😀".as_bytes())),
             ]
         );
@@ -958,7 +958,7 @@ pub(super) mod tests {
             [
                 (250_000, output(b"a")),
                 (1_250_000, output(b"b")),
-                (1_875_000, Fed::Resize(Size::new(90, 20))),
+                (1_875_000, Step::Resize(Size::new(90, 20))),
                 (1_875_000, output(b"c")),
             ]
         );
@@ -1115,7 +1115,7 @@ pub(super) mod tests {
     fn no_line_makes_reading_panic() {
         let whole = entries_of(&[
             output(session().as_slice()),
-            Fed::Resize(Size::new(90, 30)),
+            Step::Resize(Size::new(90, 30)),
             output(b"\xff\xfe"),
         ]);
         let mut rng = Lcg(3);

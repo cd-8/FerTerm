@@ -1,23 +1,76 @@
 //! What the tests of the parts share: things to feed a terminal, and a way
 //! to tell whether two terminals ended up the same.
 
+use std::io::{Read, Seek};
+use std::path::PathBuf;
+use std::{env, fs, process};
+
 use ferterm_core::{Cell, Cursor, Key, Mods, Size, Terminal};
+
+use super::cast;
+use super::read::{Fed, Recording};
 
 /// One thing a terminal is fed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Fed {
+pub(super) enum Step {
     Output(Vec<u8>),
     Resize(Size),
 }
 
+/// A recording file of a terminal that starts out `size` large and is fed
+/// `steps`, a tenth of a second apart.
+pub(super) fn file_of(size: Size, steps: &[Step]) -> Vec<u8> {
+    let mut file = Vec::new();
+    cast::write_header(&mut file, size, Some(1_760_000_000));
+    file.extend(cast::tests::entries_of(steps));
+    file
+}
+
+/// What is left of `recording`, entry by entry.
+pub(super) fn rest_of<R: Read + Seek>(recording: &mut Recording<R>) -> Vec<Step> {
+    let mut steps = Vec::new();
+    while let Some(entry) = recording.next_entry() {
+        steps.push(match entry.fed {
+            Fed::Output(bytes) => Step::Output(bytes.to_vec()),
+            Fed::Resize(size) => Step::Resize(size),
+        });
+    }
+    steps
+}
+
+/// A file in the temporary folder that is gone when the test is over.
+pub(super) struct TempFile(pub PathBuf);
+
+impl TempFile {
+    /// A path that no other test and no other run of the tests uses, with
+    /// nothing there yet.
+    pub fn path(name: &str) -> TempFile {
+        let file = format!("ferterm-record-{}-{name}", process::id());
+        TempFile(env::temp_dir().join(file))
+    }
+
+    pub fn holding(name: &str, contents: &[u8]) -> TempFile {
+        let file = TempFile::path(name);
+        fs::write(&file.0, contents).unwrap();
+        file
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        // Some were never made.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// What is fed with the pieces of output that follow one another put
 /// together: what a recording has to keep of it.
-pub(super) fn joined(fed: &[Fed]) -> Vec<Fed> {
-    let mut joined: Vec<Fed> = Vec::new();
+pub(super) fn joined(fed: &[Step]) -> Vec<Step> {
+    let mut joined: Vec<Step> = Vec::new();
     for item in fed {
         match (joined.last_mut(), item) {
-            (_, Fed::Output(bytes)) if bytes.is_empty() => {}
-            (Some(Fed::Output(so_far)), Fed::Output(bytes)) => so_far.extend_from_slice(bytes),
+            (_, Step::Output(bytes)) if bytes.is_empty() => {}
+            (Some(Step::Output(so_far)), Step::Output(bytes)) => so_far.extend_from_slice(bytes),
             _ => joined.push(item.clone()),
         }
     }
@@ -25,12 +78,12 @@ pub(super) fn joined(fed: &[Fed]) -> Vec<Fed> {
 }
 
 /// `stream` as output in pieces whose lengths `piece` gives.
-pub(super) fn in_pieces(stream: &[u8], mut piece: impl FnMut() -> usize) -> Vec<Fed> {
+pub(super) fn in_pieces(stream: &[u8], mut piece: impl FnMut() -> usize) -> Vec<Step> {
     let mut fed = Vec::new();
     let mut rest = stream;
     while !rest.is_empty() {
         let (head, tail) = rest.split_at(piece().clamp(1, rest.len()));
-        fed.push(Fed::Output(head.to_vec()));
+        fed.push(Step::Output(head.to_vec()));
         rest = tail;
     }
     fed
@@ -133,12 +186,12 @@ pub(super) struct Outcome {
 }
 
 /// Feeds `fed` to a new terminal of `size` and returns what became of it.
-pub(super) fn outcome_of(size: Size, fed: &[Fed]) -> Outcome {
+pub(super) fn outcome_of(size: Size, fed: &[Step]) -> Outcome {
     let mut terminal = Terminal::with_scrollback(size, HISTORY);
     for item in fed {
         match item {
-            Fed::Output(bytes) => terminal.advance(bytes),
-            Fed::Resize(size) => terminal.resize(*size),
+            Step::Output(bytes) => terminal.advance(bytes),
+            Step::Resize(size) => terminal.resize(*size),
         }
     }
     outcome(&mut terminal)
@@ -380,13 +433,13 @@ pub(super) fn hostile_output(rng: &mut Lcg, fragments: usize) -> Vec<u8> {
 
 /// `stream` as output in pieces of uneven lengths, with a resize here and
 /// there between two of them.
-pub(super) fn with_resizes(rng: &mut Lcg, stream: &[u8]) -> Vec<Fed> {
+pub(super) fn with_resizes(rng: &mut Lcg, stream: &[u8]) -> Vec<Step> {
     let mut fed = Vec::new();
     for piece in in_pieces(stream, || 1 + rng.below(40) as usize) {
         fed.push(piece);
         if rng.below(12) == 0 {
             let size = Size::new(1 + rng.below(50) as u16, 1 + rng.below(20) as u16);
-            fed.push(Fed::Resize(size));
+            fed.push(Step::Resize(size));
         }
     }
     fed
