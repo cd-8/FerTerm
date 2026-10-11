@@ -150,7 +150,8 @@ pub struct Label<'a> {
 ///
 /// The terminal is not looked at again. Once its content, its size or its
 /// viewport has changed, the cells of the hints are those of other text:
-/// look again, with [`Hints::find`].
+/// look again, with [`Hints::find`], and go on in what that gives with
+/// [`Hints::resume`].
 #[derive(Clone, Debug)]
 pub struct Hints {
     /// What there is to choose, the most wanted first.
@@ -194,7 +195,20 @@ impl Hints {
     /// This takes time in step with the size of the screen, whatever is on
     /// it, and is meant for a key press.
     pub fn find(terminal: &Terminal, alphabet: &str) -> Hints {
+        Hints::find_where(terminal, alphabet, |_| true)
+    }
+
+    /// As [`Hints::find`], with a label only for what `wanted` says yes to:
+    /// the things that are of use for what is to be done with the one
+    /// chosen. The rest might as well not be on the screen, so the labels
+    /// are as few and as short as the wanted things allow.
+    pub fn find_where(
+        terminal: &Terminal,
+        alphabet: &str,
+        wanted: impl Fn(&Hint) -> bool,
+    ) -> Hints {
         let (mut shown, text) = read(terminal);
+        shown.retain(|shown| wanted(&hint_of(&shown.entry, &text)));
         // The nearest to the bottom first. The sort keeps those of one
         // row in the order they were found in, which is left to right.
         shown.sort_by_key(|shown| Reverse(shown.span.start.line));
@@ -253,6 +267,43 @@ impl Hints {
         self.typed.pop().is_some()
     }
 
+    /// Goes on from where the user was in `before`, the hints of the same
+    /// terminal as it was a moment earlier: the keys typed there are typed
+    /// here, if they still mean what they meant. Call it on hints that have
+    /// just been found, with no key typed yet.
+    ///
+    /// The keys mean the same when each thing they leave to choose from
+    /// here is one they left to choose from there, under the label it had,
+    /// and there is such a thing. Where on the screen it is shown may be
+    /// different, and what has left the screen since is no longer among
+    /// them. Otherwise nothing is typed here. Labels go by where things
+    /// are, so one thing more at the bottom of the screen gives every other
+    /// thing another label, and keys typed towards what a label was on
+    /// would pick out something else now.
+    pub fn resume(&mut self, before: &Hints) {
+        let typed = before.typed.as_str();
+        if typed.is_empty() {
+            return;
+        }
+        let (here, there) = (self.left_after(typed), before.left_after(typed));
+        if !here.is_empty() && here.iter().all(|thing| there.contains(thing)) {
+            self.typed.clear();
+            self.typed.push_str(typed);
+        }
+    }
+
+    /// What there is to choose from once `keys` are typed: each thing as
+    /// its label, its kind and its text.
+    fn left_after(&self, keys: &str) -> Vec<(&str, Kind, &str)> {
+        let labelled = self.hints.iter().enumerate().map(|(hint, entry)| {
+            let text = &self.text[entry.text.clone()];
+            (self.labels.get(hint), entry.kind, text)
+        });
+        labelled
+            .filter(|(label, ..)| label.starts_with(keys))
+            .collect()
+    }
+
     /// Every place where a hint that can still be chosen is shown, in
     /// reading order: all of them before a key is typed, and then those
     /// whose labels start with the keys typed. This is all that drawing
@@ -276,19 +327,24 @@ impl Hints {
 
     /// Hint `index` as it is handed to whoever chose it.
     fn hint(&self, index: usize) -> Hint {
-        let entry = &self.hints[index];
-        let text = &self.text[entry.text.clone()];
-        let target = &text[..entry.target];
-        Hint {
-            kind: entry.kind,
-            text: text.to_owned(),
-            target: if entry.bare {
-                format!("https://{target}")
-            } else {
-                target.to_owned()
-            },
-            position: entry.position,
-        }
+        hint_of(&self.hints[index], &self.text)
+    }
+}
+
+/// What `entry` is to whoever is handed it, its text being where the entry
+/// says in `text`.
+fn hint_of(entry: &Entry, text: &str) -> Hint {
+    let text = &text[entry.text.clone()];
+    let target = &text[..entry.target];
+    Hint {
+        kind: entry.kind,
+        text: text.to_owned(),
+        target: if entry.bare {
+            format!("https://{target}")
+        } else {
+            target.to_owned()
+        },
+        position: entry.position,
     }
 }
 

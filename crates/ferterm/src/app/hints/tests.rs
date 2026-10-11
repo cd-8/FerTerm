@@ -836,3 +836,186 @@ fn a_hash_is_the_hash() {
         }
     );
 }
+
+// Only what is wanted.
+
+#[test]
+fn only_what_is_wanted_is_labelled_and_the_labels_are_those_of_that_alone() {
+    let terminal = terminal(
+        60,
+        6,
+        "   Compiling ferterm v0.1.0 (C:\\Users\\me\\FerTerm)\r\n\
+         error: see https://example.com/E0425 and src/main.rs:12:5\r\n\
+         82881a5 at www.example.org or file:///C:/x.txt",
+    );
+    assert_eq!(hints(&terminal).labels().count(), 6);
+
+    let addresses = Hints::find_where(&terminal, ALPHABET, |hint| hint.kind == Url);
+    assert_eq!(
+        shown(&addresses, &terminal),
+        [
+            place("d", Url, "https://example.com/E0425"),
+            place("a", Url, "www.example.org"),
+            place("s", Url, "file:///C:/x.txt"),
+        ]
+    );
+    // What is asked about is the hint as it would be handed over: an
+    // address has its scheme, also where the screen shows none.
+    let mut of_the_web = Hints::find_where(&terminal, ALPHABET, |hint| {
+        hint.target.starts_with("https://")
+    });
+    assert_eq!(
+        shown(&of_the_web, &terminal),
+        [
+            place("s", Url, "https://example.com/E0425"),
+            place("a", Url, "www.example.org"),
+        ]
+    );
+    assert_eq!(
+        choose(&mut of_the_web, "a").target,
+        "https://www.example.org"
+    );
+
+    let paths = Hints::find_where(&terminal, "jk", |hint| hint.position.is_some());
+    assert_eq!(
+        shown(&paths, &terminal),
+        [place("j", Path, "src/main.rs:12:5")]
+    );
+    let none = Hints::find_where(&terminal, ALPHABET, |_| false);
+    assert!(none.is_empty());
+    assert_eq!(none.labels().count(), 0);
+}
+
+#[test]
+fn what_is_not_wanted_does_not_count_towards_the_most() {
+    // More paths than are labelled, and one address above them all.
+    let mut output = String::from("https://example.com/top\r\n");
+    for row in 0..30 {
+        let paths: Vec<String> = (0..30).map(|col| format!("d/{row}x{col}")).collect();
+        output.push_str(&paths.join(" "));
+        output.push_str("\r\n");
+    }
+    let terminal = terminal(240, 32, &output);
+    let all = hints(&terminal);
+    assert_eq!(all.labels().count(), MOST);
+    assert!(all.labels().all(|label| label.kind == Path));
+
+    let addresses = Hints::find_where(&terminal, ALPHABET, |hint| hint.kind == Url);
+    assert_eq!(
+        shown(&addresses, &terminal),
+        [place("a", Url, "https://example.com/top")]
+    );
+}
+
+// Going on after the terminal changed.
+
+/// The hints of `terminal` as it is now, gone on in from `before`.
+fn resumed(terminal: &Terminal, before: &Hints) -> Hints {
+    let mut hints = Hints::find(terminal, "asd");
+    hints.resume(before);
+    hints
+}
+
+#[test]
+fn keys_typed_stay_typed_while_they_leave_the_same_to_choose_from() {
+    let (mut terminal, mut hints) = five();
+    assert_eq!(hints.type_key('d'), Typed::Narrowed);
+    let narrowed = left(&hints);
+    assert_eq!(narrowed.len(), 3);
+
+    // The same screen, looked at again.
+    let mut again = resumed(&terminal, &hints);
+    assert_eq!(left(&again), narrowed);
+    assert_eq!(choose(&mut again, "s").text, "x/f1");
+
+    // A line without anything in it, on the row that was blank: the
+    // same things at the same places.
+    terminal.advance(b"\r\nplain words");
+    let again = resumed(&terminal, &hints);
+    assert_eq!(left(&again), narrowed);
+    assert_eq!(cells(&again), cells(&hints));
+
+    // The same things at other places: on rows of another width.
+    terminal.resize(Size::new(40, 6));
+    let mut again = resumed(&terminal, &hints);
+    assert_eq!(left(&again), narrowed);
+    assert_eq!(choose(&mut again, "d").text, "x/f0");
+}
+
+#[test]
+fn keys_typed_stay_typed_when_what_they_ruled_out_or_what_left_the_screen_is_gone() {
+    let (mut terminal, mut hints) = five();
+    assert_eq!(hints.type_key('d'), Typed::Narrowed);
+    // Two more lines: the top row leaves the screen, and `x/f0` with it.
+    // The four that are left have the labels they had.
+    terminal.advance(b"\r\nplain\r\nwords");
+    let mut again = resumed(&terminal, &hints);
+    assert_eq!(left(&again), [label("d", "s"), label("d", "a")]);
+    assert_eq!(again.type_key('d'), Typed::NoMatch);
+    assert_eq!(choose(&mut again, "s").text, "x/f1");
+}
+
+#[test]
+fn keys_typed_are_dropped_when_they_would_pick_out_something_else() {
+    let (mut terminal, mut hints) = five();
+    assert_eq!(hints.type_key('d'), Typed::Narrowed);
+    let before = shown(&hints, &terminal);
+    assert_eq!(before[2], place("da", Path, "x/f2"));
+
+    // One thing more at the bottom: every label is that of another thing.
+    terminal.advance(b"\r\nx/f5");
+    let mut again = resumed(&terminal, &hints);
+    let now = shown(&again, &terminal);
+    assert_eq!(now.len(), 6);
+    assert_eq!(now[2], place("sd", Path, "x/f2"));
+    assert!(left(&again).iter().all(|(typed, _)| typed.is_empty()));
+    assert!(!again.take_back(), "a key is still typed");
+
+    // Fewer things, so that a key that led on is a label by itself.
+    let (mut terminal, mut hints) = five();
+    assert_eq!(hints.type_key('d'), Typed::Narrowed);
+    terminal.advance(b"\x1b[1;1H\x1b[K\x1b[2;1H\x1b[K");
+    let mut again = resumed(&terminal, &hints);
+    assert_eq!(
+        shown(&again, &terminal),
+        [
+            place("d", Path, "x/f2"),
+            place("s", Path, "x/f3"),
+            place("a", Path, "x/f4")
+        ]
+    );
+    assert_eq!(left(&again).len(), 3);
+    assert!(!again.take_back());
+
+    // Nothing left of what the keys led to.
+    let (mut terminal, mut hints) = five();
+    assert_eq!(hints.type_key('d'), Typed::Narrowed);
+    terminal.advance(b"\x1b[2J");
+    let mut again = resumed(&terminal, &hints);
+    assert!(again.is_empty());
+    assert!(!again.take_back());
+}
+
+#[test]
+fn going_on_with_nothing_typed_leaves_nothing_typed() {
+    let (terminal, hints) = five();
+    let mut again = resumed(&terminal, &hints);
+    assert_eq!(left(&again), left(&hints));
+    assert!(!again.take_back());
+    // Nor does it take over what was typed and taken back.
+    let (terminal, mut hints) = five();
+    assert_eq!(hints.type_key('d'), Typed::Narrowed);
+    assert!(hints.take_back());
+    assert!(!resumed(&terminal, &hints).take_back());
+}
+
+#[test]
+fn the_same_label_on_another_thing_is_not_the_same_to_choose_from() {
+    let (mut terminal, mut hints) = five();
+    assert_eq!(hints.type_key('d'), Typed::Narrowed);
+    // The row of `x/f1`, whose label is `ds`, shows something else.
+    terminal.advance(b"\x1b[2;1Hy/g1");
+    let again = resumed(&terminal, &hints);
+    assert_eq!(shown(&again, &terminal)[1], place("ds", Path, "y/g1"));
+    assert!(left(&again).iter().all(|(typed, _)| typed.is_empty()));
+}
