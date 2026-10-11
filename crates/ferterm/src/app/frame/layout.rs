@@ -942,6 +942,14 @@ mod tests {
         let at = |x: f64, y: f64| target_among(&layout, &odd, x, y, false);
         assert_eq!(at(8.0, 38.0), pane(6));
         assert_eq!(at(98.5, 228.9), pane(7));
+
+        // In a window too small for a cell, the one cell there is said to
+        // be has all that is below the strip.
+        let tiny = self::layout(24, 60);
+        let alone = [(9, Area::new(0, 0, 1, 1))];
+        for (x, y) in [(0.0, 32.0), (12.0, 45.0), (23.0, 59.0)] {
+            assert_eq!(target_among(&tiny, &alone, x, y, true), pane(9));
+        }
     }
 
     #[test]

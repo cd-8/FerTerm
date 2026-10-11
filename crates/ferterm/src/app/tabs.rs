@@ -239,8 +239,8 @@ impl Tabs {
 
     /// Moves the focus to `pane`, wherever in the active tab it is: the
     /// pane that is pointed at. Does nothing if `pane` has the focus
-    /// already or is not a pane of the active tab. One of another tab stays
-    /// out of focus there, and that tab out of sight.
+    /// already or is not a pane of the active tab. The focus of a tab that
+    /// is not on show is not changed this way, nor is that tab shown.
     pub fn focus(&mut self, pane: PaneId) -> Change {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return Change::NONE;
