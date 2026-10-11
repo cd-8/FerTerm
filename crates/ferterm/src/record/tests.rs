@@ -1,0 +1,393 @@
+//! What the tests of the parts share: things to feed a terminal, and a way
+//! to tell whether two terminals ended up the same.
+
+use ferterm_core::{Cell, Cursor, Key, Mods, Size, Terminal};
+
+/// One thing a terminal is fed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Fed {
+    Output(Vec<u8>),
+    Resize(Size),
+}
+
+/// What is fed with the pieces of output that follow one another put
+/// together: what a recording has to keep of it.
+pub(super) fn joined(fed: &[Fed]) -> Vec<Fed> {
+    let mut joined: Vec<Fed> = Vec::new();
+    for item in fed {
+        match (joined.last_mut(), item) {
+            (_, Fed::Output(bytes)) if bytes.is_empty() => {}
+            (Some(Fed::Output(so_far)), Fed::Output(bytes)) => so_far.extend_from_slice(bytes),
+            _ => joined.push(item.clone()),
+        }
+    }
+    joined
+}
+
+/// `stream` as output in pieces whose lengths `piece` gives.
+pub(super) fn in_pieces(stream: &[u8], mut piece: impl FnMut() -> usize) -> Vec<Fed> {
+    let mut fed = Vec::new();
+    let mut rest = stream;
+    while !rest.is_empty() {
+        let (head, tail) = rest.split_at(piece().clamp(1, rest.len()));
+        fed.push(Fed::Output(head.to_vec()));
+        rest = tail;
+    }
+    fed
+}
+
+/// A source of numbers that gives the same ones for the same seed.
+pub(super) struct Lcg(pub u64);
+
+impl Lcg {
+    pub fn next(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as u32
+    }
+
+    /// A number in `0..bound`.
+    pub fn below(&mut self, bound: u32) -> u32 {
+        self.next() % bound
+    }
+
+    pub fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u32) as usize]
+    }
+}
+
+/// How much scrollback the terminals that are compared keep.
+pub(super) const HISTORY: usize = 60;
+
+/// Everything about a terminal that can be observed from outside.
+#[derive(PartialEq)]
+pub(super) struct Snapshot {
+    size: Size,
+    /// The viewport, a screenful at a time from the live screen back to the
+    /// oldest line: each row's cells and whether it is wrapped.
+    views: Vec<Vec<(Vec<Cell>, bool)>>,
+    cursor: Cursor,
+    pub title: String,
+    /// What the terminal has to say to the shell.
+    pub replies: Vec<u8>,
+    /// What an arrow key and a paste send, which shows two of the modes.
+    input: Vec<u8>,
+}
+
+impl Snapshot {
+    /// The text of row `row` of the live screen, without the blanks at its
+    /// end.
+    pub fn row(&self, row: usize) -> String {
+        let text: String = self.views[0][row].0.iter().map(|cell| cell.ch).collect();
+        text.trim_end().to_string()
+    }
+
+    /// The rows of the live screen, joined by line breaks.
+    pub fn screen(&self) -> String {
+        let rows: Vec<String> = (0..self.views[0].len()).map(|row| self.row(row)).collect();
+        rows.join("\n")
+    }
+}
+
+pub(super) fn snapshot(terminal: &mut Terminal) -> Snapshot {
+    let size = terminal.size();
+    terminal.scroll_to_bottom();
+    let cursor = terminal.cursor();
+    let mut views = Vec::new();
+    for _ in 0..=HISTORY / usize::from(size.rows) + 1 {
+        let view = (0..size.rows)
+            .map(|row| (terminal.row(row).to_vec(), terminal.row_wrapped(row)))
+            .collect();
+        views.push(view);
+        terminal.scroll_viewport(size.rows.into());
+    }
+    terminal.scroll_to_bottom();
+
+    let mut input = terminal.encode_key(Key::Up, Mods::empty());
+    input.extend(terminal.encode_paste("x"));
+    Snapshot {
+        size,
+        views,
+        cursor,
+        title: terminal.title().to_string(),
+        replies: terminal.take_replies(),
+        input,
+    }
+}
+
+/// Output that brings to light state a snapshot cannot see directly: the
+/// pen, the tab stops, the character sets, the scroll region, the saved
+/// cursor, the modes that only show when something is printed, and whatever
+/// sequence or character the output before it left unfinished.
+const PROBE: &[u8] =
+    b"\x80\x1b[6nq\tw\x1b[K\n\x1b[6nsome text long enough to reach the edge of it all\x1b[6n\x1b8!\x1b[6n\x1b[99;1H\n\x1b[6n";
+
+/// What a terminal looks like once it has been fed something, and again
+/// after output that shows what the first look could not.
+#[derive(PartialEq)]
+pub(super) struct Outcome {
+    pub fed: Snapshot,
+    pub probed: Snapshot,
+}
+
+/// Feeds `fed` to a new terminal of `size` and returns what became of it.
+pub(super) fn outcome_of(size: Size, fed: &[Fed]) -> Outcome {
+    let mut terminal = Terminal::with_scrollback(size, HISTORY);
+    for item in fed {
+        match item {
+            Fed::Output(bytes) => terminal.advance(bytes),
+            Fed::Resize(size) => terminal.resize(*size),
+        }
+    }
+    outcome(&mut terminal)
+}
+
+/// What has become of `terminal`. Feeds it the probe.
+pub(super) fn outcome(terminal: &mut Terminal) -> Outcome {
+    let fed = snapshot(terminal);
+    terminal.advance(PROBE);
+    Outcome {
+        fed,
+        probed: snapshot(terminal),
+    }
+}
+
+/// A session at a shell as a terminal sees it: a title, prompts, colours, a
+/// listing, text in several scripts, a line redrawn in place, a program
+/// that takes the whole screen, questions to the terminal, and enough lines
+/// to scroll. Among the text is everything that has to be written another
+/// way in a JSON string.
+pub(super) fn session() -> Vec<u8> {
+    let mut out = String::new();
+    out.push_str("\x1b]0;C:\\Users\\dev \u{2014} pwsh\x07\x1b[?25l\x1b[2J\x1b[m\x1b[H");
+    out.push_str("PS C:\\Users\\dev> \x1b[?25h\x1b[93mgit\x1b[m status\r\n");
+    out.push_str("On branch \x1b[32mmain\x1b[m\r\nChanges not staged for commit:\r\n");
+    out.push_str("\t\x1b[31mmodified:   src/main.rs\x1b[m\r\n\r\n");
+    out.push_str("PS C:\\Users\\dev> \x1b[93mls\x1b[m\r\n\r\n");
+    out.push_str("    \x1b[1;34mDirectory:\x1b[0m C:\\Users\\dev\r\n\r\n");
+    out.push_str("Mode   Length Name\r\n----   ------ ----\r\n");
+    out.push_str("d----         \x1b[44;1msrc\x1b[0m\r\n");
+    out.push_str(
+        "-a---    1024 \"quoted\" & 'single' \\back\\slashes\\ {braces} [1.5, \"o\", \"x\"]\r\n",
+    );
+    out.push_str("-a---      17 literally \\u001b and \\n and \\\\ and \\\" as text\r\n");
+    out.push_str("h\u{e9}llo w\u{f6}rld, \u{4e16}\u{754c}, \u{1f600}\u{1f680}, e\u{301}, \u{2500}\u{2502}\u{250c}\u{2510}\r\n");
+    out.push_str("odd ones: [\u{85}] [\u{9b}] [\u{a0}] [\u{2028}] [\u{feff}] [\u{fffd}] [\x7f] [\x00] [\x07]\r\n");
+    out.push_str("tabs\there\tand\tthere\r\n");
+    for done in (0..=100).step_by(9) {
+        let bar = "#".repeat(done / 5);
+        out.push_str(&format!("\r[\x1b[32m{bar:<20}\x1b[m] {done:>3}%\x1b[K"));
+    }
+    out.push_str("\r\n\x1b[5;10Hplaced\x1b[2A\x1b[3Dup\x1b[B\x1b[10Gcolumn\x1b[E\x1b[2Fline\r\n");
+    out.push_str("\x1b[2;4r\x1b[4;1Hregion\n\n\nscrolls\x1bM\x1bM\x1bM\x1bMback\x1b[r");
+    out.push_str(
+        "\x1b[8;1Hinsert\x1b[3G\x1b[2@\x1b[P\x1b[4h+\x1b[4l\x1b[L\x1b[2M\x1b[3X\x1b[1K\x1b[K",
+    );
+    out.push_str(
+        "\x1b7\x1b[?6h\x1b[2;2Horigin\x1b[?6l\x1b8\x1b(0lqqk\x1b(B \x0eso\x0f \x1b)0\x0ex\x0f",
+    );
+    out.push_str("\x1b[?1049h\x1b[2J\x1b[H\x1b[7m editor \u{2014} notes.txt \x1b[m");
+    out.push_str("\x1b[3;1Hline one\x1b[4;1Hline tw\u{f6}\x1b[6n\x1b[?1049l");
+    out.push_str(
+        "\x1b[5n\x1b[c\x1b[?1h\x1b[?2004h\x1b[5 q\x1bP1$r0m\x1b\\\x1b]2;final title\x1b\\",
+    );
+    out.push_str("\x1b[38;2;10;20;30;48:2::1:2:3mdirect colour\x1b[m\x1b[H");
+    for line in 1..=40 {
+        out.push_str(&format!("line {line}: \x1b[38;5;{line}mcolour\x1b[m\r\n"));
+    }
+    out.push_str("\x1b[44mthe end \u{4e16}");
+    out.into_bytes()
+}
+
+/// Appends something a program might write.
+fn random_fragment(rng: &mut Lcg, out: &mut Vec<u8>) {
+    const TEXT: &[&str] = &[
+        "é", "ö", "世", "界", "😀", "─", "│", "e\u{301}", "\u{a0}", "\u{85}", "\u{2028}", "\"",
+        "\\", "\\n", "\\u001b", "/",
+    ];
+    match rng.below(100) {
+        0..=34 => {
+            for _ in 0..1 + rng.below(12) {
+                out.push(b' ' + rng.below(95) as u8);
+            }
+        }
+        35..=46 => out.extend_from_slice(rng.pick(TEXT).as_bytes()),
+        47..=58 => out.extend_from_slice(rng.pick(&[&b"\r\n"[..], b"\n", b"\r", b"\t", b"\x08"])),
+        59..=64 => out.push(rng.below(0x20) as u8),
+        // A control sequence: any final byte, with parameters.
+        65..=84 => {
+            out.extend_from_slice(b"\x1b[");
+            if rng.below(6) == 0 {
+                out.push(rng.pick(b"?> !"));
+            }
+            for index in 0..rng.below(4) {
+                if index > 0 {
+                    out.push(rng.pick(b";;;:"));
+                }
+                out.extend_from_slice(rng.below(60).to_string().as_bytes());
+            }
+            if rng.below(8) == 0 {
+                out.push(rng.pick(b" $\""));
+            }
+            out.push(0x40 + rng.below(0x3f) as u8);
+        }
+        // A screenful of modes that matter.
+        85..=88 => {
+            let mode = rng.pick(&["?1049", "?47", "?6", "?7", "?25", "?1", "?2004", "4"]);
+            let letter = rng.pick(b"hl") as char;
+            out.extend_from_slice(format!("\x1b[{mode}{letter}").as_bytes());
+        }
+        89..=92 => {
+            out.extend_from_slice(b"\x1b");
+            out.push(rng.pick(b"78DEHMc=>"));
+        }
+        // A title, ended one way or the other, or not at all.
+        93..=96 => {
+            out.extend_from_slice(format!("\x1b]{};", rng.pick(&[0, 2, 1, 52])).as_bytes());
+            for _ in 0..rng.below(20) {
+                random_fragment_of_text(rng, out);
+            }
+            out.extend_from_slice(rng.pick(&[&b"\x07"[..], b"\x1b\\", b""]));
+        }
+        // A device control string.
+        _ => {
+            out.extend_from_slice(b"\x1bP1$q");
+            for _ in 0..rng.below(8) {
+                random_fragment_of_text(rng, out);
+            }
+            out.extend_from_slice(rng.pick(&[&b"\x1b\\"[..], b"\x18", b""]));
+        }
+    }
+}
+
+fn random_fragment_of_text(rng: &mut Lcg, out: &mut Vec<u8>) {
+    match rng.below(4) {
+        0 => out.extend_from_slice(rng.pick(&["é", "世", "😀", "Ü", ";"]).as_bytes()),
+        _ => out.push(b' ' + rng.below(95) as u8),
+    }
+}
+
+/// Output made of `fragments` things a program might write, in no order
+/// that a program would write them in. All of it is UTF-8.
+pub(super) fn random_output(rng: &mut Lcg, fragments: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..fragments {
+        random_fragment(rng, &mut out);
+    }
+    out
+}
+
+/// Appends something no program should write: bytes that are not UTF-8, in
+/// the places where a terminal treats them each in its own way.
+fn hostile_fragment(rng: &mut Lcg, out: &mut Vec<u8>) {
+    /// Bytes that are no character, each wrong in another way.
+    const WRONG: &[&[u8]] = &[
+        // A byte that only ever continues a character, by itself.
+        b"\x80",
+        b"\x85",
+        b"\x9b",
+        b"\x9c",
+        b"\x9f",
+        b"\xa0",
+        b"\xbf",
+        // Bytes that no character has.
+        b"\xc0",
+        b"\xc1",
+        b"\xf5",
+        b"\xff",
+        b"\xfe",
+        // The start of a character and no more of it.
+        b"\xc3",
+        b"\xe2",
+        b"\xe2\x82",
+        b"\xf0",
+        b"\xf0\x9f",
+        b"\xf0\x9f\x98",
+        // Longer than it may be, a surrogate, and past the last character.
+        b"\xc0\xaf",
+        b"\xe0\x80\xaf",
+        b"\xed\xa0\x80",
+        b"\xf4\x90\x80\x80",
+        // A second byte that its first does not take.
+        b"\xe0\x9f",
+        b"\xf0\x8f",
+    ];
+    match rng.below(100) {
+        0..=29 => out.extend_from_slice(rng.pick(WRONG)),
+        30..=44 => {
+            for _ in 0..1 + rng.below(6) {
+                out.push(rng.below(256) as u8);
+            }
+        }
+        45..=54 => {
+            for _ in 0..1 + rng.below(4) {
+                out.push(0x80 + rng.below(0x80) as u8);
+            }
+        }
+        // Inside a control sequence.
+        55..=64 => {
+            out.extend_from_slice(b"\x1b[3");
+            out.extend_from_slice(rng.pick(WRONG));
+            out.extend_from_slice(rng.pick(&[&b"1m"[..], b"C", b";5H", b""]));
+        }
+        // Inside a title, short and longer than a title is kept.
+        65..=76 => {
+            out.extend_from_slice(b"\x1b]2;");
+            let length = rng.pick(&[3, 10, 700, 1100]);
+            for _ in 0..length {
+                match rng.below(10) {
+                    0 => out.extend_from_slice(rng.pick(WRONG)),
+                    1 => out.extend_from_slice("世".as_bytes()),
+                    _ => out.push(b'a' + rng.below(26) as u8),
+                }
+            }
+            out.extend_from_slice(rng.pick(&[&b"\x07"[..], b"\x1b\\", b"\x9c", b""]));
+        }
+        // Inside a device control string, which one of them ends.
+        77..=86 => {
+            out.extend_from_slice(b"\x1bPq");
+            for _ in 0..rng.below(6) {
+                match rng.below(3) {
+                    0 => out.extend_from_slice(rng.pick(WRONG)),
+                    _ => out.push(b'a' + rng.below(26) as u8),
+                }
+            }
+            out.extend_from_slice(rng.pick(&[&b"\x1b\\"[..], b"swallowed?", b""]));
+        }
+        // After the escape character and after a character's first byte.
+        87..=92 => {
+            out.extend_from_slice(rng.pick(&[&b"\x1b"[..], b"\xe2\x1b[", b"\xf0\x9f\x1b"]));
+            out.extend_from_slice(rng.pick(WRONG));
+        }
+        _ => random_fragment(rng, out),
+    }
+}
+
+/// Output of `fragments` pieces, most of them not UTF-8 and the rest what
+/// [`random_output`] is made of.
+pub(super) fn hostile_output(rng: &mut Lcg, fragments: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..fragments {
+        match rng.below(3) {
+            0 => random_fragment(rng, &mut out),
+            _ => hostile_fragment(rng, &mut out),
+        }
+    }
+    out
+}
+
+/// `stream` as output in pieces of uneven lengths, with a resize here and
+/// there between two of them.
+pub(super) fn with_resizes(rng: &mut Lcg, stream: &[u8]) -> Vec<Fed> {
+    let mut fed = Vec::new();
+    for piece in in_pieces(stream, || 1 + rng.below(40) as usize) {
+        fed.push(piece);
+        if rng.below(12) == 0 {
+            let size = Size::new(1 + rng.below(50) as u16, 1 + rng.below(20) as u16);
+            fed.push(Fed::Resize(size));
+        }
+    }
+    fed
+}
