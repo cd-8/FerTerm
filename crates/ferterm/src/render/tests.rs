@@ -844,10 +844,10 @@ fn text_with_a_label_on_it_keeps_its_colours_on_a_faint_tint() {
     let (hint, selection) = (renderer.theme().hint, renderer.theme().selection);
     let tinted = BLUE.mix(hint, HINTED_AMOUNT);
     assert_ne!(tinted, BLUE);
-    // Nearer to what it was than selected text is, and not the same tint.
+    // Not the tint of selected text, and nearer to what the cell was.
     let selected = BLUE.mix(selection, SELECTION_AMOUNT);
     assert_ne!(tinted, selected);
-    assert!(HINTED_AMOUNT < SELECTION_AMOUNT);
+    assert!(tinted.contrast(BLUE) < BLUE.mix(hint, SELECTION_AMOUNT).contrast(BLUE));
 
     let labelled = [colored('M', RED, BLUE)];
     let screen = highlighted(&mut renderer, &labelled, HighlightKind::Hinted);
