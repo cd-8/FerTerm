@@ -1,0 +1,485 @@
+//! A shell that runs in a pane: the terminal it draws on, the PTY it is
+//! attached to and the thread that reads what it prints.
+//!
+//! ```text
+//! shell ─► PTY ─► reader thread ─(bounded queue)─► Live::pump ─► Terminal
+//!                       └─ wake() ─► the thread that owns the pane
+//! ```
+//!
+//! The reader thread only moves bytes from the PTY into the queue. Everything
+//! else, the terminal above all, belongs to the thread that owns the pane.
+//!
+//! The queue is bounded on purpose. When the owner falls behind, the reader
+//! blocks, the PTY fills up and the shell itself has to wait, so a program
+//! that prints without end costs a fixed amount of memory and no more.
+//!
+//! # Recording
+//!
+//! What the terminal is fed, the output and its sizes, can be recorded to a
+//! file while it is fed. The recording is the work of `tap`, which is told
+//! of both right where the terminal is fed them, and of nothing else: what
+//! is typed never passes there.
+//!
+//! # Ending
+//!
+//! [`Live::end`] tells the shell to go and returns at once, with an
+//! [`Ending`] to wait for it by. The reader thread is what the wait is for:
+//! it reads on, dropping what it reads, until the output ends, which is when
+//! the processes behind the terminal are gone. A recording that was going
+//! is stopped, and the wait is for its file to be complete as well.
+
+use std::fmt::Write as _;
+use std::io::{self, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ferterm_core::{Size, Terminal};
+
+use super::super::recordings::{Bytes, Recordings};
+use super::tap::Tap;
+use super::{RECORDING, UNTITLED, Wake};
+use crate::pty::{Pty, Shell};
+use crate::record::Status;
+
+/// The most output one read takes from the PTY, and so the size of the largest
+/// chunk in the queue.
+const CHUNK_BYTES: usize = 16 * 1024;
+
+/// How many chunks may wait for the owner before the reader thread blocks.
+/// With `CHUNK_BYTES` this caps the output held in memory at 256 KiB a pane,
+/// about what the owner applies in one of its time slices.
+pub(super) const QUEUED_CHUNKS: usize = 16;
+
+/// A shell, the terminal it draws on and the plumbing between them.
+pub struct Live {
+    terminal: Terminal,
+    pty: Pty,
+    /// The output the reader thread has read, in order. It disconnects when
+    /// the reader thread has seen the end of the output.
+    output: Receiver<Vec<u8>>,
+    /// Carries nothing, and disconnects when the reader thread is over.
+    /// Unlike `output` it can outlive the pane, which is what it is for.
+    reader_over: Receiver<()>,
+    /// Set by the reader thread when it asks for a wake and cleared by `pump`,
+    /// so that any number of chunks queued in between cost one wake.
+    notified: Arc<AtomicBool>,
+    /// Records what the terminal is fed, while a recording is being made.
+    tap: Tap,
+    exited: bool,
+}
+
+impl Live {
+    /// Starts `shell` in a terminal of `size` cells that keeps `scrollback`
+    /// lines of what scrolls off its top, or none of it with zero. The
+    /// thread that reads what the shell prints is called `name`.
+    ///
+    /// `wake` is called from that thread whenever [`Live::pump`] has
+    /// something to do: output is waiting, or the shell has exited. Output
+    /// arriving faster than the owner pumps does not multiply the calls:
+    /// there is at most one between two pumps, plus a last one when the
+    /// shell exits. That last one can come after the shell was told to end.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the shell cannot be started (see [`Pty::spawn`]) or the
+    /// reader thread cannot be created. Nothing is left running then.
+    pub fn spawn(
+        shell: &Shell,
+        size: Size,
+        scrollback: usize,
+        name: String,
+        wake: &Wake,
+    ) -> io::Result<Live> {
+        let (pty, reader) = Pty::spawn(shell, size)?;
+        let terminal = Terminal::with_scrollback(size, scrollback);
+        Live::around(pty, reader, terminal, name, wake)
+    }
+
+    /// A shell that has been started: `pty` is its controlling half,
+    /// `reader` what it prints and `terminal` what that is drawn on, which
+    /// has the size the shell was started with. [`Live::spawn`] says the
+    /// rest.
+    pub fn around(
+        pty: Pty,
+        reader: impl Read + Send + 'static,
+        terminal: Terminal,
+        name: String,
+        wake: &Wake,
+    ) -> io::Result<Live> {
+        let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
+        let (reading, reader_over): (Sender<()>, _) = mpsc::channel();
+        let notified = Arc::new(AtomicBool::new(false));
+        let asked = Arc::clone(&notified);
+        let wake = Arc::clone(wake);
+        thread::Builder::new().name(name).spawn(move || {
+            forward(reader, queue, || {
+                if !asked.swap(true, Ordering::AcqRel) {
+                    wake();
+                }
+            });
+            // The queue has lost its sending end, which is how the pane
+            // learns that the output is over. This wake is not held back:
+            // the pane may have looked just before that happened.
+            wake();
+            // Given up last of all: whoever waits for the shell to be
+            // gone is waiting for this.
+            drop(reading);
+        })?;
+        Ok(Live {
+            terminal,
+            pty,
+            output,
+            reader_over,
+            notified,
+            tap: Tap::default(),
+            exited: false,
+        })
+    }
+
+    pub fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
+    pub fn terminal_mut(&mut self) -> &mut Terminal {
+        &mut self.terminal
+    }
+
+    /// Applies queued output to the terminal for about `budget`, and sends the
+    /// shell whatever the terminal answers. At least one chunk is applied if
+    /// any is queued.
+    ///
+    /// Returns whether the time ran out before the queue did, and then
+    /// whether the terminal was fed anything.
+    pub fn pump(&mut self, budget: Duration) -> (bool, bool) {
+        // Cleared before the queue is looked at, so that a chunk queued from
+        // here on asks for a wake of its own.
+        self.notified.store(false, Ordering::Release);
+        let deadline = Instant::now() + budget;
+        let mut fed = false;
+        loop {
+            match self.output.try_recv() {
+                Ok(chunk) => {
+                    self.terminal.advance(&chunk);
+                    self.tap.output(&chunk);
+                    fed = true;
+                    // Taken after every chunk: the terminal keeps few answers
+                    // and drops those that do not fit.
+                    let replies = self.terminal.take_replies();
+                    self.write(&replies);
+                }
+                Err(TryRecvError::Empty) => return (false, fed),
+                Err(TryRecvError::Disconnected) => {
+                    self.exited = true;
+                    return (false, fed);
+                }
+            }
+            if Instant::now() >= deadline {
+                return (true, fed);
+            }
+        }
+    }
+
+    /// True once the shell has exited and all of its output has been applied.
+    pub fn has_exited(&self) -> bool {
+        self.exited
+    }
+
+    /// Gives the terminal and the shell a new grid size, and says whether
+    /// that is another than they had.
+    pub fn resize(&mut self, size: Size) -> bool {
+        if size == self.terminal.size() {
+            return false;
+        }
+        self.terminal.resize(size);
+        self.tap.resize(size);
+        // Fails only if the shell is on its way out, which `pump` reports.
+        let _ = self.pty.resize(size);
+        true
+    }
+
+    /// Writes to the shell's input.
+    ///
+    /// This never blocks, however much is written and whether or not the
+    /// shell is reading its input: the PTY keeps the bytes in memory until
+    /// the shell takes them. A paste may be written whole.
+    pub fn write(&mut self, bytes: &[u8]) {
+        // Cannot fail. Input for a shell that has exited is dropped, and
+        // `pump` reports the exit.
+        let _ = self.pty.write_all(bytes);
+    }
+
+    /// Adds to `title` what a tab is to call the pane: the title that the
+    /// shell has set, or the program's name. While a recording is being
+    /// made, that follows the mark of one and the size of its file so far.
+    pub fn title(&self, title: &mut String) {
+        if let Some(bytes) = self.tap.bytes() {
+            let _ = write!(title, "{RECORDING} {} ", Bytes(bytes));
+        }
+        let set = self.terminal.title();
+        title.push_str(if set.is_empty() { UNTITLED } else { set });
+    }
+
+    /// True while what the terminal is fed is being recorded.
+    pub fn is_recorded(&self) -> bool {
+        self.tap.is_on()
+    }
+
+    /// Starts recording what the terminal is fed from now on, in a new file
+    /// among `recordings`: see `Pane::record`. `wake` is called when there
+    /// is news of the recording.
+    pub fn record(&mut self, recordings: &Recordings, wake: &Wake) -> Result<Vec<String>, String> {
+        self.tap.start(recordings, &self.terminal, wake)
+    }
+
+    /// Stops recording, if a recording is being made, without waiting for
+    /// its file to be complete. `wake` is called when it is.
+    pub fn stop_recording(&mut self, wake: &Wake) {
+        self.tap.stop(wake);
+    }
+
+    /// Adds to `news` what there is to tell the user of the recordings
+    /// since this was last asked.
+    pub fn take_news(&mut self, news: &mut Vec<String>) {
+        self.tap.take_news(news);
+    }
+
+    /// Tells the shell to end and returns at once, whatever the shell is
+    /// doing, and stops a recording that is going.
+    pub fn end(self) -> Ending {
+        let Live {
+            pty,
+            reader_over,
+            tap,
+            ..
+        } = self;
+        // Ends the session, without blocking. The rest goes when this
+        // returns, the queue of output with it, which tells the reader
+        // thread that nobody takes what it reads any more.
+        drop(pty);
+        let (told, recordings) = tap.end();
+        Ending {
+            reader_over: Some(reader_over),
+            recordings,
+            told,
+        }
+    }
+}
+
+/// A pane that has been ended: a shell that was told to go and may not be
+/// gone yet, and the recordings of the pane that may not be complete yet.
+pub struct Ending {
+    /// Disconnects when the reader thread is over. `None` where there was
+    /// no shell.
+    reader_over: Option<Receiver<()>>,
+    /// One for each recording that was not complete when the pane ended.
+    /// It gets how the recording ended, or disconnects, when it is.
+    recordings: Vec<Receiver<Status>>,
+    /// What the user should be told of the end: where the recording is
+    /// that was going when the pane ended. Nothing if none was.
+    pub told: Vec<String>,
+}
+
+impl Ending {
+    /// The end of a pane that leaves nothing to wait for.
+    pub(super) fn of_nothing() -> Ending {
+        Ending {
+            reader_over: None,
+            recordings: Vec::new(),
+            told: Vec::new(),
+        }
+    }
+
+    /// Waits until the shell's output has ended, which is when the
+    /// processes behind the terminal are gone, and until the pane's
+    /// recordings are complete. Returns false if that takes longer than
+    /// `timeout`.
+    ///
+    /// With no time to wait it only looks: true if all of that is so
+    /// already.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let gone = |reader_over: &Receiver<()>| {
+            let over = reader_over.recv_timeout(left());
+            matches!(over, Err(RecvTimeoutError::Disconnected))
+        };
+        let complete = |recording: &Receiver<Status>| {
+            // However it ended, and whether or not that was said.
+            !matches!(
+                recording.recv_timeout(left()),
+                Err(RecvTimeoutError::Timeout)
+            )
+        };
+        self.reader_over.as_ref().is_none_or(gone) && self.recordings.iter().all(complete)
+    }
+}
+
+/// The reader thread's whole job: moves the shell's output from the PTY into
+/// the queue until the output ends, calling `notify` after each chunk.
+///
+/// Once the pane has gone, and its end of the queue with it, the output is
+/// read on to its end and dropped. The thread is then over when the shell is
+/// gone and not before, which is what an [`Ending`] goes by.
+///
+/// Returning drops `queue`, which tells a pane that is still there that the
+/// output is over.
+fn forward(mut reader: impl Read, queue: SyncSender<Vec<u8>>, notify: impl Fn()) {
+    let mut buffer = vec![0; CHUNK_BYTES];
+    let mut queue = Some(queue);
+    while let Ok(read @ 1..) = reader.read(&mut buffer) {
+        let Some(open) = &queue else {
+            continue;
+        };
+        // Blocks while the queue is full: this is where a flood of output is
+        // made to wait for the main thread.
+        if open.send(buffer[..read].to_vec()).is_ok() {
+            notify();
+        } else {
+            queue = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::super::tests::TIMEOUT;
+    use super::*;
+    use crate::record::State;
+
+    /// An ending that is not over until what comes with it is dropped.
+    pub fn ending() -> (Ending, Sender<()>) {
+        let (reading, reader_over) = mpsc::channel();
+        let ending = Ending {
+            reader_over: Some(reader_over),
+            ..Ending::of_nothing()
+        };
+        (ending, reading)
+    }
+
+    /// Waits until `reads` has counted to `count` or further.
+    pub fn wait_for_reads(reads: &AtomicUsize, count: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while reads.load(Ordering::SeqCst) < count {
+            assert!(Instant::now() < deadline, "the reader stopped short");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Output that goes on until it is told to end, counting how often it is
+    /// read.
+    #[derive(Clone, Default)]
+    struct Flood {
+        reads: Arc<AtomicUsize>,
+        over: Arc<AtomicBool>,
+    }
+
+    impl Read for Flood {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.over.load(Ordering::SeqCst) {
+                return Ok(0);
+            }
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            buffer.fill(b'x');
+            Ok(buffer.len())
+        }
+    }
+
+    impl Flood {
+        /// Waits for the output to have been read `count` times or more.
+        fn wait_for_reads(&self, count: usize) {
+            wait_for_reads(&self.reads, count);
+        }
+
+        /// Waits for the output to have been read `expected` times, then
+        /// checks that it stays there.
+        fn assert_reads_settle_at(&self, expected: usize) {
+            self.wait_for_reads(expected);
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(self.reads.load(Ordering::SeqCst), expected);
+        }
+    }
+
+    #[test]
+    fn the_reader_waits_while_the_queue_is_full() {
+        let flood = Flood::default();
+        let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
+        let read = flood.clone();
+        let reader = thread::spawn(move || forward(read, queue, || {}));
+
+        // A full queue, and one more chunk in the reader's hands.
+        flood.assert_reads_settle_at(QUEUED_CHUNKS + 1);
+        for _ in 0..5 {
+            assert_eq!(output.recv_timeout(TIMEOUT).unwrap().len(), CHUNK_BYTES);
+        }
+        flood.assert_reads_settle_at(QUEUED_CHUNKS + 6);
+
+        // The output ends, and the queue with it once it has been emptied.
+        flood.over.store(true, Ordering::SeqCst);
+        assert_eq!(output.iter().count(), QUEUED_CHUNKS + 1);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn the_reader_reads_to_the_end_of_the_output_after_its_pane_has_gone() {
+        let flood = Flood::default();
+        let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
+        let read = flood.clone();
+        let reader = thread::spawn(move || forward(read, queue, || {}));
+        flood.wait_for_reads(QUEUED_CHUNKS + 1);
+
+        // The reader is waiting for room in the queue. Without a pane it has
+        // nothing to wait for: it goes on reading, and drops what it reads.
+        drop(output);
+        flood.wait_for_reads(10 * QUEUED_CHUNKS);
+        assert!(!reader.is_finished());
+
+        // And it is over when the output is.
+        flood.over.store(true, Ordering::SeqCst);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn an_ending_is_over_when_the_reader_thread_is() {
+        let (ending, reading) = ending();
+        assert!(!ending.wait(Duration::ZERO));
+        assert!(!ending.wait(Duration::from_millis(20)));
+
+        let reader = thread::spawn(move || drop(reading));
+        assert!(ending.wait(TIMEOUT));
+        // It stays over, and looking is enough to see it.
+        assert!(ending.wait(Duration::ZERO));
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn an_ending_is_not_over_while_a_recording_is_not_complete() {
+        let (told, outcome) = mpsc::channel();
+        let (mut ending, reading) = ending();
+        ending.recordings.push(outcome);
+        drop(reading);
+        assert!(!ending.wait(Duration::from_millis(20)));
+
+        // Complete when it is said how it ended, and when nobody is left
+        // to say it.
+        let status = Status {
+            state: State::Finished,
+            bytes: 9,
+        };
+        told.send(status).unwrap();
+        assert!(ending.wait(Duration::ZERO));
+        drop(told);
+        assert!(ending.wait(Duration::ZERO));
+    }
+
+    #[test]
+    fn the_end_of_a_pane_without_a_shell_is_over_at_once() {
+        let ending = Ending::of_nothing();
+        assert!(ending.wait(Duration::ZERO));
+        assert!(ending.told.is_empty());
+    }
+}

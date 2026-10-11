@@ -1,18 +1,25 @@
-//! Every pane that is open: how their shells are started and ended, how the
-//! thread that owns them shares its time among their output, and which of
-//! them are on show.
+//! Every pane that is open: how they are started and ended, how the thread
+//! that owns them shares its time among what there is to feed their
+//! terminals, and which of them are on show.
 //!
-//! Here a pane is a shell that runs. Which tab it is in and whether it has
-//! the keyboard is the knowledge of `tabs`, which only names panes; whoever
+//! Here a pane is a terminal that something feeds: a shell that runs, or a
+//! recording that is played. Which tab it is in and whether it has the
+//! keyboard is the knowledge of `tabs`, which only names panes; whoever
 //! owns both keeps a pane here for every one that is named there.
 //!
 //! # Output
 //!
-//! Each pane has a thread that reads what its shell prints and asks for a
-//! wake by the pane's id. [`Panes::woken`] takes those, and [`Panes::pump`]
-//! applies the output of the panes that wait, in turns, for as long as it is
-//! given. A pane that is not on show takes its turn like any other: its
-//! shell is not to block for not being looked at.
+//! Each pane with a shell has a thread that reads what the shell prints
+//! and asks for a wake by the pane's id. [`Panes::woken`] takes those, and
+//! [`Panes::pump`] applies the output of the panes that wait, in turns, for
+//! as long as it is given. A pane that is not on show takes its turn like
+//! any other: its shell is not to block for not being looked at.
+//!
+//! A pane that plays a recording is not woken for what it shows next. It
+//! says when that is due, and [`Panes::due`] is the earliest of those
+//! moments: whoever owns the panes sleeps until then, and pumps. From the
+//! moment something is due, the pane waits for its turn like one with
+//! output, and has the same share of the time.
 //!
 //! # Ending
 //!
@@ -22,6 +29,7 @@
 
 use std::collections::VecDeque;
 use std::mem;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ferterm_core::Size;
@@ -29,16 +37,26 @@ use ferterm_core::Size;
 use super::area::Area;
 use super::pane::{Ending, Pane, PaneId};
 
-/// Starts the shell of a new pane. It is given the id the pane is to have
-/// and the size of its terminal, and returns the pane, or a message for the
-/// user that says why there is none. One that fails leaves nothing running.
-pub type Spawn = Box<dyn FnMut(PaneId, Size) -> Result<Pane, String>>;
+/// What feeds the terminal of a new pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source<'a> {
+    /// A shell that is started for it.
+    Shell,
+    /// The recording in this file, played from its start.
+    Recording(&'a Path),
+}
+
+/// Makes a new pane. It is given the id the pane is to have, how many cells
+/// the pane has, and what is to feed its terminal, and returns the pane, or
+/// a message for the user that says why there is none. One that fails
+/// leaves nothing running.
+pub type Spawn = Box<dyn FnMut(PaneId, Size, Source<'_>) -> Result<Pane, String>>;
 
 /// The id of the first pane that [`Panes`] starts, for whoever has that
 /// pane's shell under way before there are panes to keep it in.
 pub const FIRST_PANE: PaneId = PaneId(0);
 
-/// The panes that are open, each with its shell.
+/// The panes that are open, each with what feeds its terminal.
 pub struct Panes {
     spawn: Spawn,
     /// The number of the next pane. No pane has had it yet, nor a higher
@@ -46,8 +64,9 @@ pub struct Panes {
     next: u32,
     /// In the order they were started.
     open: Vec<Open>,
-    /// The panes with output to apply, the one whose turn is next at the
-    /// front. All of them are open and none is here twice.
+    /// The panes that were woken and have not been pumped since, or had
+    /// more to apply than their turn took, the one whose turn is next at
+    /// the front. All of them are open and none is here twice.
     waiting: VecDeque<PaneId>,
     /// The shells that were told to end and were not gone when last looked
     /// at.
@@ -62,7 +81,7 @@ struct Open {
 }
 
 impl Panes {
-    /// No panes yet. `spawn` starts the shell of every pane to come.
+    /// No panes yet. `spawn` makes every pane to come.
     pub fn new(spawn: Spawn) -> Panes {
         Panes {
             spawn,
@@ -79,17 +98,18 @@ impl Panes {
         PaneId(self.next)
     }
 
-    /// Starts a shell in a new pane with a terminal of `size` cells, and
-    /// returns the pane's id, which is what [`Panes::next_id`] said. The
-    /// pane is not on show until [`Panes::show`] lists it.
+    /// Starts a new pane of `size` cells whose terminal `source` feeds,
+    /// and returns the pane's id, which is what [`Panes::next_id`] said.
+    /// The pane is not on show until [`Panes::show`] lists it.
     ///
     /// # Errors
     ///
-    /// Returns the message of the [`Spawn`] if that cannot start the shell.
-    /// Nothing has changed then, the next id included.
-    pub fn start(&mut self, size: Size) -> Result<PaneId, String> {
+    /// Returns the message of the [`Spawn`] if that cannot make the pane:
+    /// its shell cannot be started. Nothing has changed then, the next id
+    /// included.
+    pub fn start(&mut self, size: Size, source: Source<'_>) -> Result<PaneId, String> {
         let id = self.next_id();
-        let pane = (self.spawn)(id, size)?;
+        let pane = (self.spawn)(id, size, source)?;
         debug_assert_eq!(pane.id(), id);
         self.next += 1;
         self.open.push(Open { pane, area: None });
@@ -129,7 +149,7 @@ impl Panes {
     }
 
     /// Notes that `pane` has something to pump, which is what the wake from
-    /// its reader thread says. A wake for a pane that is not open came
+    /// one of its threads says. A wake for a pane that is not open came
     /// late, and is ignored.
     pub fn woken(&mut self, pane: PaneId) {
         if self.index(pane).is_some() && !self.waiting.contains(&pane) {
@@ -137,9 +157,22 @@ impl Panes {
         }
     }
 
-    /// True while a pane has something to pump.
+    /// True while a pane has something to pump: it was woken, it had more
+    /// to apply than its last turn took, or what it plays has come due.
     pub fn has_output(&self) -> bool {
-        !self.waiting.is_empty()
+        // The clock is not looked at unless a recording is playing.
+        !self.waiting.is_empty() || self.due().is_some_and(|due| due <= Instant::now())
+    }
+
+    /// When [`Panes::pump`] next has something to do that nobody is woken
+    /// for: the earliest moment at which a pane that plays a recording has
+    /// something to show ([`Pane::due`]). `None` while no pane does, which
+    /// is so while no recording is playing.
+    ///
+    /// This looks at every pane once, which costs next to nothing.
+    pub fn due(&self) -> Option<Instant> {
+        let due = self.open.iter().filter_map(|open| open.pane.due());
+        due.min()
     }
 
     /// Applies waiting output for about `budget`, and returns true if some
@@ -151,12 +184,22 @@ impl Panes {
     /// after its turn goes to the back of the line. So a pane that prints
     /// without end does not hold up the output of another, and as the time
     /// is not overrun by more than a chunk of output, nothing else either.
+    /// A pane whose recording has something due begins to wait with this
+    /// call, behind those that wait already.
     ///
     /// `pumped` is called with each pane that had a turn, after the turn:
-    /// its terminal may show something else now, its shell may have exited
-    /// ([`Pane::has_exited`]), and it may have news ([`Pane::take_news`]).
+    /// its terminal may show something else now, it may have ended
+    /// ([`Pane::has_ended`]), and it may have news ([`Pane::take_news`]).
     pub fn pump(&mut self, budget: Duration, mut pumped: impl FnMut(&mut Pane)) -> bool {
-        let deadline = Instant::now() + budget;
+        let now = Instant::now();
+        for open in &self.open {
+            let id = open.pane.id();
+            let is_due = open.pane.due().is_some_and(|due| due <= now);
+            if is_due && !self.waiting.contains(&id) {
+                self.waiting.push_back(id);
+            }
+        }
+        let deadline = now + budget;
         let turn = budget / self.waiting.len().max(1) as u32;
         while let Some(id) = self.waiting.pop_front() {
             let Some(pane) = self.get_mut(id) else {
@@ -232,12 +275,15 @@ impl Panes {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::pane::tests::{SCROLLBACK, TIMEOUT, ending, rows, shell};
+    use super::super::pane::tests::{FOUR, HEADER, SCROLLBACK, TIMEOUT, ending, rows, shell};
+    use super::super::recordings::tests::TempDir;
     use super::*;
     use crate::pty::Shell;
+    use ferterm_core::{Key, Mods};
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::mpsc::{self, Receiver};
+    use std::thread;
 
     /// The size the panes of these tests start with.
     const SIZE: Size = Size::new(80, 24);
@@ -269,14 +315,19 @@ pub(super) mod tests {
         let (sender, wakes) = mpsc::channel();
         let program = Rc::new(RefCell::new(shell("cmd.exe", &[])));
         let next = Rc::clone(&program);
-        let spawn = move |id, size| {
+        let spawn = move |id, size, source: Source<'_>| {
             let sender = sender.clone();
             let wake = move |pane| {
                 // The test may be over by the time the shell exits.
                 let _ = sender.send(pane);
             };
-            let pane = Pane::spawn(id, &next.borrow(), size, SCROLLBACK, wake);
-            pane.map_err(|error| format!("cannot start a shell: {error}"))
+            match source {
+                Source::Shell => {
+                    let pane = Pane::spawn(id, &next.borrow(), size, SCROLLBACK, wake);
+                    pane.map_err(|error| format!("cannot start a shell: {error}"))
+                }
+                Source::Recording(file) => Ok(Pane::replay(id, file, size, SCROLLBACK, wake)),
+            }
         };
         (Box::new(spawn), Shells { program, wakes })
     }
@@ -319,9 +370,10 @@ pub(super) mod tests {
     fn panes_are_started_with_ids_that_count_up_and_the_size_asked_for() {
         let (mut panes, _shells) = panes();
         assert_eq!(panes.next_id(), PaneId(0));
-        assert_eq!(panes.start(SIZE), Ok(PaneId(0)));
+        assert_eq!(panes.start(SIZE, Source::Shell), Ok(PaneId(0)));
         assert_eq!(panes.next_id(), PaneId(1));
-        assert_eq!(panes.start(Size::new(40, 10)), Ok(PaneId(1)));
+        let smaller = panes.start(Size::new(40, 10), Source::Shell);
+        assert_eq!(smaller, Ok(PaneId(1)));
 
         assert_eq!(panes.get(PaneId(1)).unwrap().id(), PaneId(1));
         assert_eq!(size_of(&panes, PaneId(0)), SIZE);
@@ -337,7 +389,7 @@ pub(super) mod tests {
     fn a_shell_that_cannot_be_started_changes_nothing() {
         let (mut panes, shells) = panes();
         shells.fail();
-        let error = panes.start(SIZE).unwrap_err();
+        let error = panes.start(SIZE, Source::Shell).unwrap_err();
         assert!(error.starts_with("cannot start a shell: "), "{error}");
         assert_eq!(panes.next_id(), PaneId(0));
         assert!(panes.get(PaneId(0)).is_none());
@@ -345,14 +397,17 @@ pub(super) mod tests {
 
         // The id is still to be had.
         *shells.program.borrow_mut() = shell("cmd.exe", &[]);
-        assert_eq!(panes.start(SIZE), Ok(PaneId(0)));
+        assert_eq!(panes.start(SIZE, Source::Shell), Ok(PaneId(0)));
         close(panes);
     }
 
     #[test]
     fn panes_on_show_have_the_size_of_their_cells_and_the_others_keep_theirs() {
         let (mut panes, _shells) = panes();
-        let (first, second) = (panes.start(SIZE).unwrap(), panes.start(SIZE).unwrap());
+        let (first, second) = (
+            panes.start(SIZE, Source::Shell).unwrap(),
+            panes.start(SIZE, Source::Shell).unwrap(),
+        );
         let (left, right) = (Area::new(0, 0, 30, 20), Area::new(31, 0, 29, 20));
         panes.show(&[(second, right), (first, left)]);
         // In the order they were started, whatever order they are listed in.
@@ -379,12 +434,12 @@ pub(super) mod tests {
         // A step of nothing never gets to the end of the count.
         let flood = "for /l %i in (0,0,1) do @echo flood-line";
         *shells.program.borrow_mut() = shell("cmd.exe", &["/c", flood]);
-        let flooding = panes.start(SIZE).unwrap();
+        let flooding = panes.start(SIZE, Source::Shell).unwrap();
         assert_eq!(shells.wake(), flooding);
         // While the second shell starts, the output of the first piles up:
         // it gets no second wake before it is pumped.
         *shells.program.borrow_mut() = shell("cmd.exe", &["/k", "echo marker-5"]);
-        let quiet = panes.start(SIZE).unwrap();
+        let quiet = panes.start(SIZE, Source::Shell).unwrap();
         assert_eq!(shells.wake(), quiet);
         assert!(!panes.has_output());
         panes.woken(flooding);
@@ -410,7 +465,7 @@ pub(super) mod tests {
         };
         pump_until(&mut panes, &shells, shows(quiet, "marker-5"));
         pump_until(&mut panes, &shells, shows(flooding, "flood-line"));
-        assert!(!panes.get(flooding).unwrap().has_exited());
+        assert!(!panes.get(flooding).unwrap().has_ended());
         close(panes);
     }
 
@@ -421,7 +476,7 @@ pub(super) mod tests {
         assert!(!panes.has_output());
         assert!(!panes.pump(Duration::from_millis(4), |_| panic!("no pane")));
 
-        let pane = panes.start(SIZE).unwrap();
+        let pane = panes.start(SIZE, Source::Shell).unwrap();
         panes.woken(pane);
         assert!(panes.has_output());
         // Ended while it waits for its turn.
@@ -435,7 +490,10 @@ pub(super) mod tests {
     #[test]
     fn ending_a_pane_closes_it_at_once_and_its_shell_is_waited_for_at_the_end() {
         let (mut panes, _shells) = panes();
-        let (first, second) = (panes.start(SIZE).unwrap(), panes.start(SIZE).unwrap());
+        let (first, second) = (
+            panes.start(SIZE, Source::Shell).unwrap(),
+            panes.start(SIZE, Source::Shell).unwrap(),
+        );
         panes.show(&[(first, Area::of(SIZE))]);
         panes.end(first);
         assert!(panes.get(first).is_none());
@@ -478,10 +536,157 @@ pub(super) mod tests {
         drop(reading);
 
         // Looked at when the next pane ends.
-        let pane = panes.start(SIZE).unwrap();
+        let pane = panes.start(SIZE, Source::Shell).unwrap();
         panes.end(pane);
         assert_eq!(panes.ending.len(), 2);
         assert!(panes.ending[1].wait(TIMEOUT), "the shell outlived its pane");
         assert!(!panes.ending[0].wait(Duration::ZERO));
+    }
+
+    // Panes that play a recording.
+
+    /// Presses `key` in `pane` as often as `times` says.
+    fn press(panes: &mut Panes, pane: PaneId, key: Key, times: usize) {
+        for _ in 0..times {
+            panes.get_mut(pane).unwrap().send_key(key, Mods::empty());
+        }
+    }
+
+    #[test]
+    fn a_pane_that_plays_a_recording_has_its_turn_when_something_is_due() {
+        let dir = TempDir::missing("panes-due");
+        let file = dir.write("four.cast", &format!("{HEADER}{FOUR}"));
+        let (mut panes, shells) = panes();
+        assert_eq!(panes.due(), None);
+        let playing = panes.start(SIZE, Source::Recording(&file));
+        let playing = playing.unwrap();
+        // Until its file has been read, which it is woken for, nothing is
+        // due and there is nothing to pump.
+        assert_eq!(panes.due(), None);
+        assert_eq!(shells.wake(), playing);
+        assert!(!panes.has_output());
+        panes.woken(playing);
+        assert!(panes.has_output());
+        assert!(!panes.pump(Duration::from_millis(4), |_| {}));
+        assert_eq!(rows(panes.get(playing).unwrap())[0], "one");
+
+        // The next output is a second off: nothing waits, nobody has a turn,
+        // and there is a moment to come back at.
+        let due = panes.due().expect("a recording that plays is due again");
+        assert!(due > Instant::now());
+        assert!(!panes.has_output());
+        assert!(!panes.pump(Duration::from_millis(4), |_| panic!("too early")));
+
+        // That moment comes, sooner at 64 times the speed, and the pane
+        // has its turn for it without having been woken.
+        press(&mut panes, playing, Key::Char('+'), 6);
+        let due = panes.due().unwrap();
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        assert!(panes.has_output());
+        let mut turns = Vec::new();
+        let deadline = Instant::now() + TIMEOUT;
+        while rows(panes.get(playing).unwrap())[0] != "one two three" {
+            assert!(Instant::now() < deadline, "the recording did not play on");
+            thread::sleep(Duration::from_millis(1));
+            panes.pump(Duration::from_millis(4), |pane| turns.push(pane.id()));
+        }
+        assert!(turns.contains(&playing));
+        assert!(shells.wakes.try_recv().is_err());
+
+        // Paused, and then at its end, nothing is due, for as long as it
+        // is left there.
+        press(&mut panes, playing, Key::Char(' '), 1);
+        assert_eq!(panes.due(), None);
+        assert!(!panes.has_output());
+        press(&mut panes, playing, Key::End, 1);
+        assert!(panes.has_output());
+        while panes.pump(Duration::from_millis(4), |_| {}) {}
+        assert_eq!(rows(panes.get(playing).unwrap())[1], "four");
+        assert_eq!(panes.due(), None);
+        thread::sleep(Duration::from_millis(20));
+        assert!(!panes.has_output());
+        close(panes);
+    }
+
+    #[test]
+    fn a_pane_that_plays_and_a_shell_that_prints_take_turns() {
+        let dir = TempDir::missing("panes-turns");
+        // Far more at one moment than one turn feeds.
+        let line = format!("[0, \"o\", \"{}\\r\\n\"]\n", "x".repeat(60_000));
+        let entries = format!("{}[0, \"o\", \"played\"]\n", line.repeat(40));
+        let file = dir.write("burst.cast", &format!("{HEADER}{entries}"));
+        let (mut panes, shells) = panes();
+        *shells.program.borrow_mut() = shell("cmd.exe", &["/k", "echo printed-7"]);
+        let printing = panes.start(SIZE, Source::Shell).unwrap();
+        let playing = panes.start(SIZE, Source::Recording(&file));
+        let playing = playing.unwrap();
+
+        // Both are woken, in whatever order: the shell for what it
+        // printed, the other for its file.
+        let mut woken = vec![shells.wake(), shells.wake()];
+        woken.sort_by_key(|pane| pane.0);
+        assert_eq!(woken, [printing, playing]);
+        panes.woken(playing);
+        panes.woken(printing);
+
+        // The one that plays has more than its turn takes, turn after
+        // turn, and the shell's output is applied all the same.
+        let mut turns = Vec::new();
+        let deadline = Instant::now() + TIMEOUT;
+        let shows = |panes: &Panes, pane: PaneId, text: &str| {
+            let rows = rows(panes.get(pane).unwrap());
+            rows.iter().any(|row| row == text)
+        };
+        while !(shows(&panes, playing, "played") && shows(&panes, printing, "printed-7")) {
+            assert!(Instant::now() < deadline, "timed out waiting for both");
+            shells.wakes.try_iter().for_each(|pane| panes.woken(pane));
+            panes.pump(Duration::ZERO, |pane| turns.push(pane.id()));
+        }
+        let turns_of = |pane| turns.iter().filter(|&&turn| turn == pane).count();
+        assert!(turns_of(playing) >= 5, "{turns:?}");
+        assert!(turns_of(printing) >= 1, "{turns:?}");
+        // The first two turns went to each in the order they began to wait.
+        assert_eq!(turns[..2], [playing, printing]);
+        close(panes);
+    }
+
+    #[test]
+    fn ending_a_pane_that_plays_leaves_nothing_to_wait_for() {
+        let dir = TempDir::missing("panes-end");
+        let file = dir.write("four.cast", &format!("{HEADER}{FOUR}"));
+        let (mut panes, shells) = panes();
+        let playing = panes.start(SIZE, Source::Recording(&file));
+        let playing = playing.unwrap();
+        assert_eq!(shells.wake(), playing);
+        panes.woken(playing);
+        assert!(panes.end(playing).is_empty());
+        assert!(panes.get(playing).is_none());
+        // Nothing is due for a pane that is gone, and there is no shell to
+        // be gone.
+        assert_eq!(panes.due(), None);
+        assert!(!panes.has_output());
+        assert!(panes.close(Duration::ZERO));
+    }
+
+    #[test]
+    fn no_pane_is_recorded_until_one_is() {
+        let dir = TempDir::missing("panes-recorded");
+        let (mut panes, _shells) = panes();
+        let (first, second) = (
+            panes.start(SIZE, Source::Shell).unwrap(),
+            panes.start(SIZE, Source::Shell).unwrap(),
+        );
+        assert_eq!(panes.recorded().count(), 0);
+        let recorded = panes.get_mut(second).unwrap();
+        recorded.record(&dir.recordings()).unwrap();
+        assert_eq!(panes.recorded().collect::<Vec<_>>(), [second]);
+
+        // The pane that ends says where its recording is, and no other.
+        assert!(panes.end(first).is_empty());
+        let told = panes.end(second);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told[0].starts_with("the pane that closed was being recorded: "));
+        assert_eq!(panes.recorded().count(), 0);
+        close(panes);
     }
 }

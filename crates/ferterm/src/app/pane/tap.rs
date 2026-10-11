@@ -31,11 +31,8 @@ use std::thread;
 use ferterm_core::{Size, Terminal};
 
 use super::super::recordings::{self, Bytes, Recordings};
+use super::Wake;
 use crate::record::{Recorder, State, Status};
-
-/// Wakes the thread that owns a pane, for that pane: there is something
-/// new to look at. It is called from other threads, and does not block.
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// The recordings of one pane: the one being made, if any, and those that
 /// are being completed.

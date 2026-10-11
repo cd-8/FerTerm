@@ -102,7 +102,7 @@ use winit::window::WindowId;
 
 use self::keys::Input;
 use self::pane::{Pane, PaneId};
-use self::panes::{FIRST_PANE, Spawn};
+use self::panes::{FIRST_PANE, Source, Spawn};
 use self::recordings::Recordings;
 use self::session::Session;
 use self::setup::Setup;
@@ -227,20 +227,21 @@ impl Waker {
     }
 }
 
-/// What the shell of every pane is started with.
+/// What every pane is started with.
 #[derive(Clone)]
 struct Starter {
-    /// The program that runs in every pane.
+    /// The program that runs in every pane that has a shell.
     shell: Shell,
     /// How many lines of what scrolls off its top a pane's terminal keeps.
     scrollback: usize,
-    /// How a pane's reader thread wakes the event loop.
+    /// How the threads of a pane wake the event loop.
     waker: Waker,
 }
 
 impl Starter {
-    /// Starts the shell in a new pane with the given id and a terminal of
-    /// `size` cells.
+    /// Starts a new pane with the given id and `size` cells, with what
+    /// `source` says feeds its terminal: the shell, or a recording that is
+    /// played.
     ///
     /// Every shell starts in the directory the program was started in. A
     /// split does not start where the shell beside it is: a terminal learns
@@ -250,14 +251,22 @@ impl Starter {
     /// # Errors
     ///
     /// Returns a message for the user if the shell cannot be started.
-    /// Nothing is left running then.
-    fn pane(&self, id: PaneId, size: Size) -> Result<Pane, String> {
+    /// Nothing is left running then. A pane that plays a recording is
+    /// always started: what is wrong with its file is the pane's to tell.
+    fn pane(&self, id: PaneId, size: Size, source: Source<'_>) -> Result<Pane, String> {
         let waker = self.waker.clone();
         let wake = move |pane| waker.wake(pane);
-        Pane::spawn(id, &self.shell, size, self.scrollback, wake).map_err(|error| {
-            let program = self.shell.program.to_string_lossy();
-            format!("cannot start {program}: {error}")
-        })
+        let scrollback = self.scrollback;
+        match source {
+            Source::Shell => {
+                let started = Pane::spawn(id, &self.shell, size, scrollback, wake);
+                started.map_err(|error| {
+                    let program = self.shell.program.to_string_lossy();
+                    format!("cannot start {program}: {error}")
+                })
+            }
+            Source::Recording(file) => Ok(Pane::replay(id, file, size, scrollback, wake)),
+        }
     }
 }
 
@@ -277,7 +286,7 @@ impl FirstShell {
     /// had for it: the shell is then to be started when the window is
     /// there, like any other.
     fn start(starter: Starter, grid: Size) -> Option<FirstShell> {
-        let start = move || starter.pane(FIRST_PANE, grid);
+        let start = move || starter.pane(FIRST_PANE, grid, Source::Shell);
         let thread = thread::Builder::new().name("first-shell".into());
         thread.spawn(start).ok().map(FirstShell)
     }
@@ -358,19 +367,28 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
-/// What starts the shell of every pane: `starter`. The first pane to be
-/// asked for is `first`, whose shell has started already, with its terminal
-/// brought to the size that is asked for.
+/// What makes every pane: `starter`. The first pane to be asked for is
+/// `first`, which has been started already, brought to the size that is
+/// asked for.
 fn spawner(starter: Starter, first: Pane) -> Spawn {
     let mut first = Some(first);
-    Box::new(move |id, size| match first.take() {
+    Box::new(move |id, size, source| match first.take() {
         Some(mut pane) => {
             debug_assert_eq!(id, pane.id());
             pane.resize(size);
             Ok(pane)
         }
-        None => starter.pane(id, size),
+        None => starter.pane(id, size, source),
     })
+}
+
+/// The earlier of two moments of which either may not be: none if neither
+/// is.
+fn earlier(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(one.min(other)),
+        (one, other) => one.or(other),
+    }
 }
 
 /// Stops the event loop.
@@ -434,7 +452,7 @@ impl Ui {
 
         let started = match first.take() {
             Some(first) => first.take(),
-            None => starter.pane(FIRST_PANE, grid),
+            None => starter.pane(FIRST_PANE, grid, Source::Shell),
         };
         let pane = match started {
             Ok(pane) => pane,
@@ -443,7 +461,7 @@ impl Ui {
             // stands in is started here, with the window waiting for it.
             Err(why) => {
                 starter.shell = setup.fall_back(why)?;
-                starter.pane(FIRST_PANE, grid)?
+                starter.pane(FIRST_PANE, grid, Source::Shell)?
             }
         };
         let spawn = spawner(starter.clone(), pane);
@@ -608,10 +626,7 @@ impl Ui {
             self.redraw_wanted = false;
         }
         // What to wake up and draw for: that frame, or the window's draw.
-        let draw = match (frame, later) {
-            (Some(frame), Some(later)) => Some(frame.min(later)),
-            (frame, later) => frame.or(later),
-        };
+        let draw = earlier(frame, later);
         let flow = match (self.session.has_output(), self.gather_until) {
             // More output is queued than fitted in the slice: come straight
             // back, once the events that arrived meanwhile are handled.
@@ -619,8 +634,13 @@ impl Ui {
             (true, Some(gathered)) => {
                 ControlFlow::WaitUntil(draw.map_or(gathered, |draw| draw.min(gathered)))
             }
-            // With nothing due, sleep until an event arrives.
-            (false, _) => draw.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            // A recording that is played has its next output due at a
+            // moment that it knows. With nothing due, of that or of the
+            // window, sleep until an event arrives.
+            (false, _) => {
+                let due = earlier(draw, self.session.due());
+                due.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+            }
         };
         event_loop.set_control_flow(flow);
     }
@@ -740,7 +760,7 @@ mod tests {
         let first = FirstShell::start(starter.clone(), size).unwrap();
         let mut spawn = spawner(starter, first.take().unwrap());
         for id in [FIRST_PANE, PaneId(1)] {
-            let mut pane = spawn(id, size).unwrap();
+            let mut pane = spawn(id, size, Source::Shell).unwrap();
             pane.terminal_mut().advance(&b"line\r\n".repeat(50));
             assert_eq!(lines_held(&pane), 4 + 3, "{id:?}");
             close(pane);
@@ -756,8 +776,8 @@ mod tests {
         // Started for one grid, it is given the size that is asked for.
         let (size, other_size) = (Size::new(50, 5), Size::new(40, 4));
         assert_ne!(size, GRID);
-        let pane = spawn(FIRST_PANE, size).unwrap();
-        let other = spawn(PaneId(1), other_size).unwrap();
+        let pane = spawn(FIRST_PANE, size, Source::Shell).unwrap();
+        let other = spawn(PaneId(1), other_size, Source::Shell).unwrap();
         assert_eq!((pane.id(), pane.terminal().size()), (FIRST_PANE, size));
         assert_eq!(other.id(), PaneId(1));
         assert_eq!(other.terminal().size(), other_size);
