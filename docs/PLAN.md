@@ -19,7 +19,7 @@ draws the result in its own window.
 | Key model | Vim-like and modal |
 | Escape-sequence syntax | The `vte` crate, hidden inside the core |
 | Window and input | `winit` |
-| Rendering | CPU: glyph outlines read with `ttf-parser` when first drawn and filled with `ab_glyph_rasterizer`, presented with `softbuffer`, redrawing only damaged rows |
+| Rendering | CPU: glyph outlines read with `ttf-parser` when first drawn and filled with `ab_glyph_rasterizer`, drawn straight into the pixels of the window's `softbuffer` surface. Only what changed is painted and presented |
 | Threading | The main thread owns all state. Each PTY has a reader thread that forwards output over a bounded channel, and a writer thread inside `pty` so that sending input never blocks |
 | Window chrome | No system title bar. FerTerm draws its own strip, in the style of Tabby: the title now, the tabs later, and the minimise, maximise and close buttons |
 | Config file | TOML, read with the parser of the `toml` crate alone (no serde) and walked by hand against a declared layout. The crate is confined to `config/document.rs` |
@@ -99,9 +99,9 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 - [x] **Title strip.** The window's own strip in place of the system title bar: title, window buttons, dragging and resizing, and padding around the text.
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
   - [x] Font memory: a face costs its file, not a parsed copy of every glyph; the glyph cache is bounded.
-  - [ ] Start-up time, against the 50 ms budget.
+  - [ ] Start-up time, against the 50 ms budget. Measured from launch on the development machine: the first picture is on the screen after about 80 ms (it was about 105) and the prompt after about 110. About 55 ms of that is the process starting, `winit`'s event loop and window, and showing the window. Left to try: show the window before activating it, load `shell32` and `ole32` late, read the fonts once.
   - [ ] Scrollback memory: rows are stored at full width.
-  - [ ] Pixel memory: the picture is held twice (our frame and the presented buffer) and grows with the window.
+  - [x] Pixel memory: the picture is held once, in the window surface's own pixels, and a key press presents only what it changed.
 - [x] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
   - [x] Model: which panes exist, in which tab, and the cells each takes; split, close, focus by direction, tab switching. Knows nothing of shells or windows.
   - [x] Drawing: several panes in one frame with lines between them, and the tabs in the title strip.
