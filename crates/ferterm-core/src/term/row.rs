@@ -32,8 +32,19 @@ impl Row {
         }
     }
 
+    /// A row of the given cells, which must be free of half pairs, as the
+    /// cells of a row are.
+    pub fn from_cells(cells: Vec<Cell>, wrapped: bool) -> Self {
+        Self { cells, wrapped }
+    }
+
     pub fn cells(&self) -> &[Cell] {
         &self.cells
+    }
+
+    /// The row's cells, given up with the memory they are in.
+    pub fn into_cells(self) -> Vec<Cell> {
+        self.cells
     }
 
     /// True when the line was too long for this row and continues on the next
@@ -77,6 +88,24 @@ impl Row {
     pub fn reset(&mut self, cols: usize, blank: Cell) {
         self.cells.clear();
         self.grow(cols, blank);
+        self.wrapped = false;
+    }
+
+    /// Turns every cell into `blank`, as `reset` does, for a row that keeps
+    /// its length and of which it is known how much was written to: every
+    /// cell from column `written` on must be an empty cell already. Those
+    /// are left alone where they can be, which is most of the work saved
+    /// for a row that held a short line.
+    pub fn blank_out(&mut self, written: usize, blank: Cell) {
+        let written = written.min(self.cells.len());
+        let empty = Cell::default();
+        debug_assert!(self.cells[written..].iter().all(|cell| *cell == empty));
+        let stale = if blank == empty {
+            &mut self.cells[..written]
+        } else {
+            &mut self.cells[..]
+        };
+        stale.fill(blank);
         self.wrapped = false;
     }
 
