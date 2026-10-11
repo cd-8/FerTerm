@@ -54,7 +54,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 | `ferterm::command` | `Command`, `Mode` | The stable names of every user action |
 | `ferterm::input` | `Keymap` | Key-sequence matching per mode |
 | `ferterm::config` | Settings | The config file format and its defaults |
-| `ferterm::app` | Event loop, panes, layout | Wiring; the only module that knows all the others |
+| `ferterm::app` | Event loop, panes, layout | Wiring; the only module that knows all the others. A pane runs a shell or plays a recording, and the rest of the app does not tell the two apart |
 
 ### Dependency rule
 
@@ -85,7 +85,8 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 - **Visual**: normal mode with a selection.
 - **Hints** (`f` to copy, `F` to open; `ctrl+shift+h` and `ctrl+shift+o` from insert mode): every address, path and hash the pane shows gets a short label, and typing a label picks it. Only `http` and `https` addresses are ever opened.
 - **Command palette** (`:`, or `ctrl+shift+p` from any mode): every command with its description and keys, filtered by typing.
-- The search prompt, hints and the palette are not modes of the keymap: while one is up it takes the keys, and the mode beneath is untouched.
+- **Recording** (`ctrl+shift+r`, or `R` in normal mode): starts recording the focused pane to a file, and stops it. `r` in normal mode lists the recordings and plays the chosen one in a new tab; `--play <file>` starts with one. The pane that plays has no shell: its insert-mode keys are the player's (Space, the arrows, `0` to `9`, `$`, `+` and `-`, `q`), and normal mode works in it as in any pane.
+- The search prompt, hints, the palette, the list of recordings and the player's keys are not modes of the keymap: while one is up it takes the keys, and the mode beneath is untouched.
 
 ## Milestones
 
@@ -122,7 +123,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 - [ ] **M8 Record and replay.** A session is a log of what the terminal was fed: output bytes and resizes, in the order they were applied, each with a time offset. The screen at any moment is rebuilt by replaying the log.
   - [x] Module: write a recording from a thread of its own with a 64 MiB cap, read one back whatever state the file is in, and play it into a terminal with pause, speed and seeking. Seeking replays from the start: about one second per 100 MiB, so no checkpoints.
   - [ ] Core: the screen as output, so that a recording started in the middle of a session begins with what was on the screen, and a restored pane can be handed its history.
-  - [ ] Record and play back: a command starts and stops recording to a file, shown in the title strip while it runs; a player pane replays a file with pause, speed and seeking.
+  - [x] Record and play back: a command starts and stops recording to a file, shown in the title strip while it runs; a player pane replays a file with pause, speed and seeking. Until the core item above is in, a recording started in the middle of a session plays from a blank screen.
   - [ ] Restore after restart, opt-in: scrollback comes back with a fresh shell under it. Processes are not restored.
   - Rules: off by default; keystrokes are never recorded; the log has a size cap; writing happens off the main thread; no cost while off. Seeking replays from the start, with in-memory checkpoints only if that proves slow. No snapshots of internal state on disk. Look at the asciinema format first.
 - [ ] **M9 Linux and macOS.** POSIX PTY, font discovery, packaging.
