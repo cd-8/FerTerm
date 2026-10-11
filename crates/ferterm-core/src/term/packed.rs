@@ -408,6 +408,9 @@ impl Run {
     /// Adds the run to `looks`: nothing if it is empty, and several runs if
     /// it is longer than one can be.
     fn write(&self, looks: &mut Vec<u8>) {
+        if self.len == 0 {
+            return;
+        }
         let Look {
             fg,
             bg,
