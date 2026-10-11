@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
 
+// Nothing asks a file for its names yet.
+#[cfg(test)]
+mod names;
+
 /// The font files to draw with, read into memory.
 ///
 /// There is always a regular face. The bold, italic and bold-italic faces are
