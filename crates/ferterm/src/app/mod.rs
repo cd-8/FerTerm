@@ -24,6 +24,8 @@
 //!   addresses, paths and hashes, and the labels to pick them by.
 //! - `palette`: the list of commands for what is typed, and which of them
 //!   is selected.
+//! - `recordings`: the folder recordings are kept in, what a new one is
+//!   called there and which ones it holds.
 //! - `modal`: hint mode and the command palette as the session has them:
 //!   the keys each takes while it is up, what a pick does, and what is
 //!   shown of each over a pane.
@@ -78,6 +80,7 @@ mod normal;
 mod palette;
 mod pane;
 mod panes;
+mod recordings;
 mod session;
 mod setup;
 mod strip;
