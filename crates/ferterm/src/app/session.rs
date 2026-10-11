@@ -57,7 +57,7 @@ use std::time::Duration;
 use ferterm_core::{Key, Mods, Size, Terminal};
 
 use super::area::Area;
-use super::frame::{Overlay, PaneView};
+use super::frame::{Overlay, PaneView, Patches};
 use super::normal::{Direction, Normal, Scroll, Selection};
 use super::pane::{Pane, PaneId};
 use super::panes::{Panes, Spawn};
@@ -74,6 +74,7 @@ const DEFAULT_TITLE: &str = "FerTerm";
 static NO_OVERLAY: Overlay = Overlay {
     cursor: None,
     highlights: Vec::new(),
+    patches: Patches::new(),
     prompt: None,
     notice: Vec::new(),
 };

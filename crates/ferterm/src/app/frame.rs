@@ -21,6 +21,7 @@
 mod layout;
 mod marks;
 mod painted;
+mod patches;
 mod shown;
 
 use std::io;
@@ -31,6 +32,7 @@ use ferterm_core::{Size, Terminal};
 use self::layout::Layout;
 pub use self::layout::{Edge, Rect, Target};
 use self::painted::Painted;
+pub use self::patches::Patches;
 use self::shown::{Painter, Scratch, Shown};
 use super::area::Area;
 use super::pane::PaneId;
@@ -74,14 +76,22 @@ pub struct Overlay {
     /// usual.
     pub cursor: Option<(u16, u16)>,
     /// Runs of cells drawn highlighted, in any order. Where runs overlap,
-    /// the strongest kind is the one shown: `CurrentMatch` before `Match`
-    /// before `Selection`.
+    /// the strongest kind is the one shown, in the order `HighlightKind`
+    /// lists them: a row of a list before a label, a label before what it
+    /// is on, and that before `CurrentMatch`, `Match` and `Selection`.
     pub highlights: Vec<Highlight>,
+    /// Cells shown in place of the terminal's own, wherever on its rows:
+    /// the keys of a label, the rows of a list. They are cells like the
+    /// terminal's to everything else here. A highlight on one sets it
+    /// apart, which is how a patch comes to look like a label or like part
+    /// of a list, and the cursor is drawn over it.
+    pub patches: Patches,
     /// A line of text shown on the bottom row in place of the terminal's:
-    /// the search prompt. It is in the theme's plain colours, and a cursor
-    /// follows its last character, which is the only cursor drawn for as
-    /// long as there is a prompt. Text too long for the row loses its start,
-    /// and control characters in it are left out.
+    /// the search prompt. It is in the theme's plain colours, without a
+    /// highlight or a patch, and a cursor follows its last character, which
+    /// is the only cursor drawn for as long as there is a prompt. Text too
+    /// long for the row loses its start, and control characters in it are
+    /// left out.
     pub prompt: Option<String>,
     /// Lines of text shown on the bottom rows in place of the terminal's,
     /// one to a row: a notice to the user. The last line is on the bottom
@@ -90,9 +100,9 @@ pub struct Overlay {
     ///
     /// The rows of a notice are drawn in the theme's plain colours the
     /// other way round, from edge to edge of the pane, and show nothing
-    /// else: no highlight and no cursor. A line too long for its row is cut
-    /// off, with an ellipsis for what is missing, and control characters in
-    /// it are left out.
+    /// else: no highlight, no patch and no cursor. A line too long for its
+    /// row is cut off, with an ellipsis for what is missing, and control
+    /// characters in it are left out.
     pub notice: Vec<String>,
 }
 
@@ -539,7 +549,9 @@ mod tests {
     use super::super::strip::tests::{font_file, usual_fonts};
     use super::layout::Edge;
     use super::*;
-    use crate::render::HighlightKind::{CurrentMatch, Match, Selection};
+    use crate::render::HighlightKind::{
+        CurrentMatch, Hinted, Label, LabelTyped, Listed, Match, Selection,
+    };
     use crate::render::Rgb;
     use ferterm_core::Cell;
     use std::ops::{Deref, DerefMut, Range};
@@ -1844,18 +1856,302 @@ mod tests {
         assert!(shown == expected);
     }
 
+    /// Plain cells that show `text`, a cell to a character.
+    pub fn plain(text: &str) -> Vec<Cell> {
+        let cell = |ch| Cell {
+            ch,
+            ..Cell::default()
+        };
+        text.chars().map(cell).collect()
+    }
+
+    /// An overlay that is patches and nothing else: each is plain text
+    /// shown from a column of a row on, given as (column, row, text).
+    fn patched<const N: usize>(patches: [(u16, u16, &str); N]) -> Overlay {
+        let mut overlay = Overlay::default();
+        for (col, row, text) in patches {
+            overlay.patches.add(col, row, &plain(text));
+        }
+        overlay
+    }
+
+    #[test]
+    fn a_patch_shows_its_cells_in_place_of_the_terminals() {
+        let grid = Size::new(20, 4);
+        let output = "\x1b[?25l\x1b[2;1Habcdefghij";
+        let overlay = patched([(2, 1, "XY"), (18, 3, "en")]);
+        let Some(shown) = picture(grid, output, &overlay) else {
+            return;
+        };
+        // The same as when the shell has those characters there itself.
+        let typed = "\x1b[?25l\x1b[2;1HabXYefghij\x1b[4;19Hen";
+        let expected = picture(grid, typed, &Overlay::default()).unwrap();
+        assert!(shown == expected);
+        assert!(shown != picture(grid, output, &Overlay::default()).unwrap());
+
+        // What its cells are drawn with comes along.
+        let bold = Cell {
+            attrs: ferterm_core::Attrs::BOLD | ferterm_core::Attrs::UNDERLINE,
+            ..plain("X")[0]
+        };
+        let mut overlay = Overlay::default();
+        overlay.patches.add(2, 1, &[bold]);
+        let shown = picture(grid, output, &overlay).unwrap();
+        let typed = "\x1b[?25l\x1b[2;1Hab\x1b[1;4mX\x1b[0mdefghij";
+        assert!(shown == picture(grid, typed, &Overlay::default()).unwrap());
+    }
+
+    #[test]
+    fn a_highlight_sets_the_cells_of_a_patch_apart_as_it_does_the_terminals() {
+        let grid = Size::new(20, 3);
+        // An address from the fifth column of the second row on, with a
+        // label of two keys on its start, one of them typed.
+        let output = "\x1b[?25l\x1b[2;5Hhttp://x.y";
+        let looks = vec![
+            run(1, 4..=13, Hinted),
+            run(1, 4..=4, LabelTyped),
+            run(1, 5..=5, Label),
+        ];
+        let overlay = Overlay {
+            highlights: looks.clone(),
+            ..patched([(4, 1, "as")])
+        };
+        let Some(shown) = picture(grid, output, &overlay) else {
+            return;
+        };
+        // The same as those highlights on a terminal that has the keys
+        // there itself.
+        let typed = "\x1b[?25l\x1b[2;5Hastp://x.y";
+        let expected = picture(grid, typed, &highlights_of(looks)).unwrap();
+        assert!(shown == expected);
+
+        let (mut frame, mut terminal) = frame_of(grid).unwrap();
+        let [tint, label] = [Hinted, Label].map(|kind| highlight_color(&mut frame, kind));
+        terminal.advance(output.as_bytes());
+        draw(&mut frame, &mut terminal, &overlay);
+        for col in [4, 5] {
+            let key = cell(&frame, col, 1);
+            assert!(key.contains(&label) && !all(&key, label), "column {col}");
+            assert!(none(&key, tint), "column {col}");
+        }
+        // The address shows from its third character on, tinted.
+        let letter = cell(&frame, 6, 1);
+        assert!(letter.contains(&tint) && !all(&letter, tint));
+        assert!(all(&cell(&frame, 3, 1), background()));
+        assert!(all(&cell(&frame, 14, 1), background()));
+    }
+
+    /// An overlay that is these highlights and nothing else.
+    fn highlights_of(runs: Vec<Highlight>) -> Overlay {
+        Overlay {
+            highlights: runs,
+            ..Overlay::default()
+        }
+    }
+
+    #[test]
+    fn a_patch_that_comes_changes_or_goes_repaints_its_rows_alone() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 6)) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l\x1b[2;1Hunder it");
+        draw(&mut frame, &mut terminal, &Overlay::default());
+        let before = row(&frame, 1);
+
+        mark_everything(&mut frame);
+        let two = patched([(0, 1, "ab"), (5, 4, "cd")]);
+        assert!(is_stale(&frame, &two));
+        draw(&mut frame, &mut terminal, &two);
+        assert_eq!(repainted_rows(&frame), [1, 4]);
+        assert_eq!(
+            frame.painted,
+            [rows_rect(&frame, 1..2), rows_rect(&frame, 4..5)]
+        );
+        assert!(!is_stale(&frame, &two));
+
+        // The same patches again are no change.
+        mark_everything(&mut frame);
+        draw(&mut frame, &mut terminal, &two.clone());
+        assert!(all(&frame.pixels, MARK));
+
+        // One as it was, one with another character, and a new one.
+        let three = patched([(0, 1, "ab"), (5, 4, "cX"), (3, 5, "new")]);
+        assert!(is_stale(&frame, &three));
+        draw(&mut frame, &mut terminal, &three);
+        assert_eq!(repainted_rows(&frame), [4, 5]);
+        assert_eq!(frame.painted, [rows_rect(&frame, 4..6)]);
+        // One a cell further along, and one gone.
+        mark_everything(&mut frame);
+        draw(
+            &mut frame,
+            &mut terminal,
+            &patched([(1, 1, "ab"), (5, 4, "cX")]),
+        );
+        assert_eq!(repainted_rows(&frame), [1, 5]);
+        assert!(all(&row(&frame, 5), background()));
+
+        // Gone, they leave the terminal's own rows as they were.
+        mark_everything(&mut frame);
+        draw(&mut frame, &mut terminal, &Overlay::default());
+        assert_eq!(repainted_rows(&frame), [1, 4]);
+        assert!(row(&frame, 1) == before);
+        assert!(all(&row(&frame, 4), background()));
+    }
+
+    #[test]
+    fn many_patches_of_which_one_changes_repaint_one_row() {
+        let grid = Size::new(40, 12);
+        let Some((mut frame, mut terminal)) = frame_of(grid) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l");
+        // Three labels on every row, as a screenful of hints has them.
+        let labels = |changed: &str| {
+            let mut overlay = Overlay::default();
+            for row in 0..grid.rows {
+                for col in [0, 13, 26] {
+                    let keys = if (col, row) == (13, 7) { changed } else { "as" };
+                    overlay.patches.add(col, row, &plain(keys));
+                    overlay.highlights.push(run(row, col..=col + 1, Label));
+                }
+            }
+            overlay
+        };
+        draw(&mut frame, &mut terminal, &labels("as"));
+        mark_everything(&mut frame);
+        draw(&mut frame, &mut terminal, &labels("ad"));
+        assert_eq!(repainted_rows(&frame), [7]);
+        assert_eq!(frame.painted, [rows_rect(&frame, 7..8)]);
+    }
+
+    #[test]
+    fn a_patch_stays_when_the_terminal_changes_the_row_it_is_on() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l");
+        let overlay = patched([(2, 1, "ab")]);
+        draw(&mut frame, &mut terminal, &overlay);
+        let before = [cell(&frame, 2, 1), cell(&frame, 3, 1)];
+
+        // Text arrives under it and beside it.
+        mark_everything(&mut frame);
+        terminal.advance(b"\x1b[2;1Hcccccccccc");
+        draw(&mut frame, &mut terminal, &overlay);
+        assert_eq!(repainted_rows(&frame), [1]);
+        assert!([cell(&frame, 2, 1), cell(&frame, 3, 1)] == before);
+        assert!(!all(&cell(&frame, 4, 1), background()), "no text beside it");
+    }
+
+    #[test]
+    fn patches_are_cut_off_at_the_edges_of_the_grid() {
+        let Some((mut frame, mut terminal)) = frame_of(Size::new(20, 4)) else {
+            return;
+        };
+        terminal.advance(b"\x1b[?25l");
+        let overlay = patched([
+            (18, 1, "abcdef"),
+            // Not on the grid at all: right of it, below it, far from it.
+            (20, 0, "x"),
+            (0, 4, "x"),
+            (u16::MAX, u16::MAX, "x"),
+        ]);
+        draw(&mut frame, &mut terminal, &overlay);
+        assert!(all(&margins(&frame), background()));
+        assert!(all(&row(&frame, 0), background()));
+        assert!(all(&cell(&frame, 17, 1), background()));
+        assert!(!all(&cell(&frame, 18, 1), background()));
+        assert!(!all(&cell(&frame, 19, 1), background()));
+        assert!(all(&row(&frame, 3), background()));
+
+        // The same overlay over a terminal larger than the frame has cells
+        // for, and when the frame has shrunk under it.
+        let mut large = Terminal::new(Size::new(60, 12));
+        large.advance(b"\x1b[?25l");
+        draw(&mut frame, &mut large, &overlay);
+        assert!(all(&margins(&frame), background()));
+        assert!(!all(&cell(&frame, 19, 1), background()));
+        let (width, height) = frame.size_of(Size::new(10, 3));
+        frame.resize(width + 5, height + 3);
+        draw(&mut frame, &mut large, &overlay);
+        assert!(all(&below_strip(&frame), background()));
+    }
+
+    #[test]
+    fn half_a_double_width_character_beside_a_patch_is_blank() {
+        let grid = Size::new(10, 2);
+        // `a`, a character on the second and third columns, `b`.
+        let output = "\x1b[?25la\u{4e16}b";
+        let Some(on_first_half) = picture(grid, output, &patched([(1, 0, "X")])) else {
+            return;
+        };
+        let blank_after = picture(grid, "\x1b[?25laX b", &Overlay::default()).unwrap();
+        assert!(on_first_half == blank_after);
+        let on_second_half = picture(grid, output, &patched([(2, 0, "X")])).unwrap();
+        let blank_before = picture(grid, "\x1b[?25la Xb", &Overlay::default()).unwrap();
+        assert!(on_second_half == blank_before);
+    }
+
+    #[test]
+    fn the_cursor_is_drawn_over_a_patch() {
+        let grid = Size::new(20, 3);
+        // The shell's cursor is on the second row, where a patch is.
+        let overlay = patched([(0, 1, "abc")]);
+        let Some(shown) = picture(grid, "\r\n", &overlay) else {
+            return;
+        };
+        let typed = picture(grid, "\r\nabc\x1b[2;1H", &Overlay::default()).unwrap();
+        assert!(shown == typed);
+
+        // And so is the overlay's own.
+        let with_cursor = Overlay {
+            cursor: Some((2, 1)),
+            ..overlay
+        };
+        let shown = picture(grid, "\r\n", &with_cursor).unwrap();
+        let typed = picture(grid, "\r\nabc\x1b[2;3H", &Overlay::default()).unwrap();
+        assert!(shown == typed);
+    }
+
+    #[test]
+    fn the_rows_of_a_prompt_and_of_a_notice_show_no_patch() {
+        let grid = Size::new(20, 5);
+        let lines = Overlay {
+            prompt: Some("/ab".to_owned()),
+            ..notice(["one", "two"])
+        };
+        let mut both = lines.clone();
+        for row in 0..5 {
+            both.patches.add(1, row, &plain("patch"));
+        }
+        let Some(shown) = picture(grid, "", &both) else {
+            return;
+        };
+        let mut above = lines;
+        for row in 0..2 {
+            above.patches.add(1, row, &plain("patch"));
+        }
+        assert!(shown == picture(grid, "", &above).unwrap());
+    }
+
     /// An overlay with something of everything, most of it on few cells.
     fn full_overlay() -> Overlay {
-        Overlay {
+        let mut overlay = Overlay {
             cursor: Some((1, 1)),
             highlights: vec![
                 run(0, 0..=u16::MAX, Selection),
                 run(1, 0..=3, Match),
                 run(2, 1..=1, CurrentMatch),
+                run(0, 0..=1, Label),
+                run(1, 0..=u16::MAX, Listed),
             ],
+            patches: Patches::new(),
             prompt: Some("/a prompt with \u{4e16} in it".to_owned()),
             notice: vec!["a notice with \u{4e16} in it".to_owned(), "!".to_owned()],
-        }
+        };
+        overlay.patches.add(0, 0, &plain("a patch that is long"));
+        overlay.patches.add(1, 2, &plain("b"));
+        overlay
     }
 
     #[test]
@@ -1924,6 +2220,10 @@ mod tests {
             },
             Overlay {
                 highlights: full.highlights[1..].to_vec(),
+                ..full.clone()
+            },
+            Overlay {
+                patches: patched([(0, 0, "a patch that is long"), (1, 2, "c")]).patches,
                 ..full.clone()
             },
             Overlay {
