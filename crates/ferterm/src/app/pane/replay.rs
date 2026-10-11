@@ -31,7 +31,11 @@
 //! changed in the recording and is not the pane's to set: a terminal of
 //! another size would show what was never on any screen. So the pane shows
 //! as much of it as it has cells for, from the top left. When that is not
-//! all of it, the title says so, with the size that all of it takes.
+//! all of it, the title says so, with the size that all of it takes: with
+//! smaller text or a larger window there is room for it. A terminal that
+//! is smaller than the pane leaves the rest of the pane blank, and what is
+//! shown over a pane, a notice or a list, then keeps to the cells of the
+//! terminal, as it does over any terminal.
 //!
 //! # Opening
 //!

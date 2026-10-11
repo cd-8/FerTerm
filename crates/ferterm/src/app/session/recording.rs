@@ -5,7 +5,10 @@
 //!
 //! A recording is of one pane: the one with the focus when the command is
 //! run. It goes on when the focus moves elsewhere, and the same command
-//! stops it when the focus is back. Making it is the pane's work
+//! stops it when the focus is back. One command does both, on one key:
+//! which of the two it is going to do is in the title of the pane before
+//! it is run, so two commands would be two keys to remember for nothing.
+//! Making the recording is the pane's work
 //! ([`Pane::record`](super::Pane::record)); here is what the user is told
 //! of it, and when.
 //!
