@@ -3,13 +3,17 @@
 
 use std::io::{Read, Seek};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use std::{env, fs, process};
 
 use ferterm_core::{Cell, Cursor, Key, Mods, Size, Terminal};
 
 use super::cast;
+use super::play::tests::settle;
 use super::read::tests::recording_of;
-use super::read::{Fed, Recording};
+use super::write::tests::{Bench, start};
+use super::{Fed, Player, Recording, State};
 
 /// One thing a terminal is fed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -647,4 +651,73 @@ fn text_that_is_valid_replays_as_recorded_as_text_alone() {
     let file = String::from_utf8(file_of(Size::new(80, 24), &steps)).unwrap();
     assert!(file.contains(", \"B\", \"e4b8\"") && !file.contains(", \"o\", "));
     assert_replays_as_recorded(Size::new(80, 24), &steps, "a character around a resize");
+}
+
+/// Records a terminal that is fed `steps` the way a pane would, plays the
+/// file back, and checks that the player's terminal ends up as the
+/// recorded one. This goes all the way: through the recorder's thread, a
+/// file, the reader and the player.
+fn assert_plays_back_as_recorded(name: &str, steps: &[Step]) {
+    let Bench {
+        mut recorder,
+        file,
+        clock,
+        ..
+    } = start(name, u64::MAX);
+    let mut recorded = Terminal::with_scrollback(Size::new(80, 24), HISTORY);
+    for step in steps {
+        // The terminal first, then the note of it.
+        match step {
+            Step::Output(bytes) => {
+                recorded.advance(bytes);
+                recorder.output(bytes);
+            }
+            Step::Resize(size) => {
+                recorded.resize(*size);
+                recorder.resize(*size);
+            }
+        }
+        // To the shell, which the player's terminal does not have.
+        recorded.take_replies();
+        clock.fetch_add(10_000, Ordering::Relaxed);
+    }
+    assert_eq!(recorder.finish().state, State::Finished, "{name}");
+
+    let recording = Recording::open(&file.0).unwrap();
+    assert_eq!(recording.problem(), None, "{name}");
+    let mut player = Player::new(recording, HISTORY);
+    let length = Duration::from_micros(10_000 * (steps.len() as u64 - 1));
+    assert_eq!(player.length(), length, "{name}");
+
+    // Halfway, to the end, and back to the end from the start.
+    player.advance(length / 2);
+    settle(&mut player);
+    player.advance(length);
+    settle(&mut player);
+    let played = snapshot(player.terminal_mut());
+    assert!(played == snapshot(&mut recorded), "{name}: played through");
+    player.seek(Duration::ZERO);
+    settle(&mut player);
+    player.seek(length);
+    settle(&mut player);
+    assert!(
+        outcome(player.terminal_mut()) == outcome(&mut recorded),
+        "{name}: sought to the end"
+    );
+}
+
+#[test]
+fn a_terminal_recorded_to_a_file_and_played_from_it_ends_up_the_same() {
+    let mut rng = Lcg(9);
+    assert_plays_back_as_recorded("whole-session.cast", &with_resizes(&mut rng, &session()));
+    let stream = random_output(&mut rng, 3000);
+    assert_plays_back_as_recorded("whole-random.cast", &with_resizes(&mut rng, &stream));
+    let stream = hostile_output(&mut rng, 600);
+    assert_plays_back_as_recorded("whole-hostile.cast", &with_resizes(&mut rng, &stream));
+    let stream: Vec<u8> = (0..20_000).map(|_| rng.below(256) as u8).collect();
+    assert_plays_back_as_recorded("whole-bytes.cast", &with_resizes(&mut rng, &stream));
+    // As a pane hands output over: sixteen kibibytes at a time.
+    let stream = session().repeat(40);
+    let steps = in_pieces(&stream, || 16 * 1024);
+    assert_plays_back_as_recorded("whole-chunks.cast", &steps);
 }
