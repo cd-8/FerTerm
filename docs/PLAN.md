@@ -128,6 +128,9 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [ ] Restore after restart, opt-in: scrollback comes back with a fresh shell under it. Processes are not restored. To decide first: `to_output` gives back the alternate screen and the modes too, which a fresh shell should not find itself in.
   - Rules: off by default; keystrokes are never recorded; the log has a size cap; writing happens off the main thread; no cost while off. Seeking replays from the start, with in-memory checkpoints only if that proves slow. No snapshots of internal state on disk. Look at the asciinema format first.
 - [ ] **M9 Linux and macOS.** POSIX PTY, font discovery, packaging. Put off for now: not to be started until it is asked for.
+- [ ] **M10 Panes by direction, clicks, and characters the font lacks.** Asked for after the first days of use.
+  - [ ] Panes: `ctrl+shift+h`, `j`, `k` and `l` split the focused pane with the new one on that side, and `alt+h`, `j`, `k` and `l` move the focus that way, in every mode. A click in a pane gives it the focus. Copying a hint from insert mode moves off `ctrl+shift+h`, to `ctrl+shift+f`.
+  - [ ] Glyphs: a character the font lacks is drawn from another installed font, which is looked for when the character is first shown, in place of the missing-glyph box. Programs such as Claude Code draw much of their screen with such characters. The lines and blocks that have to join from one cell to the next are drawn by code where the fonts do not make them join.
 
 ## Working agreements
 
