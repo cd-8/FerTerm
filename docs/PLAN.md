@@ -100,7 +100,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
 - [ ] **M4 Performance pass.** Damage tracking end to end, measurements against the budgets.
   - [x] Font memory: a face costs its file, not a parsed copy of every glyph; the glyph cache is bounded.
   - [ ] Start-up time, against the 50 ms budget. Measured from launch on the development machine: the first picture is on the screen after about 80 ms (it was about 105) and the prompt after about 110. About 55 ms of that is the process starting, `winit`'s event loop and window, and showing the window. Left to try: show the window before activating it, load `shell32` and `ole32` late, read the fonts once.
-  - [ ] Scrollback memory: rows are stored at full width.
+  - [x] Scrollback memory: history is kept as text and runs of cells that look alike, not as rows of cells. 10,000 lines of ordinary output cost about 0.6 MB (16.5 MB before), and a pane with a full scrollback idles at about 10 MB.
   - [x] Pixel memory: the picture is held once, in the window surface's own pixels, and a key press presents only what it changed.
 - [x] **M5 Splits and tabs.** Layout tree with panes as leaves, tab list.
   - [x] Model: which panes exist, in which tab, and the cells each takes; split, close, focus by direction, tab switching. Knows nothing of shells or windows.
