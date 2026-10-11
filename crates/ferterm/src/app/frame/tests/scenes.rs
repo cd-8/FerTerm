@@ -100,24 +100,24 @@ fn quarters() -> [Tile; 4] {
 }
 
 /// Draws `tiles` with nothing between them.
-fn draw_tiles(frame: &mut Frame, tiles: &mut [Tile]) {
+fn draw_tiles(frame: &mut Screen, tiles: &mut [Tile]) {
     draw_scene(frame, tiles, &[]);
 }
 
-fn draw_scene(frame: &mut Frame, tiles: &mut [Tile], separators: &[Area]) {
+fn draw_scene(frame: &mut Screen, tiles: &mut [Tile], separators: &[Area]) {
     frame.draw(tiles.iter_mut().map(Tile::picture), separators);
 }
 
-fn tiles_are_stale(frame: &Frame, tiles: &[Tile]) -> bool {
+fn tiles_are_stale(frame: &Screen, tiles: &[Tile]) -> bool {
     scene_is_stale(frame, tiles, &[])
 }
 
-fn scene_is_stale(frame: &Frame, tiles: &[Tile], separators: &[Area]) -> bool {
+fn scene_is_stale(frame: &Screen, tiles: &[Tile], separators: &[Area]) -> bool {
     frame.is_stale(tiles.iter().map(Tile::view), separators)
 }
 
 /// The pixels of the cells of `cells`, which must be on the grid.
-fn cells_of(frame: &Frame, cells: Area) -> Vec<u32> {
+fn cells_of(frame: &Screen, cells: Area) -> Vec<u32> {
     let (col, row) = (u32::from(cells.col), u32::from(cells.row));
     let columns = across(frame, col..col + u32::from(cells.cols));
     let rows = down(frame, row..row + u32::from(cells.rows));
@@ -125,18 +125,18 @@ fn cells_of(frame: &Frame, cells: Area) -> Vec<u32> {
 }
 
 /// The pixels of row `row` of a pane in `pane`.
-fn row_of(frame: &Frame, pane: Area, row: u16) -> Vec<u32> {
+fn row_of(frame: &Screen, pane: Area, row: u16) -> Vec<u32> {
     cells_of(frame, Area::new(pane.col, pane.row + row, pane.cols, 1))
 }
 
 /// The pixels of the cell at (`col`, `row`) of a pane in `pane`.
-fn cell_of(frame: &Frame, pane: Area, col: u16, row: u16) -> Vec<u32> {
+fn cell_of(frame: &Screen, pane: Area, col: u16, row: u16) -> Vec<u32> {
     cells_of(frame, Area::new(pane.col + col, pane.row + row, 1, 1))
 }
 
 /// The pixels below the strip that are in none of `areas`: the cells between
 /// them and the space around the grid.
-fn around(frame: &Frame, areas: &[Area]) -> Vec<u32> {
+fn around(frame: &Screen, areas: &[Area]) -> Vec<u32> {
     let rects: Vec<Rect> = areas.iter().map(|&area| frame.layout.cells(area)).collect();
     let within = |rect: &Rect, x: u32, y: u32| {
         let (x, y) = (i64::from(x), i64::from(y));
@@ -162,7 +162,7 @@ fn areas(tiles: &[Tile]) -> Vec<Area> {
 /// Which rows of each pane have been painted since everything was marked.
 /// Fails if a row was painted in part, or anything outside the panes at
 /// all.
-fn repainted(frame: &Frame, tiles: &[Tile]) -> Vec<Vec<u16>> {
+fn repainted(frame: &Screen, tiles: &[Tile]) -> Vec<Vec<u16>> {
     assert!(all(&strip(frame), MARK), "the strip was painted");
     let outside = around(frame, &areas(tiles));
     assert!(
@@ -207,7 +207,7 @@ fn count(pixels: &[u32], color: u32) -> usize {
 
 /// Whether `pixels`, those of one cell, show the outline of a cursor around
 /// a blank: the colour of the cursor along its edges and nowhere else.
-fn is_outline(frame: &Frame, pixels: &[u32]) -> bool {
+fn is_outline(frame: &Screen, pixels: &[u32]) -> bool {
     let (width, height) = frame.renderer.cell_size();
     let edge = 2 * width + 2 * (height - 2);
     count(pixels, cursor_color()) == edge as usize
@@ -323,6 +323,62 @@ fn output_in_one_pane_repaints_its_rows_and_nothing_of_the_others() {
     tiles[3].print("\x1b[1;1Hz\x1b[2;1Hz");
     draw_tiles(&mut frame, &mut tiles);
     assert_eq!(repainted(&frame, &tiles), [vec![3], NONE, NONE, vec![0, 1]]);
+}
+
+#[test]
+fn a_draw_says_it_painted_the_rows_of_each_pane_that_changed_and_no_more() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    for tile in &mut tiles {
+        tile.print("some\r\ntext");
+    }
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert_eq!(frame.painted, [everything(&frame)]);
+
+    // One row of the second pane and two of the third: the cells of those
+    // rows, as wide as their panes.
+    tiles[1].print("\x1b[2;1Hx");
+    tiles[2].print("\x1b[1;1Hy\x1b[2;1Hz");
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let rows = [Area::new(21, 1, 20, 1), Area::new(0, 5, 20, 2)];
+    assert_eq!(frame.painted, rows.map(|rows| frame.layout.cells(rows)));
+
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert_eq!(frame.painted, []);
+
+    // A pane that gives up its last row: all of where it is now and the
+    // row it left, which join up.
+    tiles[3].move_to(Area::new(21, 5, 20, 3));
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert_eq!(frame.painted, [frame.layout.cells(QUARTERS[3])]);
+}
+
+#[test]
+fn panes_and_lines_are_all_painted_again_in_pixels_that_have_lost_the_picture() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    for (tile, text) in tiles.iter_mut().zip(["a", "b", "c", "d"]) {
+        tile.print(&format!("\x1b[?25h{text}\r\nmore"));
+    }
+    tiles[1].overlay = full_overlay();
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let before = frame.pixels.clone();
+
+    frame.lose();
+    assert!(!scene_is_stale(&frame, &tiles, &CROSS));
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert!(frame.pixels == before);
+    assert_eq!(frame.painted, [everything(&frame)]);
+
+    // And what changes afterwards is painted where it was before.
+    mark_everything(&mut frame);
+    tiles[2].print("\x1b[4;1Hlast");
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert_eq!(repainted(&frame, &tiles), [NONE, NONE, vec![1, 3], NONE]);
 }
 
 #[test]
@@ -455,7 +511,7 @@ fn a_change_of_focus_repaints_the_rows_of_the_two_cursors_and_no_other() {
     draw_tiles(&mut frame, &mut tiles);
 
     /// Moves the keyboard to pane `pane` and says which rows that repaints.
-    fn focus(frame: &mut Frame, tiles: &mut [Tile; 4], pane: usize) -> Vec<Vec<u16>> {
+    fn focus(frame: &mut Screen, tiles: &mut [Tile; 4], pane: usize) -> Vec<Vec<u16>> {
         for (index, tile) in tiles.iter_mut().enumerate() {
             tile.focused = index == pane;
         }
@@ -588,7 +644,7 @@ fn panes_that_take_the_place_of_others_are_painted_whole_and_those_are_forgotten
     let first_tab = cells_of(&frame, Area::of(GRID));
     /// Fails unless both halves were painted whole and nothing around the
     /// grid was.
-    fn both_were_painted(frame: &Frame) {
+    fn both_were_painted(frame: &Screen) {
         for half in [LEFT, RIGHT] {
             assert!(none(&cells_of(frame, half), MARK));
         }
@@ -791,14 +847,14 @@ fn accent() -> u32 {
 /// Where the lines of `CROSS` are in a picture of `GRID`: the column of
 /// pixels of the one that runs down, and the row of pixels of the two that
 /// run across.
-fn cross_at(frame: &Frame) -> (u32, u32) {
+fn cross_at(frame: &Screen) -> (u32, u32) {
     let down = frame.layout.line(DOWN, &CROSS);
     let across = frame.layout.line(ACROSS[0], &CROSS);
     (down.left as u32, across.top as u32)
 }
 
 /// How many pixels the lines of `CROSS` have between them.
-fn cross_pixels(frame: &Frame) -> usize {
+fn cross_pixels(frame: &Screen) -> usize {
     let below_strip = frame.height - frame.layout.strip_height();
     (frame.width + below_strip - 1) as usize
 }
@@ -884,8 +940,8 @@ fn the_lines_along_the_pane_with_the_keyboard_are_in_the_accent() {
     let mut tiles = quarters();
     draw_scene(&mut frame, &mut tiles, &CROSS);
     let (x, y) = cross_at(&frame);
-    let across = |frame: &Frame, columns: Range<u32>| area(frame, columns, y..y + 1);
-    let down = |frame: &Frame, rows: Range<u32>| area(frame, x..x + 1, rows);
+    let across = |frame: &Screen, columns: Range<u32>| area(frame, columns, y..y + 1);
+    let down = |frame: &Screen, rows: Range<u32>| area(frame, x..x + 1, rows);
 
     // The first pane is the upper left one: the lines to its right and
     // below it, as far as where they cross, and no other part of them.

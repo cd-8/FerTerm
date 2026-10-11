@@ -2,8 +2,15 @@
 //!
 //! A [`View`] is the one thing that touches the windowing system's window and
 //! the surface its pixels are presented through. It keeps the [`Frame`] the
-//! same size as the window, sizes everything in it to the display, and
-//! copies the frame to the screen when asked to draw.
+//! same size as the window and sizes everything in it to the display.
+//!
+//! The picture is in memory once: in the surface's own pixels, which the
+//! view lends to the frame for each draw. The frame decides what to paint
+//! there. The view only says whether the pixels are still those of the draw
+//! before, and puts on the screen what the frame says it painted. It puts
+//! all of the picture there when the system has lost some of it, which
+//! `exposure` tells, and once more a moment after, which makes up for a
+//! present that the system lost without saying so.
 //!
 //! The window has no title bar or border from the system: the strip the
 //! frame draws stands in for them. So the view also carries the mouse to
@@ -11,6 +18,7 @@
 //! comes back: minimise it, maximise it, move it, resize it. What a click
 //! asks for beyond that, it hands on as a [`Request`].
 
+mod exposure;
 mod pointer;
 
 use std::num::NonZeroU32;
@@ -23,13 +31,27 @@ use winit::event::{ElementState, MouseButton};
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes};
 
+use self::exposure::Exposure;
 use self::pointer::{Action, Pointer};
 use super::area::Area;
-use super::frame::{Edge, Frame, PaneView};
+use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
 /// that arrives faster is drawn together.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+
+/// How long after the system needed all of the picture it is given all of
+/// it once more: after the window was shown, uncovered or given another
+/// size.
+///
+/// At those moments the system sets up the surface that the window is
+/// shown from. What is presented while that is under way can be lost, when
+/// something holds the system up, as another program copying the window's
+/// pixels does, and the system does not ask for it again. Presenting all of
+/// the picture once the surface is there puts that right. So a draw is due
+/// this long after ([`View::redraw_due`]), and until it has been made every
+/// present is of all of the picture.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// What a click in the window asks for that is not the window's own to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,9 +71,18 @@ pub enum Request {
 /// The setters do nothing when given what the view already has, so they can
 /// be called after every event with the current state of things.
 pub struct View {
-    /// Owns the window: it is reached through `surface.window()`.
+    /// Owns the window, which is reached through `surface.window()`, and
+    /// the pixels of the picture, which are lent to the frame to draw in.
     surface: Surface<OwnedDisplayHandle, Window>,
     frame: Frame,
+    /// Since when the screen may not show the picture as the surface has
+    /// it: when the system last wanted all of the picture, when presenting
+    /// failed, or when the window was created. Every present is of all of
+    /// the picture until one is made `SETTLE` after this, which a draw is
+    /// due for then, and that one makes it `None`.
+    unsettled: Option<Instant>,
+    /// What a draw painted, as the surface takes it: working memory.
+    painted: Vec<softbuffer::Rect>,
     /// The title and the input-method setting as last given to the window.
     title: String,
     ime_allowed: bool,
@@ -79,9 +110,8 @@ impl View {
     /// Fails with a message for the user if there is no usable font, or the
     /// window or its surface cannot be created.
     pub fn open(event_loop: &ActiveEventLoop, font_px: f32, grid: Size) -> Result<View, String> {
-        let attributes = undecorated(Window::default_attributes().with_visible(false));
         let window = event_loop
-            .create_window(attributes)
+            .create_window(attributes())
             .map_err(|error| format!("cannot open a window: {error}"))?;
         // Only the window knows which display it is on, and so its scale.
         let scale = window.scale_factor();
@@ -102,6 +132,8 @@ impl View {
         Ok(View {
             surface,
             frame,
+            unsettled: Some(Instant::now()),
+            painted: Vec::new(),
             title: String::new(),
             ime_allowed: false,
             drawn: None,
@@ -111,7 +143,8 @@ impl View {
         })
     }
 
-    /// Puts the window on the screen.
+    /// Puts the window on the screen. Draw right after: until the first
+    /// draw the window has nothing of its own to show there.
     pub fn show(&self) {
         self.window().set_visible(true);
     }
@@ -288,6 +321,16 @@ impl View {
         (next > Instant::now()).then_some(next)
     }
 
+    /// When the window is to be drawn although nothing in it has changed,
+    /// or `None` if no such draw is due.
+    ///
+    /// One is due a moment after the system last needed all of the
+    /// picture. That draw gives it all of the picture once more, which
+    /// makes up for a present that the system lost without saying so.
+    pub fn redraw_due(&self) -> Option<Instant> {
+        self.unsettled.map(|since| since + SETTLE)
+    }
+
     /// Asks the windowing system for a `RedrawRequested` event, which is
     /// when to call [`View::draw`].
     pub fn request_redraw(&self) {
@@ -308,16 +351,81 @@ impl View {
         panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
         separators: &[Area],
     ) {
-        self.frame.draw(panes, separators);
-        self.drawn = Some(Instant::now());
-        // Nothing can be done about a failure but to try again next frame.
-        if let Err(error) = self.present() {
+        let now = Instant::now();
+        self.drawn = Some(now);
+        // Nothing can be done about a failure but to try again with the
+        // next draw, which then has all of the picture to put on the screen.
+        if let Err(error) = self.paint(now, panes, separators) {
+            self.unsettled = Some(now);
             eprintln!("ferterm: cannot draw the window: {error}");
         }
     }
 
     fn window(&self) -> &Window {
         self.surface.window()
+    }
+
+    /// What [`View::draw`] does, when it can: has the frame paint in the
+    /// surface's pixels and presents what it painted, or all of the
+    /// picture while the screen may not show it. `now` is the time of the
+    /// draw.
+    fn paint<'a>(
+        &mut self,
+        now: Instant,
+        panes: impl IntoIterator<Item = (PaneView<'a>, &'a mut Terminal)>,
+        separators: &[Area],
+    ) -> Result<(), SoftBufferError> {
+        let size = (self.frame.width(), self.frame.height());
+        let (Some(width), Some(height)) = (NonZeroU32::new(size.0), NonZeroU32::new(size.1)) else {
+            // A picture of no size has no pixels to lend. The frame is
+            // still told of the draw, so that it does not go on asking
+            // for one.
+            let none = Pixels {
+                memory: &mut [],
+                current: false,
+            };
+            self.frame.draw(none, panes, separators);
+            return Ok(());
+        };
+        // Asked before anything is presented, which is when the system
+        // forgets what it wanted.
+        let exposure = exposure::exposure(self.window());
+        self.surface.resize(width, height)?;
+        let mut buffer = self.surface.buffer_mut()?;
+        // The surface counts how many presents ago these pixels were the
+        // ones on the screen, and says 0 of pixels that never were. Only
+        // after exactly one do they hold the picture of the draw before.
+        let current = buffer.age() == 1;
+        let pixels = Pixels {
+            memory: &mut buffer,
+            current,
+        };
+        let painted = self.frame.draw(pixels, panes, separators);
+
+        // What the system has lost it has to be given again, and from now
+        // the screen cannot be taken to show the picture.
+        if exposure == Exposure::Lost {
+            self.unsettled = Some(now);
+        }
+        // All of the picture is presented while the screen may not show
+        // it, when the pixels were not those of the draw before, which
+        // had all of them painted, and where there is no telling what the
+        // system still has.
+        let all = self.unsettled.is_some() || !current || exposure == Exposure::Unknown;
+        if all {
+            buffer.present()?;
+            // Given whole to a surface that has had time to settle, the
+            // picture is there.
+            let settled = |since| now.duration_since(since) >= SETTLE;
+            if self.unsettled.is_some_and(settled) {
+                self.unsettled = None;
+            }
+        } else if !painted.is_empty() {
+            self.painted.clear();
+            self.painted.extend(painted.iter().filter_map(to_surface));
+            buffer.present_with_damage(&self.painted)?;
+        }
+        Ok(())
     }
 
     /// Works out what the pointer is over where it is now, and shows it: in
@@ -341,37 +449,42 @@ impl View {
             self.cursor = cursor;
         }
     }
-
-    /// Copies the frame to the window.
-    fn present(&mut self) -> Result<(), SoftBufferError> {
-        let (width, height) = (self.frame.width(), self.frame.height());
-        let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
-            return Ok(());
-        };
-        self.surface.resize(width, height)?;
-        let mut buffer = self.surface.buffer_mut()?;
-        let pixels = self.frame.pixels();
-        if buffer.len() == pixels.len() {
-            buffer.copy_from_slice(pixels);
-        }
-        buffer.present()
-    }
 }
 
-/// Makes `attributes` those of a window without a title bar or border from
-/// the system.
+/// A rectangle of the picture as the surface takes one to present, or
+/// `None` for one that is empty or not within the picture, which the frame
+/// reports none of.
+fn to_surface(rect: &Rect) -> Option<softbuffer::Rect> {
+    Some(softbuffer::Rect {
+        x: u32::try_from(rect.left).ok()?,
+        y: u32::try_from(rect.top).ok()?,
+        width: NonZeroU32::new(rect.width)?,
+        height: NonZeroU32::new(rect.height)?,
+    })
+}
+
+/// What the program's window is created with: not shown yet, and without a
+/// title bar or border from the system.
 ///
 /// On Windows such a window is still one to the system in every other way:
 /// it keeps its entry in the taskbar, Alt+F4, the snapping keys and its
 /// maximised size. What it loses with the border is its shadow and, on
 /// Windows 11, its rounded corners. Asking for the corners brings both
 /// back, and a hairline border with them.
-fn undecorated(attributes: WindowAttributes) -> WindowAttributes {
-    let attributes = attributes.with_decorations(false);
+///
+/// There, too, a window is made ready to have files dropped on it unless
+/// told otherwise, which takes longer than all the rest of creating it.
+/// Nothing here takes a dropped file, so it is told otherwise.
+fn attributes() -> WindowAttributes {
+    let attributes = Window::default_attributes()
+        .with_visible(false)
+        .with_decorations(false);
     #[cfg(windows)]
     let attributes = {
         use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
-        attributes.with_corner_preference(CornerPreference::Round)
+        attributes
+            .with_corner_preference(CornerPreference::Round)
+            .with_drag_and_drop(false)
     };
     attributes
 }

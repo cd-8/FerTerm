@@ -33,6 +33,10 @@ use super::pane::{Ending, Pane, PaneId};
 /// user that says why there is none. One that fails leaves nothing running.
 pub type Spawn = Box<dyn FnMut(PaneId, Size) -> Result<Pane, String>>;
 
+/// The id of the first pane that [`Panes`] starts, for whoever has that
+/// pane's shell under way before there are panes to keep it in.
+pub const FIRST_PANE: PaneId = PaneId(0);
+
 /// The panes that are open, each with its shell.
 pub struct Panes {
     spawn: Spawn,
@@ -61,7 +65,7 @@ impl Panes {
     pub fn new(spawn: Spawn) -> Panes {
         Panes {
             spawn,
-            next: 0,
+            next: FIRST_PANE.0,
             open: Vec::new(),
             waiting: VecDeque::new(),
             ending: Vec::new(),
