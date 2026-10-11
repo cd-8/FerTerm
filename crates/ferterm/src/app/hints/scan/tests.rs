@@ -863,6 +863,15 @@ const LINES: &[(&str, &[(Kind, &str)])] = &[
     ),
     ("10/11/2026  04:01 AM    <DIR>          crates", &[]),
     ("-rw-r--r-- 1 me staff 1234 Oct 11 04:01 Cargo.toml", &[]),
+    ("-rw-r--r-- 1 me staff 10485760 Oct 11 04:01 big.bin", &[]),
+    // Two things that the rules get wrong, kept here so that it is known.
+    // A rate reads as a path, as anything with a separator and a letter
+    // does. And the `$` of a shell's prompt is a character of names, which
+    // `$HOME/x` and the share `\\server\c$` need it to be.
+    (
+        "Receiving objects: 100% (1234567/1234567), 12.34 MiB | 1.50 MiB/s, done.",
+        &[(Path, "MiB/s")],
+    ),
     (
         "me@host:~/src/ferterm$ cp ~/notes/todo.txt /mnt/backup/",
         &[
