@@ -424,6 +424,9 @@ impl Ui {
         };
         let pane = match started {
             Ok(pane) => pane,
+            // A mistake in the config file does not keep the program from
+            // starting. This one is found out late, so the shell that
+            // stands in is started here, with the window waiting for it.
             Err(why) => {
                 starter.shell = setup.fall_back(why)?;
                 starter.pane(FIRST_PANE, grid)?
@@ -434,7 +437,9 @@ impl Ui {
         // Whatever the first shell printed before there was an event loop
         // to wake has asked for nothing, so it is looked for unasked.
         session.woken(FIRST_PANE);
-        // Asked last, when everything that can add to them has been done.
+        // Asked last, when everything that can add to it has been done. A
+        // release build on Windows has no console for stderr to reach, so
+        // the window says it too.
         let problems = setup.problems();
         for line in &problems {
             eprintln!("ferterm: {line}");
