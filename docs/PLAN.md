@@ -108,7 +108,7 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] App: a shell per pane, the commands, focus, closing, and exit when the last pane goes.
 - [ ] **M6 Config.** TOML file for font, colours and key bindings.
   - [x] Config: a file to settings and warnings, where the file is on each platform, unbinding a key, and `docs/config.example.toml` as the reference.
-  - [ ] Render: a font by its family name or from a named file.
+  - [x] Render: a font by its family name or from a named file, and one loaded copy shared between renderers.
   - [ ] App: apply the settings (colours, keys, font, shell, window size, scrollback), `--config`, and show the warnings.
 - [ ] **M7 Hint mode and command palette.**
 - [ ] **M8 Record and replay.** A session is a log of what the terminal was fed: output bytes and resizes, in the order they were applied, each with a time offset. The screen at any moment is rebuilt by replaying the log.
