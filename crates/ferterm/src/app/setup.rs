@@ -143,6 +143,15 @@ impl Setup {
         &self.settings.hint_alphabet
     }
 
+    /// The folder that recordings are written to and listed from: the one
+    /// the settings name, or else the platform's place for them. `None`
+    /// where the settings name none and the platform has no such place.
+    /// Whether the folder is there is not looked into.
+    pub fn recordings_dir(&self) -> Option<PathBuf> {
+        let named = self.settings.recordings_dir.clone();
+        named.or_else(config::default_recordings_dir)
+    }
+
     /// The colours everything is drawn in.
     pub fn theme(&self) -> Theme {
         theme(&self.settings.colors)
@@ -448,6 +457,24 @@ mod tests {
                 "line 2: hints.alphabet: expected a string of 2 to 64 different characters, none \
               of them a blank, found \"jj\"; the default is used"
             ]
+        );
+    }
+
+    #[test]
+    fn the_recordings_are_in_the_folder_the_file_names_or_else_the_platforms() {
+        let setup = from_text("recordings", "[recordings]\ndirectory = 'D:\\Casts'\n");
+        assert_eq!(setup.recordings_dir(), Some(PathBuf::from(r"D:\Casts")));
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+
+        // Asking for the platform's place reads the environment and
+        // nothing else: no folder is looked at or made.
+        let usual = config::default_recordings_dir();
+        assert_eq!(without_a_file().recordings_dir(), usual);
+        let setup = from_text("no-recordings", "[recordings]\ndirectory = 7\n");
+        assert_eq!(setup.recordings_dir(), usual);
+        assert_eq!(
+            told(&setup),
+            ["line 2: recordings.directory: expected a string, found 7; the default is used"]
         );
     }
 

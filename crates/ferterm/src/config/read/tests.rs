@@ -58,7 +58,7 @@ fn a_text_that_sets_nothing_gives_the_defaults() {
         "",
         "\n\n",
         "# only a comment\n",
-        "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[colors]\n[colors.ansi]\n",
+        "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[recordings]\n[colors]\n[colors.ansi]\n",
         "[keys]\n[keys.insert]\n[keys.normal]\n[keys.visual]\n",
         "font = {}\nkeys = { normal = {} }\n",
     ];
@@ -87,6 +87,9 @@ args = ["-NoLogo", "-NoProfile"]
 
 [hints]
 alphabet = "aoeuidhtns"
+
+[recordings]
+directory = 'D:\Casts'
 
 [colors]
 foreground = "#010203"
@@ -145,6 +148,7 @@ fn every_key_is_applied() {
             args: vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
         },
         hint_alphabet: "aoeuidhtns".to_owned(),
+        recordings_dir: Some(PathBuf::from(r"D:\Casts")),
         colors: Colors {
             foreground: [1, 2, 3],
             background: [4, 5, 6],
@@ -208,8 +212,34 @@ fn a_setting_changes_nothing_but_itself() {
 
 #[test]
 fn a_string_left_empty_is_a_setting_not_made() {
-    let read = settings("[font]\nfamily = \"\"\nfile = ''\n[shell]\nprogram = \"\"\nargs = []\n");
+    let read = settings(
+        "[font]\nfamily = \"\"\nfile = ''\n[shell]\nprogram = \"\"\nargs = []\n\
+         [recordings]\ndirectory = \"\"\n",
+    );
     assert_eq!(read, Settings::default());
+}
+
+#[test]
+fn the_folder_for_recordings_is_a_path_taken_as_it_is_written() {
+    let read = settings("[recordings]\ndirectory = 'D:\\Casts\\mine'\n");
+    assert_eq!(read.recordings_dir, Some(PathBuf::from(r"D:\Casts\mine")));
+    // Whether there is such a folder is not looked into here.
+    let read = settings("[recordings]\ndirectory = \"no such folder/at all\"\n");
+    assert_eq!(read.recordings_dir, Some("no such folder/at all".into()));
+
+    for (written, found) in [("7", "7"), ("[\"a\"]", "an array"), ("true", "true")] {
+        assert_eq!(
+            refused(&format!("[recordings]\ndirectory = {written}\n")),
+            format!(
+                "line 2: recordings.directory: expected a string, found {found}; the default is \
+                 used"
+            )
+        );
+    }
+    assert_eq!(
+        refused("[recordings]\nfolder = 'D:\\Casts'\n"),
+        "line 2: recordings.folder: unknown key, ignored; the only one known here is directory"
+    );
 }
 
 #[test]
@@ -555,7 +585,7 @@ fn a_text_of_nothing_but_mistakes_is_read_like_any_other() {
         [
             format!(
                 "line 1: \"{cut}…\": unknown key, ignored; the known ones here are font, window, \
-                 scrollback, shell, hints, colors and keys"
+                 scrollback, shell, hints, recordings, colors and keys"
             ),
             format!(
                 "line 3: keys.normal.q: unknown command \"{}…, the binding is ignored",
@@ -575,7 +605,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("title = \"mine\"\n"),
         [
             "line 1: title: unknown key, ignored; the known ones here are font, window, \
-          scrollback, shell, hints, colors and keys"
+          scrollback, shell, hints, recordings, colors and keys"
         ]
     );
     assert_eq!(
@@ -627,7 +657,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("[\"my table\"]\n\"a key\" = 1\n"),
         [
             "line 1: \"my table\": unknown table, ignored; the known ones here are font, \
-          window, scrollback, shell, hints, colors and keys"
+          window, scrollback, shell, hints, recordings, colors and keys"
         ]
     );
 }
@@ -787,7 +817,7 @@ fn every_mistake_gets_its_own_warning_in_the_order_of_the_file() {
             "line 6: window.columns: expected a whole number from 20 to 1000, found 3; the \
              default is used",
             "line 8: tabs: unknown table, ignored; the known ones here are font, window, \
-             scrollback, shell, hints, colors and keys",
+             scrollback, shell, hints, recordings, colors and keys",
             "line 12: colors.cursor: expected a colour written as \"#RRGGBB\", found \"white\"; \
              the default is used",
             "line 15: keys.normal.\"g x\": unknown command \"explode\", the binding is ignored",

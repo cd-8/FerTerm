@@ -11,7 +11,9 @@
 //! };
 //! ```
 //!
-//! A file that the user did name is read with [`load_named`].
+//! A file that the user did name is read with [`load_named`]. One place is
+//! not a setting's default but the platform's: the folder for recordings,
+//! which [`default_recordings_dir`] tells where the settings name none.
 //!
 //! Loading cannot fail. Whatever is wrong with the file, down to there
 //! being none, the program starts with settings it can use, and each thing
@@ -34,7 +36,7 @@
 //!   within which limits.
 //! - `read`: how a text becomes settings and warnings.
 //! - `document`: TOML, and the crate that parses it.
-//! - `path`: where each platform keeps the file.
+//! - `path`: where each platform keeps the file, and the recordings.
 //! - `warning`: what a warning is and how it reads.
 
 mod document;
@@ -48,7 +50,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-pub use path::default_path;
+pub use path::{default_path, default_recordings_dir};
 pub use settings::{Binding, Colors, Font, Rgb, Settings, Shell};
 pub use warning::Warning;
 

@@ -62,6 +62,16 @@ args = []
 # ones that stay labels of a single key when there is much to label.
 alphabet = "asdfghjklqwertyuiopzxcvbnm"
 
+[recordings]
+# The folder that toggle_recording writes its files to and play_recording
+# lists: a string, the path of a folder, which is made when the first
+# recording is. Empty means the platform's place for them:
+#
+#   Windows          %LOCALAPPDATA%\ferterm\recordings
+#   Linux and macOS  $XDG_DATA_HOME/ferterm/recordings, or
+#                    ~/.local/share/ferterm/recordings when that is not set
+directory = ""
+
 # Each of these is a colour written as "#RRGGBB": two hexadecimal digits
 # each for red, green and blue.
 [colors]
