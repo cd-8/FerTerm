@@ -17,6 +17,25 @@
 //! let (x, y) = (col * cell_width as i32, row * cell_height as i32);
 //! renderer.draw_cursor(&mut canvas, x, y, &cell_under_cursor, CursorShape::Block);
 //! ```
+//!
+//! [`Fonts`] reads the fonts to draw with: the platform's usual monospace
+//! family, an installed family by its name, or a font file. Where the user
+//! may have asked for a file or a family, [`Fonts::find`] reads the first
+//! of the three that there is to use, and says why it passed over what was
+//! asked for:
+//!
+//! ```ignore
+//! let (fonts, unused) = Fonts::find(file.as_deref(), family.as_deref());
+//! if let Some(reason) = unused.family {
+//!     warn(format!("font family {family:?}: {reason}"));
+//! }
+//! let fonts = fonts?;
+//! let grid = Renderer::new(fonts.clone(), 16.0, theme.clone())?;
+//! let title = Renderer::new(fonts, 13.0, title_theme)?;
+//! ```
+//!
+//! Fonts are read once for all the renderers that draw with them. A clone
+//! shares the files with its original, so making one costs next to nothing.
 
 mod canvas;
 mod color;
@@ -28,6 +47,9 @@ mod tests;
 pub use canvas::Canvas;
 pub use color::{Rgb, Theme};
 pub use fonts::Fonts;
+// What `Fonts::find` returns beside the fonts. Nothing names the type yet.
+#[allow(unused_imports)]
+pub use fonts::UnusedFonts;
 pub use glyphs::FontError;
 
 use canvas::Rect;
