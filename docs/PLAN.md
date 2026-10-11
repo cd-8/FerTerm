@@ -22,6 +22,7 @@ draws the result in its own window.
 | Rendering | CPU: glyph outlines read with `ttf-parser` when first drawn and filled with `ab_glyph_rasterizer`, presented with `softbuffer`, redrawing only damaged rows |
 | Threading | The main thread owns all state. Each PTY has a reader thread that forwards output over a bounded channel, and a writer thread inside `pty` so that sending input never blocks |
 | Window chrome | No system title bar. FerTerm draws its own strip, in the style of Tabby: the title now, the tabs later, and the minimise, maximise and close buttons |
+| Config file | TOML, read with the parser of the `toml` crate alone (no serde) and walked by hand against a declared layout. The crate is confined to `config/document.rs` |
 | Async runtime, GUI toolkit | None |
 
 ## Architecture
@@ -106,6 +107,9 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Drawing: several panes in one frame with lines between them, and the tabs in the title strip.
   - [x] App: a shell per pane, the commands, focus, closing, and exit when the last pane goes.
 - [ ] **M6 Config.** TOML file for font, colours and key bindings.
+  - [x] Config: a file to settings and warnings, where the file is on each platform, unbinding a key, and `docs/config.example.toml` as the reference.
+  - [ ] Render: a font by its family name or from a named file.
+  - [ ] App: apply the settings (colours, keys, font, shell, window size, scrollback), `--config`, and show the warnings.
 - [ ] **M7 Hint mode and command palette.**
 - [ ] **M8 Record and replay.** A session is a log of what the terminal was fed: output bytes and resizes, in the order they were applied, each with a time offset. The screen at any moment is rebuilt by replaying the log.
   - [ ] Record and play back: a command starts and stops recording to a file, shown in the title strip while it runs; a player pane replays a file with pause, speed and seeking.
