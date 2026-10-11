@@ -843,7 +843,7 @@ mod tests {
         let mut pane = playing.unwrap();
         assert_eq!(pane.id(), PaneId(4));
         assert_eq!(wakes.recv_timeout(TIMEOUT), Ok(PaneId(4)));
-        pane.pump(SLICE);
+        while pane.pump(SLICE) {}
         // The terminal is the recording's, with the scrollback of the
         // starter, in a pane of the size asked for.
         assert!(shows(&pane, "one"));
@@ -881,7 +881,7 @@ mod tests {
         let (size, other_size) = (Size::new(12, 3), Size::new(40, 4));
         let mut pane = spawn(FIRST_PANE, size, Source::Shell).unwrap();
         assert_eq!(wakes.recv_timeout(TIMEOUT), Ok(FIRST_PANE));
-        pane.pump(SLICE);
+        while pane.pump(SLICE) {}
         assert!(shows(&pane, "one"));
         // It was told the room it has, which is less than its recording
         // takes: its title says so.

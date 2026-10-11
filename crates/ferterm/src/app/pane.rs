@@ -180,6 +180,12 @@ impl Pane {
     /// should then pump again soon, without waiting for a wake, but may do
     /// other work first: that is what keeps a flood of output from holding up
     /// everything else.
+    ///
+    /// A recording is fed in pieces of the player's own measure, each about
+    /// what a terminal takes in a couple of milliseconds, and one call
+    /// feeds one of them whatever the budget: of a recording that has much
+    /// to show at once, as it has after going back in it, there is more
+    /// after every call until the terminal has caught up.
     pub fn pump(&mut self, budget: Duration) -> bool {
         match &mut self.kind {
             Kind::Live(live) => {
@@ -188,15 +194,9 @@ impl Pane {
                 more
             }
             Kind::Replay(replay) => {
-                let deadline = Instant::now() + budget;
-                loop {
-                    let now = Instant::now();
-                    self.changed |= replay.advance(now);
-                    let more = replay.due().is_some_and(|due| due <= now);
-                    if !more || now >= deadline {
-                        return more;
-                    }
-                }
+                let now = Instant::now();
+                self.changed |= replay.advance(now);
+                replay.due().is_some_and(|due| due <= now)
             }
         }
     }
@@ -999,7 +999,9 @@ pub(super) mod tests {
         assert_eq!(title(&pane), format!("opening {name}"));
         assert_eq!(pane.due(), None);
         assert_eq!(wakes.recv_timeout(TIMEOUT), Ok(PaneId(7)));
-        pane.pump(Duration::from_millis(4));
+        // The file that was read, and then what the recording starts with.
+        assert!(pane.pump(Duration::from_millis(4)));
+        while pane.pump(Duration::from_millis(4)) {}
         (pane, wakes)
     }
 
@@ -1169,8 +1171,9 @@ pub(super) mod tests {
         let mut pane = Pane::replay(PaneId(7), &file, Size::new(80, 24), SCROLLBACK, wake);
         assert_eq!(wakes.recv_timeout(TIMEOUT), Ok(PaneId(7)));
 
+        // However long it is given: a slice is the player's to measure.
         let mut slices = 1;
-        while pane.pump(Duration::ZERO) {
+        while pane.pump(Duration::from_secs(60)) {
             // Between two slices, the rest is due at once.
             assert!(pane.due().is_some_and(|due| due <= Instant::now()));
             slices += 1;
