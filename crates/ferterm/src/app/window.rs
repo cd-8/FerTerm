@@ -19,6 +19,7 @@
 //! asks for beyond that, it hands on as a [`Request`].
 
 mod exposure;
+mod icon;
 mod pointer;
 
 use std::num::NonZeroU32;
@@ -482,8 +483,8 @@ fn to_surface(rect: &Rect) -> Option<softbuffer::Rect> {
     })
 }
 
-/// What the program's window is created with: not shown yet, and without a
-/// title bar or border from the system.
+/// What the program's window is created with: not shown yet, with the
+/// program's icon, and without a title bar or border from the system.
 ///
 /// On Windows such a window is still one to the system in every other way:
 /// it keeps its entry in the taskbar, Alt+F4, the snapping keys and its
@@ -505,7 +506,7 @@ fn attributes() -> WindowAttributes {
             .with_corner_preference(CornerPreference::Round)
             .with_drag_and_drop(false)
     };
-    attributes
+    icon::with_icon(attributes)
 }
 
 /// Which way the windowing system resizes a window taken by `edge`.
