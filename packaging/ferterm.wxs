@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FerTerm's installer for Windows: an MSI for the user who runs it.
+
+  It asks for no administrator rights and writes nothing that belongs to the
+  whole machine: the program goes under the user's own %LOCALAPPDATA%, the
+  Start menu entry into the user's own Start menu, and the registry values
+  under HKEY_CURRENT_USER.
+
+  It never touches what the program keeps for the user: the config file in
+  %APPDATA%\ferterm and the recordings in %LOCALAPPDATA%\ferterm. Neither
+  folder is named anywhere below, so neither is created or removed.
+
+  Built by build-installer.ps1, which says what the two variables are:
+    Version      the version of the workspace, from Cargo.toml
+    FerTermExe   the path of the release build of ferterm.exe
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!--
+    The upgrade code is what makes every package of FerTerm, of any version,
+    the same product to Windows Installer. It must never change. The product
+    code is left out on purpose: each build gets a new one, which is what
+    lets one package replace another.
+
+    Scope="perUser" leaves ALLUSERS unset and marks the package as needing
+    no elevation.
+  -->
+  <Package
+      Name="FerTerm"
+      Manufacturer="FerTerm"
+      Version="$(var.Version)"
+      UpgradeCode="6C1A59D5-CA83-4EFB-B47B-E12179392EF6"
+      Scope="perUser"
+      Language="1033"
+      InstallerVersion="500"
+      Compressed="yes">
+
+    <SummaryInformation Description="FerTerm, a keyboard-driven terminal emulator" />
+
+    <!--
+      A package replaces whatever FerTerm is installed, when that is older or
+      of the same version: the version stays the same from one build to the
+      next for a while. The old one is removed first, within the same
+      transaction, so a failure leaves the old one in place.
+    -->
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        Schedule="afterInstallInitialize"
+        DowngradeErrorMessage="A newer version of FerTerm is already installed. Remove it first to install this one." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!--
+      The icon of the entry among the installed apps is the program's own:
+      Windows Installer keeps a copy of the executable to read it from. An
+      executable with no icon in it gets the icon Windows gives any program.
+    -->
+    <Icon Id="FerTermIcon.exe" SourceFile="$(var.FerTermExe)" />
+    <Property Id="ARPPRODUCTICON" Value="FerTermIcon.exe" />
+    <!-- There is nothing to choose, so the installed apps offer no "Modify". -->
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- %LOCALAPPDATA%\Programs\FerTerm -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="FerTerm" />
+      </Directory>
+    </StandardDirectory>
+    <!-- The user's Start menu, with the entry straight in it. -->
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <!--
+      Where the Start menu entry starts the program: the user's home folder,
+      which is where the Run box starts it too. The program gives its shell
+      the folder it was started in, and an entry that names none starts it
+      in the system's folder.
+
+      Nothing is installed into this folder or removed from it: it is in the
+      table of folders because a shortcut's working folder has to be. It is
+      given its path as a property before the folders are worked out, which
+      cannot fail: should the variable be empty, the folder is the root of
+      the drive.
+    -->
+    <Directory Id="StartFolder" />
+    <SetProperty Id="StartFolder" Value="[%USERPROFILE]" Before="CostFinalize" Sequence="execute" />
+
+    <Feature Id="FerTerm" Title="FerTerm" Level="1">
+      <!--
+        One component: the program, its Start menu entry and its App Paths
+        value come and go together.
+      -->
+      <Component Id="FerTerm" Directory="INSTALLFOLDER" Guid="13DB2132-9FFA-4133-84A5-B85397564D63">
+        <File Id="FerTermExe" Name="ferterm.exe" Source="$(var.FerTermExe)" />
+
+        <!--
+          App Paths is what lets Win+R, and anything else that starts a
+          program through the shell, find "ferterm" without PATH.
+
+          It is also the component's key path. Windows Installer wants a
+          value under HKEY_CURRENT_USER for that when the files are in a
+          user's profile (ICE38), so that it can tell per user whether the
+          component is installed.
+        -->
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\Microsoft\Windows\CurrentVersion\App Paths\ferterm.exe"
+            Type="string"
+            Value="[#FerTermExe]"
+            KeyPath="yes" />
+
+        <!-- No icon is named: the entry shows the one in the executable. -->
+        <Shortcut
+            Id="StartMenuEntry"
+            Directory="ProgramMenuFolder"
+            Name="FerTerm"
+            Description="A keyboard-driven terminal emulator"
+            Target="[#FerTermExe]"
+            WorkingDirectory="StartFolder" />
+
+        <!--
+          Folders in a user's profile are only removed if the package says
+          so (ICE64). A folder is removed only when it is empty, so Programs
+          stays for as long as anything else is in it.
+        -->
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>
