@@ -118,6 +118,11 @@ $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 [void](New-Item -ItemType Directory -Force -Path $OutDir)
 $msi = Join-Path $OutDir "FerTerm-$version-x64.msi"
 
+# WiX is given a folder to work in, which is removed at the end. Left to pick
+# one itself, it leaves the compressed program behind in the temporary folder
+# with every build.
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ('ferterm-installer-' + [guid]::NewGuid().ToString('N'))
+
 # dotnet finds the tool by the manifest in the folder it is run in, or above.
 Push-Location $repo
 try {
@@ -130,6 +135,7 @@ try {
         '-arch', 'x64',
         '-d', "Version=$version",
         '-d', "FerTermExe=$Exe",
+        '-intermediatefolder', $work,
         '-pdbtype', 'none',
         '-out', $msi,
         (Join-Path $packaging 'ferterm.wxs'))
@@ -138,9 +144,12 @@ try {
     # repair and remove it properly (the ICEs). An error stops the script.
     # The warnings that are expected are told in packaging\README.md.
     Write-Host 'Validating the package...'
-    Invoke-Step 'wix msi validate' 'dotnet' @('tool', 'run', 'wix', '--', 'msi', 'validate', $msi)
+    Invoke-Step 'wix msi validate' 'dotnet' @('tool', 'run', 'wix', '--', 'msi', 'validate', '-intermediateFolder', $work, $msi)
 }
-finally { Pop-Location }
+finally {
+    Pop-Location
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+}
 
 $size = '{0:N0}' -f (Get-Item -LiteralPath $msi).Length
 Write-Host ''
