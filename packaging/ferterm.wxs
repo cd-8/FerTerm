@@ -11,9 +11,10 @@
   %APPDATA%\ferterm and the recordings in %LOCALAPPDATA%\ferterm. Neither
   folder is named anywhere below, so neither is created or removed.
 
-  Built by build-installer.ps1, which says what the two variables are:
+  Built by build-installer.ps1, which says what the three variables are:
     Version      the version of the workspace, from Cargo.toml
     FerTermExe   the path of the release build of ferterm.exe
+    FerTermIcon  the path of the program's icon, an .ico file
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!--
@@ -51,12 +52,13 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <!--
-      The icon of the entry among the installed apps is the program's own:
-      Windows Installer keeps a copy of the executable to read it from. An
-      executable with no icon in it gets the icon Windows gives any program.
+      The icon of the entry among the installed apps is the program's own,
+      from the same file that the executable's is made from. Windows
+      Installer keeps a copy of what is named here, so it is the icon and
+      not the whole program.
     -->
-    <Icon Id="FerTermIcon.exe" SourceFile="$(var.FerTermExe)" />
-    <Property Id="ARPPRODUCTICON" Value="FerTermIcon.exe" />
+    <Icon Id="FerTermIcon.ico" SourceFile="$(var.FerTermIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="FerTermIcon.ico" />
     <!-- There is nothing to choose, so the installed apps offer no "Modify". -->
     <Property Id="ARPNOMODIFY" Value="1" />
 

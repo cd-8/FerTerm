@@ -49,6 +49,10 @@ $ErrorActionPreference = 'Stop'
 $packaging = $PSScriptRoot
 $repo = Split-Path -Parent $packaging
 $manifest = Join-Path $repo 'Cargo.toml'
+# The program's icon, which the entry among the installed apps shows. It is
+# the file the icon in the executable is made from.
+$icon = Join-Path $repo 'crates\ferterm\resources\ferterm.ico'
+if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "There is no icon at '$icon'." }
 
 # The .NET tools report how they are used unless they are told not to.
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -135,6 +139,7 @@ try {
         '-arch', 'x64',
         '-d', "Version=$version",
         '-d', "FerTermExe=$Exe",
+        '-d', "FerTermIcon=$icon",
         '-intermediatefolder', $work,
         '-pdbtype', 'none',
         '-out', $msi,
