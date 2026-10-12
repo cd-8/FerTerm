@@ -28,6 +28,12 @@ Validation ends with two warnings, both meant:
 - ICE91, because the program goes into the user's own folders whoever
   installs it. This package has no installation for all users.
 
+Validation runs the package's rules through Windows Installer itself, on a
+copy in the temporary folder. Nothing is installed by that, but Windows
+Installer writes its usual two lines to the Application event log each time,
+and they read "installed the product" and "Installation completed
+successfully" all the same.
+
 ## What it installs
 
 | What | Where |
