@@ -2588,6 +2588,57 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_is_opened_and_closed_from_insert_mode_by_chords_that_are_not_typed() {
+        let (mut session, shells) = session();
+        // In the middle of a line. A chord that reached the shell would be
+        // in that line, where this shell shows it as `^T`. It is the one
+        // of the three that leaves the pane it was pressed in to look at.
+        session.type_text("echo ");
+        press(&mut session, "ctrl+t");
+        assert_eq!((session.tab_titles().len(), session.active_tab()), (2, 1));
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Insert);
+        type_line(&mut session, "echo second-1");
+        wait_for_line(&mut session, &shells, "second-1");
+
+        // The tab is closed with both of its panes, from the one that a
+        // line is being typed in, and the keyboard is in the tab before.
+        press(&mut session, "ctrl+shift+l");
+        assert_eq!(focused(&mut session), Some(2));
+        session.type_text("echo ");
+        press(&mut session, "ctrl+w");
+        assert!(!is_open(&session, 1) && !is_open(&session, 2));
+        assert_eq!((session.tab_titles().len(), session.active_tab()), (1, 0));
+        assert_eq!(focused(&mut session), Some(0));
+        assert_eq!(session.mode(), Mode::Insert);
+        // The line that was left there is as it was left.
+        type_line(&mut session, "first-2");
+        wait_for_line(&mut session, &shells, "first-2");
+        let first = screen(pane(&session));
+        assert!(!first.contains('^'), "{first}");
+
+        // With Shift it is the one pane that closes, and its neighbour has
+        // the keyboard.
+        press(&mut session, "ctrl+shift+j");
+        assert_eq!(focused(&mut session), Some(3));
+        session.type_text("echo ");
+        press(&mut session, "ctrl+shift+w");
+        assert!(!is_open(&session, 3));
+        assert_eq!(session.tab_titles().len(), 1);
+        assert_eq!(focused(&mut session), Some(0));
+        assert_eq!(session.mode(), Mode::Insert);
+        type_line(&mut session, "echo first-3");
+        wait_for_line(&mut session, &shells, "first-3");
+        let first = screen(pane(&session));
+        assert!(!first.contains('^') && !first.contains("second"), "{first}");
+
+        // The last tab takes the session with it, as the last pane does.
+        press(&mut session, "ctrl+w");
+        assert!(session.is_over());
+        close(session);
+    }
+
+    #[test]
     fn a_tab_whose_shell_cannot_be_started_is_not_opened() {
         let (mut session, shells) = session_in(SMALL);
         session.execute(Command::NewTab);
