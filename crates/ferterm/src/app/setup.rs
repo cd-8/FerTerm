@@ -426,7 +426,7 @@ mod tests {
         );
         assert_eq!(typed(&mut keymap, Mode::Normal, "Z Z"), runs(Command::Quit));
         assert_eq!(
-            typed(&mut keymap, Mode::Normal, "ctrl+w z"),
+            typed(&mut keymap, Mode::Normal, "ctrl+x c"),
             Outcome::Unbound
         );
         assert_eq!(
@@ -603,7 +603,7 @@ mod tests {
         let changes = [
             (Mode::Insert, "ctrl+shift+t", Some(Command::NewTab)),
             (Mode::Insert, "alt+h", None),
-            (Mode::Normal, "ctrl+w z", Some(Command::ClosePane)),
+            (Mode::Normal, "ctrl+x c", Some(Command::ClosePane)),
             (Mode::Normal, "Z Z", None),
             (
                 Mode::Visual,
@@ -618,7 +618,7 @@ mod tests {
         }
         // The built-in ones around them are as they were.
         assert_eq!(
-            typed(&mut keymap, Mode::Normal, "ctrl+w c"),
+            typed(&mut keymap, Mode::Normal, "ctrl+shift+w"),
             runs(Command::ClosePane)
         );
         assert_eq!(
@@ -629,7 +629,7 @@ mod tests {
         // others.
         let to_the_left = runs(Command::FocusPane(Direction::Left));
         assert_eq!(typed(&mut keymap, Mode::Normal, "alt+h"), to_the_left);
-        assert_eq!(typed(&mut keymap, Mode::Normal, "ctrl+w h"), to_the_left);
+        assert_eq!(typed(&mut keymap, Mode::Visual, "alt+h"), to_the_left);
     }
 
     /// What the example says about key bindings, tried on the keymap.
@@ -986,10 +986,7 @@ mod tests {
     fn the_bindings_of_the_file_are_made_on_top_of_the_built_in_ones() {
         let text = "[keys.insert]\n\"ctrl+shift+t\" = \"new_tab\"\n\"ctrl+shift+space\" = \"unbind\"\n\
                     \"f2\" = \"enter_normal\"\n\
-                    [keys.normal]\n\"ctrl+w\" = \"close_pane\"\n\"ctrl+w s\" = \"unbind\"\n\
-                    \"ctrl+w v\" = \"unbind\"\n\"ctrl+w h\" = \"unbind\"\n\"ctrl+w j\" = \"unbind\"\n\
-                    \"ctrl+w k\" = \"unbind\"\n\"ctrl+w l\" = \"unbind\"\n\"ctrl+w c\" = \"unbind\"\n\
-                    \"ctrl+w q\" = \"unbind\"\n\"ctrl+w T\" = \"unbind\"\n\"ctrl+w C\" = \"unbind\"\n\
+                    [keys.normal]\n\"Z\" = \"close_pane\"\n\"Z Z\" = \"unbind\"\n\
                     \"j\" = \"move_up\"\n";
         let mut setup = from_text("bindings", text);
         let mut keymap = setup.keymap();
@@ -1007,7 +1004,7 @@ mod tests {
         assert_eq!(typed(&mut keymap, Mode::Insert, "f2"), to_normal);
         // A prefix that the unbinding has freed is bound by itself.
         assert_eq!(
-            typed(&mut keymap, Mode::Normal, "ctrl+w"),
+            typed(&mut keymap, Mode::Normal, "Z"),
             runs(Command::ClosePane)
         );
         // A key that was bound runs the other command.
@@ -1016,7 +1013,8 @@ mod tests {
         // In the mode it was written for alone, and the rest is as it was.
         let down = runs(Command::Move(Motion::Down));
         assert_eq!(typed(&mut keymap, Mode::Visual, "j"), down);
-        assert_eq!(typed(&mut keymap, Mode::Normal, "Z Z"), runs(Command::Quit));
+        let top = runs(Command::Move(Motion::Top));
+        assert_eq!(typed(&mut keymap, Mode::Normal, "g g"), top);
         assert_eq!(
             typed(&mut keymap, Mode::Insert, "ctrl+shift+v"),
             runs(Command::Paste)
@@ -1030,7 +1028,7 @@ mod tests {
                     \"x nope\" = \"quit\"\n\
                     \"shift+1\" = \"unbind\"\n\
                     \"q\" = \"unbind\"\n\
-                    \"ctrl+w\" = \"unbind\"\n\
+                    \"Z\" = \"unbind\"\n\
                     \"Z Z Z\" = \"new_tab\"\n\
                     \"x\" = \"quit\"\n\
                     [keys.visual]\n\
@@ -1045,7 +1043,7 @@ mod tests {
             "line 3: keys.normal.\"x nope\": unknown key `nope`: expected a key name",
             "line 4: keys.normal.\"shift+1\": `shift+1` depends on the keyboard layout",
             "line 5: keys.normal.q: these keys are not bound, so nothing is unbound",
-            "line 6: keys.normal.\"ctrl+w\": these keys are not bound, so nothing is unbound",
+            "line 6: keys.normal.Z: these keys are not bound, so nothing is unbound",
             "line 7: keys.normal.\"Z Z Z\": `Z Z Z` conflicts with the binding `Z Z`",
             "line 10: keys.visual.\"\": no key given",
         ];
@@ -1061,8 +1059,6 @@ mod tests {
         let top = runs(Command::Move(Motion::Top));
         assert_eq!(typed(&mut keymap, Mode::Normal, "g g"), top);
         assert_eq!(typed(&mut keymap, Mode::Normal, "Z Z"), runs(Command::Quit));
-        let split = runs(Command::Split(Direction::Right));
-        assert_eq!(typed(&mut keymap, Mode::Normal, "ctrl+w v"), split);
     }
 
     // What the user is told.

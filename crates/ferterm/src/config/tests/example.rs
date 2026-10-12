@@ -178,7 +178,7 @@ fn the_bindings_the_example_shows_are_read_without_a_warning() {
             ("alt+h", None),
             ("Z Z", None),
             ("ctrl+shift+t", Some("new_tab")),
-            ("ctrl+w z", Some("close_pane")),
+            ("ctrl+x c", Some("close_pane")),
             ("ctrl+j", Some("scroll_line_down")),
         ]
     );

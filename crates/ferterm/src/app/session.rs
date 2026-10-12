@@ -2269,7 +2269,7 @@ mod tests {
     #[test]
     fn closing_a_pane_gives_its_cells_and_the_focus_to_its_neighbour() {
         let (mut session, _shells) = three_panes();
-        press(&mut session, "ctrl+shift+space ctrl+w c");
+        press(&mut session, "ctrl+shift+space ctrl+shift+w");
         assert!(!is_open(&session, 2));
         assert_eq!(drawn(&mut session), ["0000000000|1111111111"; 7]);
         // The focus is on the pane that was above, and the mode came along.
@@ -2277,9 +2277,9 @@ mod tests {
         assert_eq!(session.mode(), Mode::Normal);
         assert_eq!(cursor(&mut session), Some((2, 1)));
 
-        // The other key for it. A wake of the shell that is ending comes to
+        // And the next one. A wake of the shell that is ending comes to
         // nothing.
-        press(&mut session, "ctrl+w q");
+        press(&mut session, "ctrl+shift+w");
         assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
         assert_eq!(focused(&mut session), Some(0));
         assert_eq!(cursor(&mut session), Some((3, 0)));
@@ -2288,7 +2288,7 @@ mod tests {
         assert!(!session.is_over());
 
         // The last pane takes its tab with it, and the session is over.
-        press(&mut session, "ctrl+w c");
+        press(&mut session, "ctrl+shift+w");
         assert!(session.is_over());
         assert_eq!(drawn(&mut session), ["?????????????????????"; 7]);
         assert_eq!(session.mode(), Mode::Insert);
@@ -2472,7 +2472,7 @@ mod tests {
         assert_eq!(tabs(&mut session), named(["FerTerm"], 0));
 
         // Opened to type in, like a split.
-        press(&mut session, "ctrl+shift+space ctrl+w T");
+        press(&mut session, "ctrl+shift+space ctrl+t");
         assert_eq!(tabs(&mut session), named(["FerTerm", "FerTerm"], 1));
         assert_eq!(drawn(&mut session), ["111111111111111111111"; 7]);
         assert_eq!(focused(&mut session), Some(1));
@@ -2495,7 +2495,7 @@ mod tests {
         assert_eq!(session.title(), "FerTerm [NORMAL]");
 
         // A new tab opens after the one on show.
-        press(&mut session, "g t ctrl+w T");
+        press(&mut session, "g t ctrl+t");
         assert_eq!(tabs(&mut session).1, 1);
         assert_eq!(focused(&mut session), Some(2));
         press(&mut session, "ctrl+shift+space g t");
@@ -2572,14 +2572,14 @@ mod tests {
         let (mut session, _shells) = three_panes();
         session.execute(Command::NewTab);
         session.execute(Command::PreviousTab);
-        press(&mut session, "ctrl+shift+space ctrl+w C");
+        press(&mut session, "ctrl+shift+space ctrl+w");
         assert!((0..3).all(|pane| !is_open(&session, pane)));
         assert_eq!(tabs(&mut session), named(["FerTerm [NORMAL]"], 0));
         assert_eq!(drawn(&mut session), ["333333333333333333333"; 7]);
         assert_eq!(focused(&mut session), Some(3));
 
         // The last tab leaves nothing to show.
-        press(&mut session, "ctrl+w C");
+        press(&mut session, "ctrl+w");
         assert!(session.is_over());
         assert_eq!(tabs(&mut session), named([], 0));
         // Three shells were told to go with their tab and one after them,

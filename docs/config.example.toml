@@ -136,7 +136,7 @@ bright_white = "#F2F2F2"    # 15
 # A binding that is wanted in two modes is written in both tables.
 #
 # A key sequence is one or more presses with spaces between them: "G",
-# "g g", "ctrl+w v". A press is any of ctrl+, shift+, alt+ and super+, then
+# "g g", "ctrl+x c". A press is any of ctrl+, shift+, alt+ and super+, then
 # a key. The key is a name (space, enter, tab, esc, backspace, up, down,
 # left, right, home, end, pageup, pagedown, insert, delete, f1 to f12) or
 # any other single character, which stands for itself: g, G, $, +. Names
@@ -188,9 +188,9 @@ bright_white = "#F2F2F2"    # 15
 # every mode, so in insert mode these four keys do not reach the shell. A
 # program that has a use for one of them gets it back when the key is
 # unbound in [keys.insert], as "alt+h" is in the example there. The panes
-# are reached from normal mode all the same, where ctrl+w h, j, k and l
-# do what the four do, and by a click in one, which takes the keyboard
-# there in any mode.
+# are reached all the same: from normal mode, where the four keys are
+# still bound, and by a click in one, which takes the keyboard there in
+# any mode.
 #
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the
@@ -218,7 +218,7 @@ bright_white = "#F2F2F2"    # 15
 # Normal mode: keys run commands and move a cursor over the screen and the
 # scrollback.
 [keys.normal]
-# "ctrl+w z" = "close_pane"
+# "ctrl+x c" = "close_pane"
 # "Z Z" = "unbind"
 
 # Visual mode: normal mode with a selection.

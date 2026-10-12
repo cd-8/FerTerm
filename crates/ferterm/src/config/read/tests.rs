@@ -865,14 +865,14 @@ fn bindings_and_unbindings_are_read_in_each_mode() {
         ("visual", Mode::Visual),
     ] {
         let text = format!(
-            "[keys.{table}]\n\"ctrl+w z\" = \"split_right\"\n\"g g\" = \"unbind\"\n\
+            "[keys.{table}]\n\"ctrl+x v\" = \"split_right\"\n\"g g\" = \"unbind\"\n\
              G = \"move_top\"\n"
         );
         assert_eq!(
             settings(&text).keys,
             [
                 binding(mode, "g g", None),
-                binding(mode, "ctrl+w z", Some(Command::Split(Direction::Right))),
+                binding(mode, "ctrl+x v", Some(Command::Split(Direction::Right))),
                 binding(mode, "G", Some(Command::Move(Motion::Top))),
             ],
             "{table}"
@@ -883,15 +883,15 @@ fn bindings_and_unbindings_are_read_in_each_mode() {
 /// A file written when a command had another name is read as it was meant.
 #[test]
 fn a_command_is_bound_by_a_name_it_had_before() {
-    let text = "[keys.normal]\n\"ctrl+w z\" = \"split_vertical\"\n\
-                \"ctrl+w x\" = \"split_horizontal\"\n";
+    let text = "[keys.normal]\n\"ctrl+x v\" = \"split_vertical\"\n\
+                \"ctrl+x s\" = \"split_horizontal\"\n";
     let on_the_right = Some(Command::Split(Direction::Right));
     let below = Some(Command::Split(Direction::Down));
     assert_eq!(
         settings(text).keys,
         [
-            binding(Mode::Normal, "ctrl+w z", on_the_right),
-            binding(Mode::Normal, "ctrl+w x", below),
+            binding(Mode::Normal, "ctrl+x v", on_the_right),
+            binding(Mode::Normal, "ctrl+x s", below),
         ]
     );
 }
