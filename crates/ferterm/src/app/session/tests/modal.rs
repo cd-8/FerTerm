@@ -222,7 +222,7 @@ fn while_labels_are_up_no_key_is_a_binding() {
     // a split, a search, quitting, the palette, and hint mode itself.
     press(
         &mut session,
-        "i v j k g g ctrl+= ctrl+w v / n Z Z : ctrl+shift+p f",
+        "i v j k g g ctrl+= ctrl+shift+l / n Z Z : ctrl+shift+p f",
     );
     session.key_press(Key::Char('F'), Mods::SHIFT);
     assert_eq!(*session.overlay(), before);

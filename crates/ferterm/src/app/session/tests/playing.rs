@@ -414,7 +414,7 @@ fn a_recording_of_another_size_than_the_pane_is_shown_as_far_as_it_fits() {
     session.resize(Size::new(39, 10));
     assert_eq!(session.title(), format!("{PAUSED} 0:00/0:03 demo.cast"));
     session.execute(Command::Split(Right));
-    press(&mut session, "ctrl+shift+space ctrl+w h i");
+    press(&mut session, "alt+h");
     assert_eq!(session.title(), cut);
     assert_eq!(
         shown(&mut session)[0],

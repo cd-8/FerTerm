@@ -1981,15 +1981,15 @@ mod tests {
         assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
         assert_eq!(focused(&mut session), Some(0));
 
-        // The keys for it are those of normal mode. A shell is opened to
-        // type in it, so the keyboard is in insert mode there.
-        press(&mut session, "ctrl+shift+space ctrl+w v");
+        // From normal mode, by the chord of every mode. A shell is opened
+        // to type in it, so the keyboard is in insert mode there.
+        press(&mut session, "ctrl+shift+space ctrl+shift+l");
         assert_eq!(drawn(&mut session), ["0000000000|1111111111"; 7]);
         assert_eq!(focused(&mut session), Some(1));
         assert_eq!(session.mode(), Mode::Insert);
 
         // The pane with the keyboard is the one divided next.
-        press(&mut session, "ctrl+shift+space ctrl+w s");
+        press(&mut session, "ctrl+shift+space ctrl+shift+j");
         assert_eq!(
             drawn(&mut session),
             [
@@ -2087,12 +2087,12 @@ mod tests {
         // The keys can be pressed one after the other: the mode stays, and
         // the cursor is on the shell's cursor of each pane in turn.
         let walk = [
-            ("ctrl+w k", 1, (2, 1)),
-            ("ctrl+w h", 0, (3, 0)),
+            ("alt+k", 1, (2, 1)),
+            ("alt+h", 0, (3, 0)),
             // Of the two panes beside it, the one level with its top.
-            ("ctrl+w l", 1, (2, 1)),
-            ("ctrl+w j", 2, (1, 0)),
-            ("ctrl+w h", 0, (3, 0)),
+            ("alt+l", 1, (2, 1)),
+            ("alt+j", 2, (1, 0)),
+            ("alt+h", 0, (3, 0)),
         ];
         for (keys, pane, shell_cursor) in walk {
             press(&mut session, keys);
@@ -2107,7 +2107,7 @@ mod tests {
         // At an edge of the tab there is nowhere to go, and nothing
         // changes, the place of the cursor included.
         press(&mut session, "h");
-        for keys in ["ctrl+w h", "ctrl+w k", "ctrl+w j"] {
+        for keys in ["alt+h", "alt+k", "alt+j"] {
             press(&mut session, keys);
             assert_eq!(focused(&mut session), Some(0), "{keys}");
             assert_eq!(cursor(&mut session), Some((2, 0)), "{keys}");
@@ -2153,7 +2153,7 @@ mod tests {
         assert_eq!(rows(pane_of(&mut session, 0))[0], "l-24");
 
         // And back in it there is no selection, and nothing to search for.
-        press(&mut session, "ctrl+w h");
+        press(&mut session, "alt+h");
         assert_eq!(session.mode(), Mode::Normal);
         assert_eq!(cursor(&mut session), Some((0, 6)));
         press(&mut session, "n");
@@ -2345,7 +2345,7 @@ mod tests {
         assert_eq!(drawn(&mut session), two);
 
         // Not even the mode changes, and no shell is started.
-        press(&mut session, "ctrl+shift+space ctrl+w s");
+        press(&mut session, "ctrl+shift+space ctrl+shift+j");
         assert_eq!(drawn(&mut session), two);
         assert_eq!(session.mode(), Mode::Normal);
         press(&mut session, "v");
@@ -2544,7 +2544,7 @@ mod tests {
         // A shell that has set no title leaves the program's name.
         session.execute(Command::Split(Right));
         assert_eq!(tabs(&mut session), named(["build", "FerTerm"], 1));
-        press(&mut session, "ctrl+shift+space ctrl+w h");
+        press(&mut session, "ctrl+shift+space alt+h");
         assert_eq!(tabs(&mut session), named(["build", "logs [NORMAL]"], 1));
         assert_eq!(session.title(), "logs [NORMAL]");
 
