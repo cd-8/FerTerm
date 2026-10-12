@@ -60,10 +60,15 @@
     <!-- There is nothing to choose, so the installed apps offer no "Modify". -->
     <Property Id="ARPNOMODIFY" Value="1" />
 
-    <!-- %LOCALAPPDATA%\Programs\FerTerm -->
+    <!--
+      %LOCALAPPDATA%\Programs\FerTerm. The folder's name here is not in
+      capitals on purpose: one in capitals could be given another path on
+      msiexec's command line, and removal, which works the path out again,
+      would then look for the program where it is not.
+    -->
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="UserProgramsFolder" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="FerTerm" />
+        <Directory Id="InstallFolder" Name="FerTerm" />
       </Directory>
     </StandardDirectory>
     <!-- The user's Start menu, with the entry straight in it. -->
@@ -89,7 +94,7 @@
         One component: the program, its Start menu entry and its App Paths
         value come and go together.
       -->
-      <Component Id="FerTerm" Directory="INSTALLFOLDER" Guid="13DB2132-9FFA-4133-84A5-B85397564D63">
+      <Component Id="FerTerm" Directory="InstallFolder" Guid="13DB2132-9FFA-4133-84A5-B85397564D63">
         <File Id="FerTermExe" Name="ferterm.exe" Source="$(var.FerTermExe)" />
 
         <!--
@@ -122,7 +127,7 @@
           so (ICE64). A folder is removed only when it is empty, so Programs
           stays for as long as anything else is in it.
         -->
-        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="InstallFolder" On="uninstall" />
         <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
       </Component>
     </Feature>
