@@ -219,16 +219,18 @@ fn while_labels_are_up_no_key_is_a_binding() {
     let before = session.overlay().clone();
 
     // What normal mode binds: to insert mode, the cursor, the font size,
-    // a split, a search, quitting, the palette, and hint mode itself.
+    // a split, a tab opened and the tab closed, a search, quitting, the
+    // palette, and hint mode itself.
     press(
         &mut session,
-        "i v j k g g ctrl+= ctrl+w v / n Z Z : ctrl+shift+p f",
+        "i v j k g g ctrl+= ctrl+shift+l ctrl+t ctrl+w / n Z Z : ctrl+shift+p f",
     );
     session.key_press(Key::Char('F'), Mods::SHIFT);
     assert_eq!(*session.overlay(), before);
     assert_eq!(session.mode(), Mode::Normal);
     assert_eq!(session.font_px(), FONT_PX);
     assert_eq!(drawn(&mut session)[0], "0".repeat(80));
+    assert_eq!(session.panes.next_id(), PaneId(1));
     assert!(!session.is_over());
     assert_eq!((clipboard(), opened()), (String::new(), Vec::new()));
     close(session);

@@ -414,7 +414,7 @@ fn a_recording_of_another_size_than_the_pane_is_shown_as_far_as_it_fits() {
     session.resize(Size::new(39, 10));
     assert_eq!(session.title(), format!("{PAUSED} 0:00/0:03 demo.cast"));
     session.execute(Command::Split(Right));
-    press(&mut session, "ctrl+shift+space ctrl+w h i");
+    press(&mut session, "alt+h");
     assert_eq!(session.title(), cut);
     assert_eq!(
         shown(&mut session)[0],
@@ -550,7 +550,7 @@ fn a_session_that_starts_with_a_file_it_cannot_play_stays_to_say_why() {
     assert!(!session.is_over());
     assert_eq!(session.due(), None);
 
-    // Nothing but `q` closes it.
+    // Of the player's keys, none but `q` closes it.
     press(&mut session, "space enter");
     assert!(!session.is_over());
     press(&mut session, "q");

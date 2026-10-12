@@ -3,9 +3,9 @@
 //!
 //! ```text
 //! :tab▏
-//!  new_tab                ctrl+w T            Open a new tab
+//!  new_tab                ctrl+t              Open a new tab
 //!  next_tab               g t                 Switch to the next tab
-//!  close_tab              ctrl+w C            Close the tab and every pane…
+//!  close_tab              ctrl+w              Close the tab and every pane…
 //!  previous_tab           g T                 Switch to the previous tab
 //! ```
 //!

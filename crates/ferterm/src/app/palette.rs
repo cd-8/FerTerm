@@ -13,9 +13,9 @@
 //!
 //! ```text
 //!  > tab                                   what is typed
-//!    new_tab       Open a new tab                         ctrl+w T
+//!    new_tab       Open a new tab                         ctrl+t
 //!  ▸ next_tab      Switch to the next tab                 g t
-//!    close_tab     Close the tab and every pane in it     ctrl+w C
+//!    close_tab     Close the tab and every pane in it     ctrl+w
 //!    previous_tab  Switch to the previous tab             g T
 //! ```
 //!

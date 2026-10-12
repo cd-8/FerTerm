@@ -1981,15 +1981,15 @@ mod tests {
         assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
         assert_eq!(focused(&mut session), Some(0));
 
-        // The keys for it are those of normal mode. A shell is opened to
-        // type in it, so the keyboard is in insert mode there.
-        press(&mut session, "ctrl+shift+space ctrl+w v");
+        // From normal mode, by the chord of every mode. A shell is opened
+        // to type in it, so the keyboard is in insert mode there.
+        press(&mut session, "ctrl+shift+space ctrl+shift+l");
         assert_eq!(drawn(&mut session), ["0000000000|1111111111"; 7]);
         assert_eq!(focused(&mut session), Some(1));
         assert_eq!(session.mode(), Mode::Insert);
 
         // The pane with the keyboard is the one divided next.
-        press(&mut session, "ctrl+shift+space ctrl+w s");
+        press(&mut session, "ctrl+shift+space ctrl+shift+j");
         assert_eq!(
             drawn(&mut session),
             [
@@ -2087,12 +2087,12 @@ mod tests {
         // The keys can be pressed one after the other: the mode stays, and
         // the cursor is on the shell's cursor of each pane in turn.
         let walk = [
-            ("ctrl+w k", 1, (2, 1)),
-            ("ctrl+w h", 0, (3, 0)),
+            ("alt+k", 1, (2, 1)),
+            ("alt+h", 0, (3, 0)),
             // Of the two panes beside it, the one level with its top.
-            ("ctrl+w l", 1, (2, 1)),
-            ("ctrl+w j", 2, (1, 0)),
-            ("ctrl+w h", 0, (3, 0)),
+            ("alt+l", 1, (2, 1)),
+            ("alt+j", 2, (1, 0)),
+            ("alt+h", 0, (3, 0)),
         ];
         for (keys, pane, shell_cursor) in walk {
             press(&mut session, keys);
@@ -2107,7 +2107,7 @@ mod tests {
         // At an edge of the tab there is nowhere to go, and nothing
         // changes, the place of the cursor included.
         press(&mut session, "h");
-        for keys in ["ctrl+w h", "ctrl+w k", "ctrl+w j"] {
+        for keys in ["alt+h", "alt+k", "alt+j"] {
             press(&mut session, keys);
             assert_eq!(focused(&mut session), Some(0), "{keys}");
             assert_eq!(cursor(&mut session), Some((2, 0)), "{keys}");
@@ -2153,7 +2153,7 @@ mod tests {
         assert_eq!(rows(pane_of(&mut session, 0))[0], "l-24");
 
         // And back in it there is no selection, and nothing to search for.
-        press(&mut session, "ctrl+w h");
+        press(&mut session, "alt+h");
         assert_eq!(session.mode(), Mode::Normal);
         assert_eq!(cursor(&mut session), Some((0, 6)));
         press(&mut session, "n");
@@ -2269,7 +2269,7 @@ mod tests {
     #[test]
     fn closing_a_pane_gives_its_cells_and_the_focus_to_its_neighbour() {
         let (mut session, _shells) = three_panes();
-        press(&mut session, "ctrl+shift+space ctrl+w c");
+        press(&mut session, "ctrl+shift+space ctrl+shift+w");
         assert!(!is_open(&session, 2));
         assert_eq!(drawn(&mut session), ["0000000000|1111111111"; 7]);
         // The focus is on the pane that was above, and the mode came along.
@@ -2277,9 +2277,9 @@ mod tests {
         assert_eq!(session.mode(), Mode::Normal);
         assert_eq!(cursor(&mut session), Some((2, 1)));
 
-        // The other key for it. A wake of the shell that is ending comes to
+        // And the next one. A wake of the shell that is ending comes to
         // nothing.
-        press(&mut session, "ctrl+w q");
+        press(&mut session, "ctrl+shift+w");
         assert_eq!(drawn(&mut session), ["000000000000000000000"; 7]);
         assert_eq!(focused(&mut session), Some(0));
         assert_eq!(cursor(&mut session), Some((3, 0)));
@@ -2288,7 +2288,7 @@ mod tests {
         assert!(!session.is_over());
 
         // The last pane takes its tab with it, and the session is over.
-        press(&mut session, "ctrl+w c");
+        press(&mut session, "ctrl+shift+w");
         assert!(session.is_over());
         assert_eq!(drawn(&mut session), ["?????????????????????"; 7]);
         assert_eq!(session.mode(), Mode::Insert);
@@ -2345,7 +2345,7 @@ mod tests {
         assert_eq!(drawn(&mut session), two);
 
         // Not even the mode changes, and no shell is started.
-        press(&mut session, "ctrl+shift+space ctrl+w s");
+        press(&mut session, "ctrl+shift+space ctrl+shift+j");
         assert_eq!(drawn(&mut session), two);
         assert_eq!(session.mode(), Mode::Normal);
         press(&mut session, "v");
@@ -2472,7 +2472,7 @@ mod tests {
         assert_eq!(tabs(&mut session), named(["FerTerm"], 0));
 
         // Opened to type in, like a split.
-        press(&mut session, "ctrl+shift+space ctrl+w T");
+        press(&mut session, "ctrl+shift+space ctrl+t");
         assert_eq!(tabs(&mut session), named(["FerTerm", "FerTerm"], 1));
         assert_eq!(drawn(&mut session), ["111111111111111111111"; 7]);
         assert_eq!(focused(&mut session), Some(1));
@@ -2495,7 +2495,7 @@ mod tests {
         assert_eq!(session.title(), "FerTerm [NORMAL]");
 
         // A new tab opens after the one on show.
-        press(&mut session, "g t ctrl+w T");
+        press(&mut session, "g t ctrl+t");
         assert_eq!(tabs(&mut session).1, 1);
         assert_eq!(focused(&mut session), Some(2));
         press(&mut session, "ctrl+shift+space g t");
@@ -2544,7 +2544,7 @@ mod tests {
         // A shell that has set no title leaves the program's name.
         session.execute(Command::Split(Right));
         assert_eq!(tabs(&mut session), named(["build", "FerTerm"], 1));
-        press(&mut session, "ctrl+shift+space ctrl+w h");
+        press(&mut session, "ctrl+shift+space alt+h");
         assert_eq!(tabs(&mut session), named(["build", "logs [NORMAL]"], 1));
         assert_eq!(session.title(), "logs [NORMAL]");
 
@@ -2572,18 +2572,69 @@ mod tests {
         let (mut session, _shells) = three_panes();
         session.execute(Command::NewTab);
         session.execute(Command::PreviousTab);
-        press(&mut session, "ctrl+shift+space ctrl+w C");
+        press(&mut session, "ctrl+shift+space ctrl+w");
         assert!((0..3).all(|pane| !is_open(&session, pane)));
         assert_eq!(tabs(&mut session), named(["FerTerm [NORMAL]"], 0));
         assert_eq!(drawn(&mut session), ["333333333333333333333"; 7]);
         assert_eq!(focused(&mut session), Some(3));
 
         // The last tab leaves nothing to show.
-        press(&mut session, "ctrl+w C");
+        press(&mut session, "ctrl+w");
         assert!(session.is_over());
         assert_eq!(tabs(&mut session), named([], 0));
         // Three shells were told to go with their tab and one after them,
         // and all of them are gone at the end.
+        close(session);
+    }
+
+    #[test]
+    fn a_tab_is_opened_and_closed_from_insert_mode_by_chords_that_are_not_typed() {
+        let (mut session, shells) = session();
+        // In the middle of a line. A chord that reached the shell would be
+        // in that line, where this shell shows it as `^T`. It is the one
+        // of the three that leaves the pane it was pressed in to look at.
+        session.type_text("echo ");
+        press(&mut session, "ctrl+t");
+        assert_eq!((session.tab_titles().len(), session.active_tab()), (2, 1));
+        assert_eq!(focused(&mut session), Some(1));
+        assert_eq!(session.mode(), Mode::Insert);
+        type_line(&mut session, "echo second-1");
+        wait_for_line(&mut session, &shells, "second-1");
+
+        // The tab is closed with both of its panes, from the one that a
+        // line is being typed in, and the keyboard is in the tab before.
+        press(&mut session, "ctrl+shift+l");
+        assert_eq!(focused(&mut session), Some(2));
+        session.type_text("echo ");
+        press(&mut session, "ctrl+w");
+        assert!(!is_open(&session, 1) && !is_open(&session, 2));
+        assert_eq!((session.tab_titles().len(), session.active_tab()), (1, 0));
+        assert_eq!(focused(&mut session), Some(0));
+        assert_eq!(session.mode(), Mode::Insert);
+        // The line that was left there is as it was left.
+        type_line(&mut session, "first-2");
+        wait_for_line(&mut session, &shells, "first-2");
+        let first = screen(pane(&session));
+        assert!(!first.contains('^'), "{first}");
+
+        // With Shift it is the one pane that closes, and its neighbour has
+        // the keyboard.
+        press(&mut session, "ctrl+shift+j");
+        assert_eq!(focused(&mut session), Some(3));
+        session.type_text("echo ");
+        press(&mut session, "ctrl+shift+w");
+        assert!(!is_open(&session, 3));
+        assert_eq!(session.tab_titles().len(), 1);
+        assert_eq!(focused(&mut session), Some(0));
+        assert_eq!(session.mode(), Mode::Insert);
+        type_line(&mut session, "echo first-3");
+        wait_for_line(&mut session, &shells, "first-3");
+        let first = screen(pane(&session));
+        assert!(!first.contains('^') && !first.contains("second"), "{first}");
+
+        // The last tab takes the session with it, as the last pane does.
+        press(&mut session, "ctrl+w");
+        assert!(session.is_over());
         close(session);
     }
 

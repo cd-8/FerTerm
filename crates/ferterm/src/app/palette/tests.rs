@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::command::{Direction, Mode, Motion};
+use crate::command::{Direction, Mode, Motion, ScrollAmount};
 use crate::input::Keymap;
 
 /// More rows than there are commands: a list that is on show whole.
@@ -84,17 +84,16 @@ fn an_entry_has_the_keys_that_run_its_command() {
     assert_eq!(keys_of(&normal, Command::Quit), ["Z Z"]);
     assert_eq!(keys_of(&normal, Command::Move(Motion::Down)), ["j", "down"]);
     assert_eq!(
-        keys_of(&normal, Command::Split(Direction::Right)),
-        ["ctrl+shift+l", "ctrl+w v"]
+        keys_of(&normal, Command::ScrollDown(ScrollAmount::Page)),
+        ["ctrl+f", "pagedown"]
     );
     assert_eq!(
         keys_of(&normal, Command::Split(Direction::Up)),
         ["ctrl+shift+k"]
     );
-    assert_eq!(
-        keys_of(&normal, Command::ClosePane),
-        ["ctrl+w c", "ctrl+w q"]
-    );
+    assert_eq!(keys_of(&normal, Command::ClosePane), ["ctrl+shift+w"]);
+    assert_eq!(keys_of(&normal, Command::NewTab), ["ctrl+t"]);
+    assert_eq!(keys_of(&normal, Command::CloseTab), ["ctrl+w"]);
     assert_eq!(keys_of(&normal, Command::IncreaseFontSize), ["ctrl+="]);
     // Copying has no key in normal mode, and is listed all the same.
     assert_eq!(keys_of(&normal, Command::Copy), [] as [&str; 0]);

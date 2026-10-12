@@ -14,9 +14,9 @@ use crate::input::Keymap;
 const NO_MODS: Mods = Mods::empty();
 
 /// The widths the two columns have for the built-in bindings of normal
-/// mode: those of `scroll_half_page_down` and of `ctrl+shift+j, ctrl+w s`.
+/// mode: those of `scroll_half_page_down` and of `ctrl+f, pagedown`.
 const NAME: usize = 21;
-const KEYS: usize = 22;
+const KEYS: usize = 16;
 
 /// The built-in bindings of `mode`.
 fn bindings(mode: Mode) -> Vec<(String, Command)> {
@@ -187,13 +187,13 @@ fn the_columns_are_as_wide_as_the_longest_name_and_the_longest_keys() {
     type_text(&mut choosing, "scroll_half_page_down");
     assert_eq!(
         listed(&mut choosing, &terminal)[1],
-        " scroll_half_page_down  ctrl+d                  Scroll half a page towards newer output"
+        " scroll_half_page_down  ctrl+d            Scroll half a page towards newer output"
     );
     let (mut choosing, terminal) = open(120, 30);
-    type_text(&mut choosing, "split_down");
+    type_text(&mut choosing, "scroll_page_down");
     assert_eq!(
         listed(&mut choosing, &terminal)[1],
-        " split_down             ctrl+shift+j, ctrl+w s  Split the pane in two, the new one below"
+        " scroll_page_down       ctrl+f, pagedown  Scroll a page towards newer output"
     );
 }
 
@@ -209,8 +209,8 @@ fn the_keys_of_a_command_are_those_of_the_mode_the_palette_was_opened_from() {
         let keys = found.strip_suffix(description).expect("the description");
         keys.trim().to_owned()
     };
-    assert_eq!(keys_of(Mode::Normal, "close_pane"), "ctrl+w c, ctrl+w q");
-    assert_eq!(keys_of(Mode::Insert, "close_pane"), "");
+    assert_eq!(keys_of(Mode::Normal, "move_down"), "j, down");
+    assert_eq!(keys_of(Mode::Insert, "move_down"), "");
     assert_eq!(keys_of(Mode::Normal, "enter_normal"), "");
     assert_eq!(keys_of(Mode::Insert, "enter_normal"), "ctrl+shift+space");
     assert_eq!(keys_of(Mode::Visual, "enter_normal"), "v, esc");
@@ -238,13 +238,9 @@ fn what_is_typed_lists_the_commands_it_is_found_in_and_sets_apart_where() {
         rows(&overlay)[..6],
         [
             ":tab".to_owned(),
-            row("new_tab", "ctrl+w T", "Open a new tab"),
+            row("new_tab", "ctrl+t", "Open a new tab"),
             row("next_tab", "g t", "Switch to the next tab"),
-            row(
-                "close_tab",
-                "ctrl+w C",
-                "Close the tab and every pane in it"
-            ),
+            row("close_tab", "ctrl+w", "Close the tab and every pane in it"),
             row("previous_tab", "g T", "Switch to the previous tab"),
             row("quit", "Z Z", "Close every tab and exit"),
         ]
@@ -372,54 +368,59 @@ fn what_the_palette_shows_is_put_over_what_the_mode_beneath_it_shows() {
 
 #[test]
 fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name() {
-    // The row of `split_down`: the name column of 21 cells after a blank,
-    // then the keys, which are 22 cells, then what it does, which is 40.
+    // The row of `scroll_page_down`: the name column of 21 cells after a
+    // blank, then the keys, which are 16 cells, then what it does, which
+    // is 34.
     let row_at = |cols: u16| -> String {
         let (mut choosing, terminal) = open(cols, 4);
-        type_text(&mut choosing, "split_down");
+        type_text(&mut choosing, "scroll_page_down");
         let overlay = shown(&mut choosing, &terminal);
         let cells = cells(&overlay, 1);
         assert_eq!(cells.len(), usize::from(cols), "at {cols} columns");
         rows(&overlay)[1].clone()
     };
-    let name = " split_down";
-    let keys = "ctrl+shift+j, ctrl+w s";
+    let name = " scroll_page_down";
+    let keys = "ctrl+f, pagedown";
     let whole = row(
-        "split_down",
+        "scroll_page_down",
         keys,
-        "Split the pane in two, the new one below",
+        "Scroll a page towards newer output",
     );
-    assert_eq!(whole.chars().count(), 88);
+    assert_eq!(whole.chars().count(), 76);
     assert_eq!(row_at(120), whole);
-    assert_eq!(row_at(88), whole);
+    assert_eq!(row_at(76), whole);
     // A cell short: the description ends in an ellipsis.
     let cut = row(
-        "split_down",
+        "scroll_page_down",
         keys,
-        "Split the pane in two, the new one bel\u{2026}",
+        "Scroll a page towards newer outp\u{2026}",
     );
-    assert_eq!(row_at(87), cut);
+    assert_eq!(row_at(75), cut);
     assert_eq!(
-        row_at(65),
-        row("split_down", keys, "Split the pane i\u{2026}")
+        row_at(59),
+        row("scroll_page_down", keys, "Scroll a page to\u{2026}")
     );
     // Four cells are the fewest a description is shown in.
-    assert_eq!(row_at(52), row("split_down", keys, "Spl\u{2026}"));
-    let without = format!(" {:<NAME$}  {keys}", "split_down");
-    for cols in [51, 49, 46] {
+    assert_eq!(row_at(46), row("scroll_page_down", keys, "Scr\u{2026}"));
+    let without = format!(" {:<NAME$}  {keys}", "scroll_page_down");
+    for cols in [45, 43, 40] {
         assert_eq!(row_at(cols), without, "at {cols} columns");
     }
     // Then the keys are cut short, down to four cells, and go.
     assert_eq!(
-        row_at(45),
-        format!(" {:<NAME$}  ctrl+shift+j, ctrl+w\u{2026}", "split_down")
+        row_at(39),
+        format!(" {:<NAME$}  ctrl+f, pagedo\u{2026}", "scroll_page_down")
     );
-    assert_eq!(row_at(28), format!(" {:<NAME$}  ctr\u{2026}", "split_down"));
-    for cols in [27, 24, 22, 12, 11] {
+    assert_eq!(
+        row_at(28),
+        format!(" {:<NAME$}  ctr\u{2026}", "scroll_page_down")
+    );
+    for cols in [27, 24, 22, 18, 17] {
         assert_eq!(row_at(cols), name, "at {cols} columns");
     }
     // And at last the name is.
-    assert_eq!(row_at(10), " split_do\u{2026}");
+    assert_eq!(row_at(16), " scroll_page_do\u{2026}");
+    assert_eq!(row_at(10), " scroll_p\u{2026}");
     assert_eq!(row_at(3), " s\u{2026}");
     assert_eq!(row_at(2), " \u{2026}");
     assert_eq!(row_at(1), "");

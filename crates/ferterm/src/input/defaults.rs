@@ -21,7 +21,8 @@ const ANY: &[Mode] = &[Mode::Insert, Mode::Normal, Mode::Visual];
 const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // Insert mode leaves the keyboard to the shell. It takes only chords that
     // no terminal program expects to receive, so in particular not `esc`,
-    // and the four that go from pane to pane further down.
+    // and six that programs do have a use for, further down: the four that
+    // go from pane to pane and the two that open and close a tab.
     (INSERT, "ctrl+shift+space", "enter_normal"),
     (INSERT, "ctrl+shift+c",     "copy"),
     (INSERT, "ctrl+shift+v",     "paste"),
@@ -44,14 +45,23 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (ANY,    "ctrl+shift+j",     "split_down"),
     (ANY,    "ctrl+shift+k",     "split_up"),
     (ANY,    "ctrl+shift+l",     "split_right"),
-    // And the focus to the pane on that side. Of all the chords of insert
-    // mode, these four are the ones that a program in the shell may have a
-    // use for: going from pane to pane is worth them, and a user who thinks
-    // otherwise unbinds them.
+    // And the focus to the pane on that side. A program in the shell may
+    // have a use for these four: going from pane to pane is worth them, and
+    // a user who thinks otherwise unbinds them.
     (ANY,    "alt+h",            "focus_pane_left"),
     (ANY,    "alt+j",            "focus_pane_down"),
     (ANY,    "alt+k",            "focus_pane_up"),
     (ANY,    "alt+l",            "focus_pane_right"),
+
+    // Tabs, on the chords that a browser has for them. A shell has a use
+    // for both, and more often than for the four above: where a line is
+    // typed they swap two characters and delete the word before the cursor.
+    // A tab at one press is worth them, and they are unbound the same way.
+    (ANY,    "ctrl+t",           "new_tab"),
+    (ANY,    "ctrl+w",           "close_tab"),
+    // A pane is closed on the same letter, with the Shift of the chords
+    // that make one.
+    (ANY,    "ctrl+shift+w",     "close_pane"),
 
     // Modes.
     (NORMAL, "i",                "enter_insert"),
@@ -117,23 +127,12 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // Where vim has its command line.
     (CURSOR, ":",                "command_palette"),
 
-    // Panes, behind `ctrl+w` as in vim.
-    (NORMAL, "ctrl+w s",         "split_down"),
-    (NORMAL, "ctrl+w v",         "split_right"),
-    (NORMAL, "ctrl+w h",         "focus_pane_left"),
-    (NORMAL, "ctrl+w j",         "focus_pane_down"),
-    (NORMAL, "ctrl+w k",         "focus_pane_up"),
-    (NORMAL, "ctrl+w l",         "focus_pane_right"),
-    (NORMAL, "ctrl+w c",         "close_pane"),
-    (NORMAL, "ctrl+w q",         "close_pane"),
-
-    // Tabs. `g t` and `g T` are vim's. Vim has no keys for opening and closing
-    // a tab; these follow its `ctrl+w T` (move the window to a new tab) and
-    // mirror `ctrl+w c` one size up.
+    // From tab to tab, as in vim. Its keys for panes are not here: they
+    // start with `ctrl+w`, which closes a tab, and a key that is bound
+    // cannot start a longer binding too. All that they did is on the chords
+    // of every mode above.
     (NORMAL, "g t",              "next_tab"),
     (NORMAL, "g T",              "previous_tab"),
-    (NORMAL, "ctrl+w T",         "new_tab"),
-    (NORMAL, "ctrl+w C",         "close_tab"),
 
     (NORMAL, "Z Z",              "quit"),
 ];
@@ -223,6 +222,14 @@ mod tests {
         ("alt+l", Command::FocusPane(Direction::Right)),
     ];
 
+    /// The chords that open a tab, close one and close a pane, in every
+    /// mode as well.
+    const TABS_AND_CLOSING: &[(&str, Command)] = &[
+        ("ctrl+t", Command::NewTab),
+        ("ctrl+w", Command::CloseTab),
+        ("ctrl+shift+w", Command::ClosePane),
+    ];
+
     /// Types a key sequence and returns the outcome of its last press, having
     /// checked that the presses before it were swallowed.
     fn type_keys(keymap: &mut Keymap, mode: Mode, keys: &str) -> Outcome {
@@ -301,6 +308,12 @@ mod tests {
             (KeyPress::new(Key::Char('j'), Mods::ALT), FOCUS[1].1),
             (KeyPress::new(Key::Char('k'), Mods::ALT), FOCUS[2].1),
             (KeyPress::new(Key::Char('l'), Mods::ALT), FOCUS[3].1),
+            (KeyPress::new(Key::Char('t'), Mods::CTRL), Command::NewTab),
+            (KeyPress::new(Key::Char('w'), Mods::CTRL), Command::CloseTab),
+            (
+                KeyPress::new(Key::Char('W'), ctrl_shift),
+                Command::ClosePane,
+            ),
             (
                 KeyPress::new(Key::Char('R'), ctrl_shift),
                 Command::ToggleRecording,
@@ -354,7 +367,6 @@ mod tests {
                 "ctrl+c",
                 "ctrl+v",
                 "ctrl+d",
-                "ctrl+w",
                 "ctrl+space",
                 "shift+tab",
                 "alt+b",
@@ -362,7 +374,7 @@ mod tests {
         );
     }
 
-    /// Every key under every set of modifiers: only the eighteen chords
+    /// Every key under every set of modifiers: only the twenty-one chords
     /// are taken.
     #[test]
     fn insert_mode_binds_nothing_else() {
@@ -379,9 +391,10 @@ mod tests {
         .chain(FONT_SIZE)
         .chain(SPLITS)
         .chain(FOCUS)
+        .chain(TABS_AND_CLOSING)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 18);
+        assert_eq!(taken.len(), 21);
 
         let named = [
             Key::Enter,
@@ -420,7 +433,7 @@ mod tests {
         }
         // Each chord is met once per state of Shift where Shift is dropped
         // (the letters, `=`, `-`, `0`) and once where it is kept (space).
-        assert_eq!(commands, 17 * 2 + 1);
+        assert_eq!(commands, 20 * 2 + 1);
     }
 
     #[test]
@@ -491,7 +504,7 @@ mod tests {
     /// A binding that a user has made for one key is refused when the
     /// built-in ones have a sequence that starts with that key. So what
     /// was added for recording starts no sequence: the prefixes are the
-    /// three there were.
+    /// two there are without it.
     #[test]
     fn the_keys_for_recording_are_in_the_way_of_no_single_key() {
         let keymap = Keymap::default();
@@ -502,7 +515,7 @@ mod tests {
             .collect();
         prefixes.sort();
         prefixes.dedup();
-        assert_eq!(prefixes, ["Z", "ctrl+w", "g"]);
+        assert_eq!(prefixes, ["Z", "g"]);
     }
 
     /// The list of commands is how the others are found, so it is on the
@@ -515,25 +528,38 @@ mod tests {
     }
 
     #[test]
-    fn normal_mode_manages_panes_and_tabs() {
+    fn normal_mode_goes_from_tab_to_tab_and_quits() {
         assert_bound(
             Mode::Normal,
             &[
-                ("ctrl+w s", Command::Split(Direction::Down)),
-                ("ctrl+w v", Command::Split(Direction::Right)),
-                ("ctrl+w h", Command::FocusPane(Direction::Left)),
-                ("ctrl+w j", Command::FocusPane(Direction::Down)),
-                ("ctrl+w k", Command::FocusPane(Direction::Up)),
-                ("ctrl+w l", Command::FocusPane(Direction::Right)),
-                ("ctrl+w c", Command::ClosePane),
-                ("ctrl+w q", Command::ClosePane),
                 ("g t", Command::NextTab),
                 ("g T", Command::PreviousTab),
-                ("ctrl+w T", Command::NewTab),
-                ("ctrl+w C", Command::CloseTab),
                 ("Z Z", Command::Quit),
             ],
         );
+    }
+
+    /// `ctrl+w` closes a tab at the press, so nothing waits behind it: of
+    /// the keys that vim has there for panes, each is what it is alone.
+    #[test]
+    fn normal_mode_has_no_keys_for_panes_behind_ctrl_w() {
+        let mut keymap = Keymap::default();
+        for key in ["s", "v", "c", "q", "T", "C"] {
+            assert_eq!(
+                type_keys(&mut keymap, Mode::Normal, "ctrl+w"),
+                Outcome::Command(Command::CloseTab)
+            );
+            let alone = type_keys(&mut Keymap::default(), Mode::Normal, key);
+            assert_eq!(type_keys(&mut keymap, Mode::Normal, key), alone, "`{key}`");
+        }
+        // A letter that moves the cursor moves it, and not the focus.
+        for (key, motion) in [("h", Motion::Left), ("j", Motion::Down)] {
+            type_keys(&mut keymap, Mode::Normal, "ctrl+w");
+            assert_eq!(
+                type_keys(&mut keymap, Mode::Normal, key),
+                Outcome::Command(Command::Move(motion))
+            );
+        }
     }
 
     #[test]
@@ -582,10 +608,23 @@ mod tests {
         assert_unbound(Mode::Insert, &["alt+shift+h", "ctrl+alt+j", "alt+super+l"]);
     }
 
+    /// A tab is opened and closed, and a pane closed, from wherever the
+    /// keyboard is, by one press each.
+    #[test]
+    fn a_tab_is_opened_and_closed_by_the_same_chords_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, TABS_AND_CLOSING);
+        }
+        // With Shift, `t` is not taken, and the two letters are the
+        // shell's under any other modifier.
+        let others = ["ctrl+shift+t", "alt+t", "alt+w", "ctrl+alt+w", "t", "w"];
+        assert_unbound(Mode::Insert, &others);
+    }
+
     #[test]
     fn esc_backs_out_of_a_half_typed_sequence() {
         let mut keymap = Keymap::default();
-        for prefix in ["ctrl+w", "g", "Z"] {
+        for prefix in ["g", "Z"] {
             assert_eq!(
                 keymap.feed(Mode::Normal, prefix.parse().unwrap()),
                 Outcome::Pending
@@ -621,9 +660,7 @@ mod tests {
     fn visual_mode_binds_nothing_from_the_rest_of_normal_mode() {
         assert_unbound(
             Mode::Visual,
-            &[
-                "i", "a", "V", "p", "/", "?", "n", "N", "f", "F", "ctrl+w", "Z", "x",
-            ],
+            &["i", "a", "V", "p", "/", "?", "n", "N", "f", "F", "Z", "x"],
         );
         // `g` is still a prefix, for `g g`, but the tab keys are not behind it.
         let mut keymap = Keymap::default();
