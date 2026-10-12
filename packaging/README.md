@@ -12,10 +12,11 @@ has Windows Installer's validation check it, and says where it is:
 
     target\installer\FerTerm-<version>-x64.msi
 
-It needs cargo and the .NET SDK. The WiX Toolset is a .NET tool, pinned to
-5.0.2 in `.config\dotnet-tools.json` and fetched from nuget.org into the
-user's NuGet cache on the first run; nothing is installed for it. Keep it at
-5.0.2: later releases come under a licence with a maintenance fee.
+It needs cargo and the .NET SDK, version 6 or later. The WiX Toolset is a
+.NET tool, pinned to 5.0.2 in `.config\dotnet-tools.json` and fetched from
+nuget.org into the user's NuGet cache on the first run; nothing is installed
+for it. Keep it at 5.0.2: from version 6 on, the toolset comes with a
+maintenance fee as a condition of its use.
 
 The version is the workspace's, from `Cargo.toml`. `-Exe <file>` packages a
 `ferterm.exe` that is already built, and `-OutDir <folder>` writes the package
