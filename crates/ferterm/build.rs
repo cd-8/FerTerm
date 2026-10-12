@@ -24,13 +24,12 @@
 use std::path::Path;
 use std::{env, fs};
 
-/// What writes the resources, from the top of the repository.
-const MAKE: &str =
-    r"powershell -NoProfile -ExecutionPolicy Bypass -File crates\ferterm\resources\make.ps1";
-
 fn main() {
+    let package = env::var("CARGO_MANIFEST_DIR").expect("cargo says where the package is");
+    let folder = Path::new(&package).join("resources");
+    let resources = folder.join("ferterm.res");
     println!("cargo::rerun-if-changed=build.rs");
-    println!("cargo::rerun-if-changed=resources/ferterm.res");
+    println!("cargo::rerun-if-changed={}", resources.display());
 
     // What the program is built for, which need not be what this runs on.
     let target = |what: &str| env::var(format!("CARGO_CFG_TARGET_{what}")).unwrap_or_default();
@@ -38,9 +37,7 @@ fn main() {
         return;
     }
 
-    let package = env::var("CARGO_MANIFEST_DIR").expect("cargo says where the package is");
     let version = env::var("CARGO_PKG_VERSION").expect("cargo says which version it builds");
-    let resources = Path::new(&package).join("resources").join("ferterm.res");
     let made_for = match fs::read(&resources) {
         Ok(bytes) => version_in(&bytes),
         Err(error) => {
@@ -54,8 +51,10 @@ fn main() {
     } else {
         let found = made_for.map_or("no version".to_owned(), |it| format!("version {it}"));
         println!(
-            "cargo::error=resources/ferterm.res was made for {found}, and this is version \
-             {version}: make it again with `{MAKE}`"
+            "cargo::error={} was made for {found}, and this is version {version}: make it again \
+             with `powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"`",
+            resources.display(),
+            folder.join("make.ps1").display()
         );
     }
 }
