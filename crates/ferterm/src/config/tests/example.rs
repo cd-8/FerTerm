@@ -176,6 +176,7 @@ fn the_bindings_the_example_shows_are_read_without_a_warning() {
         shown,
         [
             ("alt+h", None),
+            ("ctrl+w", None),
             ("Z Z", None),
             ("ctrl+shift+t", Some("new_tab")),
             ("ctrl+x c", Some("close_pane")),

@@ -148,8 +148,9 @@ bright_white = "#F2F2F2"    # 15
 # another binding is the start of it: "g" and "g g" cannot both be bound,
 # as FerTerm would not know whether to wait for the second g. To bind "g"
 # in normal mode, unbind what starts with it first ("g g", "g t" and
-# "g T"). All the unbinding in a file is done before any of the binding,
-# whatever order the lines are in.
+# "g T"), and to bind "ctrl+w v" there, unbind "ctrl+w". All the unbinding
+# in a file is done before any of the binding, whatever order the lines
+# are in.
 #
 # The commands:
 #
@@ -192,6 +193,18 @@ bright_white = "#F2F2F2"    # 15
 # still bound, and by a click in one, which takes the keyboard there in
 # any mode.
 #
+# new_tab opens a tab with a shell in it, and close_tab closes the tab that
+# is shown, with every pane in it. They are on ctrl+t and ctrl+w in every
+# mode, so in insert mode these two keys do not reach the shell either,
+# which has a use for both: at most prompts ctrl+w deletes the word before
+# the cursor, and at many ctrl+t swaps two characters. A key that is
+# unbound in [keys.insert], as "ctrl+w" is in the example there, is the
+# shell's again, and still opens or closes a tab from normal mode.
+#
+# close_pane closes the pane the keyboard is in and ends its shell. It is
+# on ctrl+shift+w in every mode. A tab goes with its last pane, and the
+# window with its last tab.
+#
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the
 # folder of [recordings], named after the moment in UTC, until the command
@@ -214,6 +227,7 @@ bright_white = "#F2F2F2"    # 15
 [keys.insert]
 # "ctrl+shift+t" = "new_tab"
 # "alt+h" = "unbind"
+# "ctrl+w" = "unbind"
 
 # Normal mode: keys run commands and move a cursor over the screen and the
 # scrollback.

@@ -193,7 +193,7 @@ impl fmt::Display for KeyPress {
 }
 
 /// Parses a key sequence: presses separated by spaces, as in `"g g"` or
-/// `"ctrl+w v"`. The result is never empty.
+/// `"ctrl+x c"`. The result is never empty.
 pub(super) fn parse_sequence(text: &str) -> Result<Vec<KeyPress>, KeyParseError> {
     let presses: Vec<KeyPress> = text
         .split_whitespace()

@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn the_bindings_the_example_shows_change_the_built_in_ones_without_a_warning() {
         let mut setup = from_text("example-bindings", &example_with_its_bindings());
-        assert_eq!(setup.settings.keys.len(), 5);
+        assert_eq!(setup.settings.keys.len(), 6);
         let mut keymap = setup.keymap();
         assert_eq!(setup.problems(), [] as [&str; 0]);
 
@@ -603,6 +603,7 @@ mod tests {
         let changes = [
             (Mode::Insert, "ctrl+shift+t", Some(Command::NewTab)),
             (Mode::Insert, "alt+h", None),
+            (Mode::Insert, "ctrl+w", None),
             (Mode::Normal, "ctrl+x c", Some(Command::ClosePane)),
             (Mode::Normal, "Z Z", None),
             (
@@ -629,7 +630,10 @@ mod tests {
         // others.
         let to_the_left = runs(Command::FocusPane(Direction::Left));
         assert_eq!(typed(&mut keymap, Mode::Normal, "alt+h"), to_the_left);
-        assert_eq!(typed(&mut keymap, Mode::Visual, "alt+h"), to_the_left);
+        assert_eq!(
+            typed(&mut keymap, Mode::Normal, "ctrl+w"),
+            runs(Command::CloseTab)
+        );
     }
 
     /// What the example says about key bindings, tried on the keymap.
@@ -645,9 +649,9 @@ mod tests {
         assert_eq!(listed.count(), Command::ALL.len());
 
         // "g" and "g g" cannot both be bound. To bind "g" in normal mode,
-        // unbind what starts with it first ("g g", "g t" and "g T"). The
-        // unbinding is done before the binding, whatever order the lines
-        // are in.
+        // unbind what starts with it first ("g g", "g t" and "g T"), and
+        // to bind "ctrl+w v" there, unbind "ctrl+w". The unbinding is done
+        // before the binding, whatever order the lines are in.
         let mut refused = from_text("example-g", "[keys.normal]\n\"g\" = \"quit\"\n");
         let mut keymap = refused.keymap();
         assert_eq!(typed(&mut keymap, Mode::Normal, "g"), Outcome::Pending);
@@ -669,6 +673,31 @@ mod tests {
             typed(&mut keymap, Mode::Visual, "g g"),
             runs(Command::Move(Motion::Top))
         );
+
+        // The other way round: a sequence that starts with a key that is
+        // bound. It is what a file has that was written when `ctrl+w`
+        // started the keys for panes, and did not close a tab.
+        let behind = "[keys.normal]\n\"ctrl+w v\" = \"split_right\"\n";
+        let mut refused = from_text("example-ctrl-w", behind);
+        let mut keymap = refused.keymap();
+        let closes = runs(Command::CloseTab);
+        assert_eq!(typed(&mut keymap, Mode::Normal, "ctrl+w"), closes);
+        assert_eq!(
+            told(&refused),
+            [
+                "line 2: keys.normal.\"ctrl+w v\": `ctrl+w v` conflicts with the binding \
+                 `ctrl+w`: one is the start of the other, so the longer one could never be reached"
+            ]
+        );
+
+        let text = format!("{behind}\"ctrl+w\" = \"unbind\"\n");
+        let mut freed = from_text("example-ctrl-w-freed", &text);
+        let mut keymap = freed.keymap();
+        assert_eq!(told(&freed), [] as [&str; 0]);
+        let split = runs(Command::Split(Direction::Right));
+        assert_eq!(typed(&mut keymap, Mode::Normal, "ctrl+w v"), split);
+        // In the mode it was unbound in alone.
+        assert_eq!(typed(&mut keymap, Mode::Visual, "ctrl+w"), closes);
 
         // Unbound keys "are not bound any more: in insert mode they go to
         // the shell again, in the other modes they do nothing".

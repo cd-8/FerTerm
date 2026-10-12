@@ -188,7 +188,7 @@ impl Default for Colors {
 pub struct Binding {
     /// The mode the change is made in.
     pub mode: Mode,
-    /// The key sequence, as the file has it: `g g`, `ctrl+w v`. Whether it
+    /// The key sequence, as the file has it: `g g`, `ctrl+x c`. Whether it
     /// is valid key notation is for the keymap that takes it to say.
     pub keys: String,
     /// The command the keys are to run, replacing the one they run now if

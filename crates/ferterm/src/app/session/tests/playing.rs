@@ -550,7 +550,7 @@ fn a_session_that_starts_with_a_file_it_cannot_play_stays_to_say_why() {
     assert!(!session.is_over());
     assert_eq!(session.due(), None);
 
-    // Nothing but `q` closes it.
+    // Of the player's keys, none but `q` closes it.
     press(&mut session, "space enter");
     assert!(!session.is_over());
     press(&mut session, "q");

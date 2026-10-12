@@ -126,7 +126,7 @@ impl Keymap {
     /// Binds a key sequence to a command in one mode.
     ///
     /// `keys` is one or more presses in the notation of [`KeyPress`], separated
-    /// by spaces: `"G"`, `"g g"`, `"ctrl+w v"`. If the sequence is already
+    /// by spaces: `"G"`, `"g g"`, `"ctrl+x c"`. If the sequence is already
     /// bound in `mode`, the new command replaces the old one.
     ///
     /// # Errors
