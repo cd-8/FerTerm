@@ -835,7 +835,7 @@ mod tests {
         assert!(!file.0.exists());
         setup.open_file().unwrap();
         assert_eq!(fs::read_to_string(&file.0).unwrap(), EXAMPLE);
-        assert_eq!(open::opened_files(), [file.0.clone()]);
+        assert_eq!(open::opened_files(), std::slice::from_ref(&file.0));
     }
 
     #[test]
@@ -848,7 +848,7 @@ mod tests {
         let setup = Setup::read(args, no_default);
         setup.open_file().unwrap();
         assert_eq!(fs::read_to_string(&file.0).unwrap(), "[font]\nsize = 20\n");
-        assert_eq!(open::opened_files(), [file.0.clone()]);
+        assert_eq!(open::opened_files(), std::slice::from_ref(&file.0));
     }
 
     #[test]
@@ -859,7 +859,7 @@ mod tests {
         let setup = Setup::read(Args::default(), || Some(in_it.clone()));
         setup.open_file().unwrap();
         assert_eq!(fs::read_to_string(&in_it).unwrap(), EXAMPLE);
-        assert_eq!(open::opened_files(), [in_it.clone()]);
+        assert_eq!(open::opened_files(), std::slice::from_ref(&in_it));
         let _ = fs::remove_dir_all(&folder);
     }
 

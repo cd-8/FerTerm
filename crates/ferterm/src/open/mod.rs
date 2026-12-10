@@ -314,7 +314,7 @@ mod tests {
     fn the_config_file_is_handed_over_as_the_path_it_is() {
         let file = TempFile::holding("handed", "[font]\nsize = 14\n");
         config_file(&file.0).unwrap();
-        assert_eq!(opened_files(), [file.0.clone()]);
+        assert_eq!(opened_files(), std::slice::from_ref(&file.0));
         // Nothing of it is an address, and it is told once.
         assert_eq!(opened(), [] as [&str; 0]);
         assert_eq!(opened_files(), [] as [std::path::PathBuf; 0]);
@@ -358,7 +358,7 @@ mod tests {
         assert_ne!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(opened_files(), [] as [std::path::PathBuf; 0]);
         config_file(&file.0).unwrap();
-        assert_eq!(opened_files(), [file.0.clone()]);
+        assert_eq!(opened_files(), std::slice::from_ref(&file.0));
     }
 
     #[test]

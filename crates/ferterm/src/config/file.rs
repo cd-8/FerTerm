@@ -63,10 +63,7 @@ pub fn create_from_example(path: &Path) -> io::Result<bool> {
 /// be changed with certainty, or cannot be written. Nothing is written
 /// then.
 pub fn write_color_scheme(path: &Path, name: &str) -> Result<(), String> {
-    let text = match text_of(path)? {
-        Some(text) => text,
-        None => String::new(),
-    };
+    let text = text_of(path)?.unwrap_or_default();
     let changed = edit::set_color_scheme(&text, name)?;
     if changed == text {
         return Ok(());
