@@ -25,6 +25,8 @@ draws the result in its own window.
 | Config file | TOML, read with the parser of the `toml` crate alone (no serde) and walked by hand against a declared layout. The crate is confined to `config/document.rs` |
 | Recording format | asciinema's asciicast v2, so its tools can play our files and we can play theirs, plus one entry kind of our own (`B`, bytes that are not UTF-8, as hex) without which replay is not exact. Written and read by hand, no JSON crate |
 | Async runtime, GUI toolkit | None |
+| SSH | The system's OpenSSH client, run in a pane by a profile. No SSH library |
+| Look | Tabby's: its tab bar, its default colours, its buttons |
 
 ## Architecture
 
@@ -137,6 +139,23 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
   - [x] Keys: `ctrl+t` opens a tab and `ctrl+w` closes the one that is shown, in every mode. `ctrl+w` can then no longer start the pane commands of normal mode, which are all reached by chords of their own: `ctrl+shift+h`, `j`, `k` and `l` to split, `alt+h`, `j`, `k` and `l` for the focus, and `ctrl+shift+w` to close a pane.
   - [x] Icon: an icon of the program's own, in the executable and on its window and its button in the taskbar. It can be made again from what is in the repository: `crates/ferterm/resources/make.ps1` draws it and writes the `.ico` and the resources that are linked in, which also say the version, so the script is run again when the version changes (the build says so).
   - [x] Installer: an MSI for Windows that installs for the user who runs it, without administrator rights: the program, an entry in the Start menu, and an entry among the installed apps to remove it by. It leaves the config file and the recordings alone, also when it is removed. Built by `packaging/build-installer.ps1` with the WiX Toolset 5.0.2 as a .NET tool; `packaging/README.md` says the rest. Installed once on the development machine; replacing an installed copy and removing it have not been tried.
+
+- [ ] **M12 The features and the look of Tabby.** Asked for on 2026-12-10: what the Tabby terminal has, and to look like it, while staying light. Built by agents in parallel, each on a branch of its own, in two waves.
+  - How it stays light: SSH is the system's own OpenSSH client (`ssh.exe`, in Windows since 10) run in a pane from a profile, not an SSH library: no crypto, no async runtime, nothing added to the binary. Nothing new polls or runs a timer while idle: watching the config file and the global hotkey each block a thread of their own. Every addition is reachable from the keyboard and the palette; the mouse does what it does in Tabby on top of that.
+  - Wave 1, in parallel:
+    - [ ] Core: the working directory a shell reports (OSC 7, OSC 9;9), progress (OSC 9;4), the bell, mouse reporting (modes 9, 1000, 1002, 1003 and SGR 1006), focus reporting (1004), the cursor's blinking, clearing the scrollback.
+    - [ ] Profiles: shells found on the machine (PowerShell, PowerShell 7, the command prompt, WSL distributions, Git Bash, MSYS2, Cygwin), profiles of the config file, SSH profiles run through `ssh.exe` with jump hosts, forwarded ports and agent forwarding, a list to open a tab with any of them, typing `user@host` in it to connect, duplicating a tab, `--profile` and `--cwd`, and what becomes of a pane whose program has ended (closed, kept, or started again with Enter).
+    - [ ] Colour schemes and settings: built-in schemes with Tabby's own as the default, a list that previews a scheme as it is selected and keeps the one chosen, the config file opened in an editor from a command, and the file applied again whenever it is saved.
+    - [ ] Strip and tabs: the strip drawn as Tabby draws its tab bar, tabs shown from the first one on, a close button on each, the profiles and settings buttons; renaming a tab, its colour, moving it, going to a tab by its number, closing the others or those to its right, a menu of a tab's commands on a right click, a middle click to close, dragging to reorder; activity on a tab that is not shown.
+    - [ ] Window: a global hotkey that shows and hides the window, docked to an edge of the screen if asked (Tabby's "quake" console), always on top, full screen, opacity, a new window, portable mode, "Open in FerTerm" in Explorer from the installer.
+    - [ ] Panes: zooming a pane to its whole tab and back, resizing by keys, focus to the next and the previous pane, input broadcast to every pane of the tab.
+    - [ ] Serial and Telnet: a COM port and a Telnet connection with the same interface as the PTY, not yet wired to panes.
+  - Wave 2, on top of wave 1:
+    - [ ] Mouse in the terminal: the wheel, selecting by dragging and by double and triple clicks, copy on select, paste on a right click, opening a link with ctrl+click, reporting the mouse to programs that ask, dragging the lines between panes.
+    - [ ] What a pane tells: the bell, progress and activity on tabs, the taskbar flashed when the window is not in front, new tabs and splits in the directory of the pane they come from, a warning before pasting several lines, the cursor's shape and blinking, clearing the scrollback, saving a pane's text to a file.
+    - [ ] Tabs remembered: the tabs, their splits, profiles, directories, names and colours, and the window's place, written on exit and opened again at the next start.
+    - [ ] Serial and Telnet profiles, and a profile's colour scheme and tab colour.
+  - Left out, and why: plugins, and themes written in CSS (Tabby is a web page in Electron; FerTerm draws its own pixels); font ligatures (they need a text shaper, which is several times the rest of the renderer); Zmodem transfers and the SFTP panel (a file manager of their own; `sftp.exe` and `scp.exe` run in a pane meanwhile); an encrypted vault (OpenSSH keeps keys in its agent and files, and FerTerm keeps no secrets); syncing the config to a cloud; Clink; the web app.
 
 ## Working agreements
 
