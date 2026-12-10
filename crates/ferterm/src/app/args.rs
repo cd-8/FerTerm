@@ -3,13 +3,23 @@
 //! ```text
 //! ferterm                          the user's shell, set up by the config file
 //! ferterm --config <file>          set up by that file instead
+//! ferterm --profile <name>         the first tab opens with that profile
+//! ferterm --cwd <directory>        the first pane starts in that directory
 //! ferterm --play <recording>       that recording, played in place of a shell
 //! ferterm -e <program> [args...]   that program in place of the shell
 //! ```
 //!
 //! They go together, `-e` last: whatever follows it and its program belongs
 //! to the program. With `--play` the window opens on the recording, and the
-//! shell, or the program of `-e`, is what runs in every pane opened after.
+//! shell, or the program of `-e`, is what runs in every pane opened after;
+//! `--profile` and `--cwd` are for a first pane that has a shell, and are
+//! of no use beside `--play`.
+//!
+//! `--cwd` is what the installer's "Open in FerTerm" entry of the folder
+//! menu gives the folder it was used on. A folder that is a drive's root
+//! reaches the program as `C:"`, since the backslash before the closing
+//! quote of `"C:\"` escapes it: the quote is dropped and the root is put
+//! back.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -26,6 +36,12 @@ pub struct Args {
     /// The recording to play in the first pane, in place of running a shell
     /// there. It need not be in the folder that recordings are kept in.
     pub play: Option<PathBuf>,
+    /// The name of the profile that the first tab is opened with, in place
+    /// of the one that new tabs are opened with.
+    pub profile: Option<String>,
+    /// The directory that the first pane starts in, in place of the one
+    /// its profile has. Whether it is one is not looked into here.
+    pub cwd: Option<PathBuf>,
     /// The program to run in every pane, with its arguments, in place of
     /// the one the settings name. It runs in the directory the terminal was
     /// started in.
@@ -40,7 +56,8 @@ pub struct UsageError;
 impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
-            "usage: ferterm [--config <file>] [--play <recording>] [-e <program> [args...]]",
+            "usage: ferterm [--config <file>] [--profile <name>] [--cwd <directory>] \
+             [--play <recording>] [-e <program> [args...]]",
         )
     }
 }
@@ -49,10 +66,11 @@ impl std::error::Error for UsageError {}
 
 /// Reads `args`, the command line without the program's own name.
 ///
-/// After `--config` and after `--play` comes the path of a file, and each
-/// option is given once at most, in either order. After `-e` comes a
-/// program and its arguments: everything that follows belongs to it, also
-/// what looks like an option of this program.
+/// After `--config` and after `--play` comes the path of a file, after
+/// `--profile` the name of a profile and after `--cwd` a directory, and each
+/// option is given once at most, in any order. After `-e` comes a program
+/// and its arguments: everything that follows belongs to it, also what looks
+/// like an option of this program.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, UsageError> {
     let mut args = args.into_iter();
     let mut parsed = Args::default();
@@ -61,6 +79,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, UsageErro
             parsed.config = Some(args.next().ok_or(UsageError)?.into());
         } else if option == "--play" && parsed.play.is_none() {
             parsed.play = Some(args.next().ok_or(UsageError)?.into());
+        } else if option == "--profile" && parsed.profile.is_none() {
+            let name = args.next().ok_or(UsageError)?;
+            parsed.profile = Some(name.to_string_lossy().into_owned());
+        } else if option == "--cwd" && parsed.cwd.is_none() {
+            parsed.cwd = Some(directory(args.next().ok_or(UsageError)?));
         } else if option == "-e" {
             parsed.shell = Some(Shell {
                 program: args.next().ok_or(UsageError)?,
@@ -74,6 +97,26 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, UsageErro
         }
     }
     Ok(parsed)
+}
+
+/// The directory that `--cwd` is given, as it was meant.
+///
+/// A path that ends in a backslash and is put in quotes, as `"C:\"` is by
+/// a menu of the shell, ends in `\"`, which is a quote that is part of the
+/// argument and not its end: what arrives is the path without that
+/// backslash and with the quote, and the end of the command line as its
+/// end. The quote is dropped. What is left of a drive's root is `C:`, the
+/// current directory of the drive, so the backslash that made it the root
+/// is put back.
+fn directory(arg: OsString) -> PathBuf {
+    let Some(text) = arg.to_str().and_then(|text| text.strip_suffix('"')) else {
+        return arg.into();
+    };
+    let mut path = text.to_owned();
+    if matches!(path.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic()) {
+        path.push('\\');
+    }
+    path.into()
 }
 
 #[cfg(test)]
@@ -95,6 +138,7 @@ mod tests {
         let asked = parse(&[]).unwrap();
         assert_eq!(asked, Args::default());
         assert_eq!((asked.config, asked.play, asked.shell), (None, None, None));
+        assert_eq!((asked.profile, asked.cwd), (None, None));
     }
 
     #[test]
@@ -132,6 +176,82 @@ mod tests {
         // Whatever it is called: what is in it is found out on playing it.
         let asked = parse(&["--play", "notes.txt"]).unwrap();
         assert_eq!(asked.play, Some(PathBuf::from("notes.txt")));
+    }
+
+    #[test]
+    fn a_name_follows_dash_dash_profile_and_a_directory_dash_dash_cwd() {
+        let asked = parse(&[
+            "--profile",
+            "WSL: Ubuntu",
+            "--cwd",
+            r"C:\Users\me\my projects",
+        ])
+        .unwrap();
+        assert_eq!(asked.profile.as_deref(), Some("WSL: Ubuntu"));
+        assert_eq!(asked.cwd, Some(PathBuf::from(r"C:\Users\me\my projects")));
+        assert_eq!((asked.config, asked.play, asked.shell), (None, None, None));
+        // Whatever the name is: whether a profile has it is found out on
+        // opening the tab.
+        assert_eq!(
+            parse(&["--profile", ""]).unwrap().profile.as_deref(),
+            Some("")
+        );
+        // Together with the others, in any order, before the program.
+        let asked = parse(&[
+            "--cwd",
+            "D:\\x",
+            "--config",
+            "a.toml",
+            "--profile",
+            "p",
+            "-e",
+            "cmd.exe",
+            "--cwd",
+        ])
+        .unwrap();
+        assert_eq!(asked.profile.as_deref(), Some("p"));
+        assert_eq!(asked.cwd, Some(PathBuf::from("D:\\x")));
+        assert_eq!(asked.shell.unwrap().args, ["--cwd"]);
+    }
+
+    #[test]
+    fn a_folder_is_taken_with_or_without_a_backslash_at_its_end() {
+        for (given, meant) in [
+            (r"C:\Users\me", r"C:\Users\me"),
+            (r"C:\Users\me\", r"C:\Users\me\"),
+            (r"C:\", r"C:\"),
+            (r"\\server\share\", r"\\server\share\"),
+            ("relative", "relative"),
+        ] {
+            assert_eq!(
+                parse(&["--cwd", given]).unwrap().cwd,
+                Some(PathBuf::from(meant)),
+                "{given}"
+            );
+        }
+    }
+
+    /// `"C:\"` on a command line is `C:"`: the backslash escapes the quote.
+    #[test]
+    fn the_quote_that_a_trailing_backslash_leaves_is_dropped_and_a_drives_root_put_back() {
+        for (given, meant) in [
+            ("C:\"", r"C:\"),
+            ("d:\"", r"d:\"),
+            // A folder of a drive loses its backslash, and needs none.
+            ("C:\\Users\\me\"", r"C:\Users\me"),
+            ("C:\\My Projects\"", r"C:\My Projects"),
+            // One quote at most.
+            ("C:\"\"", "C:\""),
+        ] {
+            assert_eq!(
+                parse(&["--cwd", given]).unwrap().cwd,
+                Some(PathBuf::from(meant)),
+                "{given}"
+            );
+        }
+        // A quote that is not at the end is part of the name.
+        let inside = parse(&["--cwd", "a\"b"]).unwrap().cwd;
+        assert_eq!(inside, Some(PathBuf::from("a\"b")));
     }
 
     #[test]
@@ -192,6 +312,9 @@ mod tests {
             &["-e"][..],
             &["--config"],
             &["--play"],
+            &["--profile"],
+            &["--cwd"],
+            &["--cwd", "C:\\", "--profile"],
             &["--config", "mine.toml", "-e"],
             &["--config", "mine.toml", "--play"],
         ] {
@@ -213,6 +336,10 @@ mod tests {
             &["--config", "mine.toml", "cmd.exe"],
             &["--config", "one.toml", "--config", "two.toml"],
             &["--play", "one.cast", "--play", "two.cast"],
+            &["--profile", "one", "--profile", "two"],
+            &["--cwd", "C:\\one", "--cwd", "C:\\two"],
+            &["--profile=one"],
+            &["--cwd=C:\\"],
             &["--play", "one.cast", "two.cast"],
             // What follows the option is its file, whatever it looks like.
             &["--config", "-e", "cmd.exe"],
@@ -228,6 +355,7 @@ mod tests {
         assert!(message.starts_with("usage: ferterm"));
         assert!(message.contains("--config") && message.contains("-e"));
         assert!(message.contains("--play <recording>"));
+        assert!(message.contains("--profile <name>") && message.contains("--cwd <directory>"));
         assert_eq!(message.lines().count(), 1);
     }
 }

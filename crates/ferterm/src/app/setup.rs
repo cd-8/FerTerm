@@ -10,7 +10,21 @@
 //!
 //! No setting can keep the program from starting. One that cannot be used
 //! is left at its default, with a warning.
+//!
+//! # Profiles
+//!
+//! What a new tab runs is a [`Profile`]. There are three places that one
+//! comes from, from the strongest: the command line (`-e` for every tab,
+//! `--profile` for the first one), the settings (`[shell] profile`, or
+//! `[shell] program` and `args`), and the platform's shell. A profile is
+//! asked for by name among those of the config file and then among the
+//! shells that the machine has, which are looked for only when a name is
+//! not found among the first ([`Catalog`]).
+//!
+//! A profile that cannot be started is a mistake in what asked for it: the
+//! next place is used, and the user is told.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ferterm_core::Size;
@@ -18,6 +32,7 @@ use ferterm_core::Size;
 use super::args::Args;
 use crate::config::{self, Binding, Colors, Settings, Warning};
 use crate::input::Keymap;
+use crate::profiles::{self, Catalog, Detect, Profile, Run, Ssh};
 use crate::pty::Shell;
 use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
 
@@ -26,6 +41,28 @@ use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
 const FONT_FAMILY: &str = "font.family";
 const FONT_FILE: &str = "font.file";
 const SHELL_PROGRAM: &str = "shell.program";
+const SHELL_PROFILE: &str = "shell.profile";
+
+/// How far the first pane has fallen back: which of the places that a
+/// profile can come from it was last started with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// The profile that the command line names.
+    Asked,
+    /// The profile that new tabs are opened with.
+    Default,
+    /// The platform's shell.
+    Platform,
+}
+
+/// The profile that new tabs are opened with, and what is to be blamed if
+/// it cannot be started.
+struct Chosen {
+    profile: Profile,
+    /// The key of the config file that named it. `None` when it is the
+    /// command line's or the platform's.
+    blame: Option<&'static str>,
+}
 
 /// The command line and the user's settings, as one account of how the
 /// program is to be set up.
@@ -39,12 +76,30 @@ pub struct Setup {
     program: Option<Shell>,
     /// The recording the command line asks to have played.
     recording: Option<PathBuf>,
+    /// The name of the profile the command line asks the first tab to open
+    /// with.
+    asked: Option<String>,
+    /// The directory the command line asks the first pane to start in, if
+    /// it is one.
+    directory: Option<PathBuf>,
     /// The config file the settings are from. `None` where the user named
     /// none and the platform has no place for one.
     file: Option<PathBuf>,
     settings: Settings,
     /// What was wrong with the file, and what of it could not be used.
     warnings: Vec<Warning>,
+    /// What there is to tell about the command line, or about what the
+    /// first pane was started with, which is not a mistake of the file.
+    notices: Vec<String>,
+    /// The profiles of the file and the shells of the machine, until they
+    /// are handed to the session.
+    catalog: Catalog,
+    /// The profile that new tabs open with, once it has been worked out.
+    chosen: Option<Chosen>,
+    /// The profile that the first pane is started with, once it has been
+    /// worked out, and how far it has fallen back since.
+    first: Option<Profile>,
+    stage: Stage,
 }
 
 impl Setup {
@@ -65,9 +120,11 @@ impl Setup {
         let Args {
             config,
             play,
+            profile,
+            cwd,
             shell,
         } = args;
-        let (file, (settings, warnings)) = match config {
+        let (file, (settings, mut warnings)) = match config {
             Some(named) => {
                 let loaded = config::load_named(&named);
                 (Some(named), loaded)
@@ -80,12 +137,31 @@ impl Setup {
                 None => (None, (Settings::default(), Vec::new())),
             },
         };
+        let mut notices = Vec::new();
+        let directory = cwd.and_then(|directory| match directory.is_dir() {
+            true => Some(directory),
+            false => {
+                let message = format!("--cwd {}: not a folder; it is ignored", directory.display());
+                notices.push(message);
+                None
+            }
+        });
+        let on_exit = on_exit(settings.shell.on_exit);
+        let own = own_profiles(&settings.profiles, on_exit, &mut warnings);
+        let detect = settings.shell.detect.then_some(profiles::detect as Detect);
         Setup {
             program: shell,
             recording: play,
+            asked: profile,
+            directory,
             file,
             settings,
             warnings,
+            notices,
+            catalog: Catalog::new(own, detect, on_exit),
+            chosen: None,
+            first: None,
+            stage: Stage::Default,
         }
     }
 
@@ -95,6 +171,157 @@ impl Setup {
     /// find out and to tell.
     pub fn recording(&self) -> Option<&Path> {
         self.recording.as_deref()
+    }
+
+    /// What a tab is opened with when nothing else is asked for: the
+    /// program that the command line asks for, or else the profile that
+    /// `[shell] profile` names, or else the program that the settings name,
+    /// or else the platform's shell.
+    ///
+    /// A name that no profile has is a warning on `shell.profile`, and the
+    /// program of the settings is used.
+    pub fn profile(&mut self) -> Profile {
+        self.chosen().profile.clone()
+    }
+
+    fn chosen(&mut self) -> &Chosen {
+        if self.chosen.is_none() {
+            let chosen = self.choose();
+            self.chosen = Some(chosen);
+        }
+        self.chosen
+            .get_or_insert_with(|| unreachable!("it was just chosen"))
+    }
+
+    fn choose(&mut self) -> Chosen {
+        let on_exit = on_exit(self.settings.shell.on_exit);
+        if self.program.is_some() {
+            return Chosen {
+                profile: profile_of(self.shell(), on_exit),
+                blame: None,
+            };
+        }
+        if let Some(name) = self.settings.shell.profile.clone() {
+            match self.catalog.find(&name) {
+                Some(profile) => {
+                    return Chosen {
+                        profile,
+                        blame: Some(SHELL_PROFILE),
+                    };
+                }
+                None => {
+                    let message =
+                        format!("no profile is called {name:?}; the program is run instead");
+                    self.warnings.push(warning(SHELL_PROFILE, message));
+                }
+            }
+        }
+        let blame = self
+            .settings
+            .shell
+            .program
+            .is_some()
+            .then_some(SHELL_PROGRAM);
+        Chosen {
+            profile: profile_of(self.shell(), on_exit),
+            blame,
+        }
+    }
+
+    /// What the first tab is opened with: the profile that the command line
+    /// names, or else the one that new tabs are opened with, in the
+    /// directory that the command line names if it names one. A name that no
+    /// profile has is a notice.
+    pub fn first_profile(&mut self) -> Profile {
+        if let Some(first) = &self.first {
+            return first.clone();
+        }
+        let mut profile = None;
+        if let Some(name) = self.asked.take() {
+            profile = self.catalog.find(&name);
+            match &profile {
+                Some(_) => self.stage = Stage::Asked,
+                None => {
+                    let message =
+                        format!("--profile: no profile is called {name:?}; the default is used");
+                    self.notices.push(message);
+                }
+            }
+        }
+        let mut profile = profile.unwrap_or_else(|| self.profile());
+        if let Some(directory) = &self.directory {
+            profile.directory = Some(directory.clone());
+        }
+        self.first = Some(profile.clone());
+        profile
+    }
+
+    /// What to start the first pane with in place of the profile that
+    /// could not be started: `why` says so, for the user.
+    ///
+    /// What cannot be started is a mistake in what asked for it, and the
+    /// next place is tried: the profile that the command line names gives
+    /// way to the one that new tabs open with; that one, if the settings
+    /// named it, to the platform's shell, with a warning on the key that
+    /// named it. What is started instead is the profile of new tabs from
+    /// then on: ask [`Setup::profile`] again.
+    ///
+    /// # Errors
+    ///
+    /// Returns `why` if there is nothing else to run: the program of the
+    /// command line, and the platform's shell, have nothing behind them.
+    pub fn start_failed(&mut self, why: String) -> Result<Profile, String> {
+        let directory = self.directory.clone();
+        let with_directory = |mut profile: Profile| {
+            if directory.is_some() {
+                profile.directory = directory;
+            }
+            profile
+        };
+        let blamed = self.chosen().blame;
+        match self.stage {
+            Stage::Asked => {
+                self.notices
+                    .push(format!("{why}; the default profile is used instead"));
+                self.stage = Stage::Default;
+                Ok(with_directory(self.profile()))
+            }
+            Stage::Default if blamed == Some(SHELL_PROFILE) => {
+                let message = format!("{why}; the platform's shell is run instead");
+                self.warnings.push(warning(SHELL_PROFILE, message));
+                Ok(with_directory(self.use_platform_shell()))
+            }
+            Stage::Default => {
+                let shell = self.fall_back(why)?;
+                let on_exit = on_exit(self.settings.shell.on_exit);
+                self.chosen = Some(Chosen {
+                    profile: profile_of(shell, on_exit),
+                    blame: None,
+                });
+                self.stage = Stage::Platform;
+                Ok(with_directory(self.profile()))
+            }
+            Stage::Platform => Err(why),
+        }
+    }
+
+    /// Makes the platform's shell what new tabs open with.
+    fn use_platform_shell(&mut self) -> Profile {
+        let on_exit = on_exit(self.settings.shell.on_exit);
+        let profile = profile_of(Shell::platform_default(), on_exit);
+        self.chosen = Some(Chosen {
+            profile: profile.clone(),
+            blame: None,
+        });
+        self.stage = Stage::Platform;
+        profile
+    }
+
+    /// The profiles of the file and the shells of the machine, for the
+    /// session to list: they are handed over, and ask for them once
+    /// [`Setup::profile`] and [`Setup::first_profile`] have been asked.
+    pub fn catalog(&mut self) -> Catalog {
+        std::mem::take(&mut self.catalog)
     }
 
     /// The program to run in every pane: the one the command line asks for.
@@ -252,18 +479,107 @@ impl Setup {
     /// Ask last. Asking for the fonts and the keymap, and falling back to
     /// another shell, add warnings.
     pub fn problems(&self) -> Vec<String> {
-        if self.warnings.is_empty() {
-            return Vec::new();
+        let mut told = Vec::new();
+        if !self.warnings.is_empty() {
+            told.push(match &self.file {
+                Some(file) => format!("In the config file {}:", file.display()),
+                None => "In the settings:".to_owned(),
+            });
+            // Those about the file as a whole have no line, and come first.
+            let mut warnings: Vec<&Warning> = self.warnings.iter().collect();
+            warnings.sort_by_key(|warning| warning.line);
+            told.extend(warnings.into_iter().map(ToString::to_string));
         }
-        let about = match &self.file {
-            Some(file) => format!("In the config file {}:", file.display()),
-            None => "In the settings:".to_owned(),
-        };
-        // Those about the file as a whole have no line, and come first.
-        let mut warnings: Vec<&Warning> = self.warnings.iter().collect();
-        warnings.sort_by_key(|warning| warning.line);
-        let lines = warnings.into_iter().map(ToString::to_string);
-        std::iter::once(about).chain(lines).collect()
+        // What is not about the file comes after it, under no heading.
+        told.extend(self.notices.iter().cloned());
+        told
+    }
+}
+
+/// The profiles of the config file as profiles a pane can be started
+/// with. One that cannot be is a warning, with the line it starts on, and
+/// is left out. `on_exit` is what a profile that says nothing of it has.
+fn own_profiles(
+    wanted: &[config::Profile],
+    on_exit: profiles::OnExit,
+    warnings: &mut Vec<Warning>,
+) -> Vec<Profile> {
+    let mut made = Vec::new();
+    for profile in wanted {
+        match profile_from(profile, on_exit) {
+            Ok(profile) => made.push(profile),
+            Err(why) => {
+                let problem = format!("{why}; the profile is ignored");
+                warnings.push(Warning::profile(profile, problem));
+            }
+        }
+    }
+    made
+}
+
+/// What `wanted` says as a profile that can be started. The error says, for
+/// the user, why not.
+fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<Profile, String> {
+    let run = match wanted.kind {
+        config::Kind::Program => {
+            let program = wanted.program.as_deref().unwrap_or_default();
+            Run::Program {
+                program: program.into(),
+                args: wanted.args.iter().map(OsString::from).collect(),
+            }
+        }
+        config::Kind::Ssh => {
+            let ssh = &wanted.ssh;
+            let ssh = Ssh {
+                host: ssh.host.clone(),
+                port: ssh.port,
+                user: ssh.user.clone(),
+                identity_file: ssh.identity_file.as_ref().map(PathBuf::from),
+                jump_host: ssh.jump_host.clone(),
+                local_forwards: ssh.local_forwards.clone(),
+                remote_forwards: ssh.remote_forwards.clone(),
+                dynamic_forwards: ssh.dynamic_forwards.clone(),
+                agent_forwarding: ssh.agent_forwarding,
+                x11: ssh.x11,
+                keepalive: ssh.keepalive,
+                args: wanted.args.clone(),
+            };
+            ssh.check()?;
+            Run::Ssh(ssh)
+        }
+    };
+    Ok(Profile {
+        name: wanted.name.clone(),
+        run,
+        directory: wanted.directory.as_ref().map(PathBuf::from),
+        env: wanted
+            .env
+            .iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect(),
+        tab_color: wanted.tab_color,
+        color_scheme: wanted.color_scheme.clone(),
+        on_exit: wanted.on_exit.map_or(on_exit, self::on_exit),
+    })
+}
+
+/// What the settings say becomes of a pane, as the profiles say it.
+fn on_exit(exit: config::OnExit) -> profiles::OnExit {
+    match exit {
+        config::OnExit::Close => profiles::OnExit::Close,
+        config::OnExit::Keep => profiles::OnExit::Keep,
+        config::OnExit::Auto => profiles::OnExit::Auto,
+        config::OnExit::Reconnect => profiles::OnExit::Reconnect,
+    }
+}
+
+/// A program, as a profile that has no name.
+pub(super) fn profile_of(shell: Shell, on_exit: profiles::OnExit) -> Profile {
+    Profile {
+        directory: shell.cwd,
+        env: shell.env,
+        on_exit,
+        ..Profile::program(shell.program, shell.args)
     }
 }
 
