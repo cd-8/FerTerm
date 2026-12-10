@@ -671,7 +671,16 @@ impl Ui {
                     // bring. Until they are connected a click on either does
                     // nothing.
                     Some(Request::ChooseProfile | Request::OpenSettings) => {}
-                    Some(Request::RenameTab(_) | Request::TabMenu(_)) => {}
+                    // The tab is shown first: what is asked of it is what the
+                    // commands ask of the tab on show.
+                    Some(Request::RenameTab(tab)) => {
+                        self.session.select_tab(tab);
+                        self.session.execute(Command::RenameTab);
+                    }
+                    Some(Request::TabMenu(tab)) => {
+                        self.session.select_tab(tab);
+                        self.session.execute(Command::TabMenu);
+                    }
                     None => {}
                 }
             }
