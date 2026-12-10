@@ -14,6 +14,10 @@
 //! - `line`: a line read the same way whether it is a row or packed.
 //! - `sgr`, `charset`, `tabs`: the pen, the character sets, the tab stops.
 //! - `input`: what keys and pastes send to the child.
+//! - `mouse`: which mouse events the child asked to be told of, and what
+//!   telling it of one sends.
+//! - `osc`: what the text of the commands that report a working directory and
+//!   progress says.
 //! - `text`: the text that the lines hold, read across lines.
 
 mod charset;
@@ -21,6 +25,8 @@ mod dispatch;
 mod emulator;
 mod input;
 mod line;
+mod mouse;
+mod osc;
 mod packed;
 mod row;
 mod screen;
@@ -38,7 +44,7 @@ use std::ops::Range;
 
 use self::dispatch::Interpreter;
 use self::emulator::Emulator;
-use crate::{Cell, Key, Mods, Size};
+use crate::{Cell, Key, Mods, MouseEvent, MouseReporting, Size};
 
 /// How many lines of scrollback a terminal keeps unless told otherwise.
 const DEFAULT_SCROLLBACK: usize = 10_000;
@@ -63,6 +69,34 @@ pub struct Cursor {
     /// into history and the cursor's row is off screen.
     pub visible: bool,
     pub shape: CursorShape,
+    /// True when the cursor is to blink: the shell asked for a blinking shape,
+    /// or for the default, which blinks. A terminal that was not asked starts
+    /// with it true. The shape is the same either way.
+    pub blinking: bool,
+}
+
+/// How far along the work of the program that is running is, as it told the
+/// terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Progress {
+    pub state: ProgressState,
+    /// From 0 to 100. With `Indeterminate` it means nothing and is not to be
+    /// shown: it is the last percent reported, or 0.
+    pub percent: u8,
+}
+
+/// What the work that `Progress` is about is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProgressState {
+    /// Going on, as far as `percent` says.
+    Normal,
+    /// Failed, as far along as `percent` says.
+    Error,
+    /// Going on, with no telling how far it has to go.
+    Indeterminate,
+    /// Stopped, as far along as `percent` says, to go on when something is
+    /// done.
+    Paused,
 }
 
 /// A cell that stays the same cell while output arrives and the viewport
@@ -360,10 +394,96 @@ impl Terminal {
         input::encode_paste(text, self.emulator.bracketed_paste())
     }
 
+    /// The bytes that tell the child of a mouse event. Empty when the child
+    /// did not ask to be told of an event of this kind (see `mouse_reporting`,
+    /// and `Off` asks for none), when the cell cannot be written in the form
+    /// the child chose, and when Super is held: like a key pressed with Super,
+    /// that belongs to the system around the terminal.
+    ///
+    /// Follows xterm. The child chooses how a report is written. The legacy
+    /// form, `ESC [ M` and three bytes, cannot name a column or row past 223
+    /// and says nothing of which button came up. SGR (mode 1006) and urxvt
+    /// (mode 1015) write the numbers out and name any cell, and SGR also says
+    /// which button came up and wins when both are on. Shift, Alt and Ctrl are
+    /// part of a report, except where only presses are reported.
+    ///
+    /// Whether the mouse is the child's is for the caller to decide: when
+    /// `mouse_reporting` is not `Off`, and, as xterm has it, while Shift is
+    /// not held, which takes the mouse back to select text. The caller sends
+    /// motion for each cell that the pointer comes to, not for each step. A
+    /// cell off the screen is taken for the nearest one on it.
+    pub fn encode_mouse(&self, event: MouseEvent) -> Vec<u8> {
+        mouse::encode_mouse(event, self.emulator.mouse(), self.emulator.size())
+    }
+
+    /// Which mouse events the child asked to be told of, with modes 9, 1000,
+    /// 1002 and 1003. When it asked for none, the mouse is the terminal's.
+    pub fn mouse_reporting(&self) -> MouseReporting {
+        self.emulator.mouse_reporting()
+    }
+
+    /// The bytes that tell the child that the window gained or lost focus, as
+    /// `focused` says. Empty unless the child asked to be told (mode 1004).
+    pub fn encode_focus(&self, focused: bool) -> Vec<u8> {
+        match (self.emulator.focus_reporting(), focused) {
+            (false, _) => Vec::new(),
+            (true, true) => b"\x1b[I".to_vec(),
+            (true, false) => b"\x1b[O".to_vec(),
+        }
+    }
+
+    /// True while the child draws on the alternate screen, as full-screen
+    /// programs do, and so has no scrollback to show.
+    pub fn is_alternate_screen(&self) -> bool {
+        self.emulator.screen().on_alt()
+    }
+
+    /// Whether the wheel may stand in for the up and down arrow keys while the
+    /// child is on the alternate screen: true unless the child turned off mode
+    /// 1007, and so true for a child that never said. A caller does this only
+    /// when `is_alternate_screen` is true and `mouse_reporting` is `Off`, and
+    /// sends the arrows that `encode_key` gives.
+    pub fn alternate_scroll(&self) -> bool {
+        self.emulator.alternate_scroll()
+    }
+
     /// The window title set by the child process; empty if it never set one.
     /// Contains no control characters.
     pub fn title(&self) -> &str {
         self.emulator.title()
+    }
+
+    /// The directory that the shell last said it is in, as it wrote it, which
+    /// is not yet a path of the system. `None` until a shell has said.
+    ///
+    /// OSC 7 gives the path of a `file://` URL, percent-decoded, so that
+    /// `file://pc/C:/Users/me` gives `/C:/Users/me`. OSC 9;9, which ConEmu and
+    /// Windows Terminal use and PowerShell prompts write, gives its path as
+    /// written, without the quotes that it may be in: `"C:\Users\me"` gives
+    /// `C:\Users\me`.
+    ///
+    /// A report is ignored, and the directory stays what it was, when it is
+    /// empty, is not text once decoded, has a control character in it, is not
+    /// of either form, or is too long for the terminal to take whole. The
+    /// terminal takes about a kilobyte of a report, and less of one with many
+    /// semicolons in it. A full reset forgets the directory.
+    pub fn working_directory(&self) -> Option<&str> {
+        self.emulator.working_directory()
+    }
+
+    /// How far along the work of the program is, as it told the terminal with
+    /// OSC 9;4. `None` when it did not, and when it said that the work is
+    /// over. A full reset takes it away.
+    pub fn progress(&self) -> Option<Progress> {
+        self.emulator.progress()
+    }
+
+    /// Whether the bell rang since the last call: the child wrote a BEL
+    /// control character. The BEL that ends an operating system command is not
+    /// a bell. However often it rang, it counts once, and a full reset does
+    /// not take it back.
+    pub fn take_bell(&mut self) -> bool {
+        self.emulator.take_bell()
     }
 
     /// Moves the viewport through scrollback. Positive `lines` moves back into
@@ -376,5 +496,16 @@ impl Terminal {
     /// Returns the viewport to the live screen.
     pub fn scroll_to_bottom(&mut self) {
         self.emulator.screen_mut().scroll_to_bottom();
+    }
+
+    /// Forgets the lines that have scrolled off the screen, as the child
+    /// does with `CSI 3 J`, and returns the viewport to the live screen. The
+    /// screen itself stays as it is. The numbers of the lines that went are
+    /// not used again: see `lines`.
+    ///
+    /// Every row counts as changed, so that the next `take_damage` has the
+    /// whole viewport drawn again.
+    pub fn clear_scrollback(&mut self) {
+        self.emulator.clear_scrollback();
     }
 }

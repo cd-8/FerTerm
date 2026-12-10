@@ -36,10 +36,12 @@ pub(super) enum Value {
     Integer(i64),
     /// A number written with a fraction or an exponent.
     Number(f64),
+    /// `true` or `false`.
+    Bool(bool),
     List(Vec<Item>),
     Table(Table),
-    /// What no setting takes: true and false, dates and times, and whole
-    /// numbers too large to hold.
+    /// What no setting takes: dates and times, and whole numbers too large
+    /// to hold.
     Other,
 }
 
@@ -125,7 +127,8 @@ fn item(value: &Spanned<DeValue<'_>>) -> Item {
         DeValue::Float(float) => float.as_str().parse().map_or(Value::Other, Value::Number),
         DeValue::Array(items) => Value::List(items.iter().map(item).collect()),
         DeValue::Table(inner) => Value::Table(table(inner)),
-        DeValue::Boolean(_) | DeValue::Datetime(_) => Value::Other,
+        DeValue::Boolean(flag) => Value::Bool(*flag),
+        DeValue::Datetime(_) => Value::Other,
     };
     Item {
         at: value.span(),
@@ -188,7 +191,8 @@ mod tests {
         assert_eq!(items[0].value, Value::Integer(1));
         assert_eq!(items[1].value, Value::Text("two".to_owned()));
         assert_eq!(value(subtable(&table, "i"), "j"), &Value::Integer(4));
-        for key in ["k", "l", "m"] {
+        assert_eq!(value(&table, "k"), &Value::Bool(true));
+        for key in ["l", "m"] {
             assert_eq!(value(&table, key), &Value::Other, "{key}");
         }
     }

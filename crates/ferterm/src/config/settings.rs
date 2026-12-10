@@ -22,6 +22,9 @@ pub struct Settings {
     pub font: Font,
     /// The grid a new window is sized for, in cells.
     pub grid: Size,
+    /// What the window is besides its size: where it is kept, how it
+    /// shows and how it is brought up.
+    pub window: Window,
     /// How many lines that have scrolled off the top of the screen each
     /// pane keeps. With zero, none are kept.
     pub scrollback: usize,
@@ -49,6 +52,7 @@ impl Default for Settings {
         Settings {
             font: Font::default(),
             grid: Size::new(100, 30),
+            window: Window::default(),
             scrollback: 10_000,
             shell: Shell::default(),
             // The home row, then the row above it, then the row below.
@@ -90,6 +94,76 @@ impl Default for Font {
             size: 14.0,
         }
     }
+}
+
+/// What the window is, apart from the number of cells it is sized for:
+/// whether it is docked to an edge of the screen like a quake console,
+/// whether it stays above the others, how much of what is behind it shows
+/// through, and the key that shows and hides it from anywhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    /// The key press that shows and hides the window from whichever
+    /// program has the keyboard, written as in the key bindings. `None`
+    /// means there is none: a key that is taken from every other program
+    /// is taken only when it is asked for. Whether it is notation that can
+    /// be a hotkey is for the app to say.
+    pub global_hotkey: Option<String>,
+    /// The edge of the screen the window is placed against each time it is
+    /// shown.
+    pub dock: Dock,
+    /// The part of the screen the docked window takes across the direction
+    /// of its edge: of the height for the top and the bottom, of the width
+    /// for the sides. Within [`Window::DOCK_SIZES`] in settings that were
+    /// loaded.
+    pub dock_size: f32,
+    /// The window goes off the screen when it loses the keyboard.
+    pub hide_on_focus_loss: bool,
+    /// The window is kept above all others.
+    pub always_on_top: bool,
+    /// How much the window shows of itself and not of what is behind it:
+    /// 1 all of it. Within [`Window::OPACITIES`] in settings that were
+    /// loaded.
+    pub opacity: f32,
+}
+
+impl Window {
+    /// The parts of the screen a docked window can take.
+    pub const DOCK_SIZES: RangeInclusive<f32> = 0.1..=1.0;
+    /// The opacities a window can have: not so low that it cannot be found.
+    pub const OPACITIES: RangeInclusive<f32> = 0.1..=1.0;
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Window {
+            global_hotkey: None,
+            dock: Dock::None,
+            dock_size: 0.5,
+            hide_on_focus_loss: false,
+            always_on_top: false,
+            opacity: 1.0,
+        }
+    }
+}
+
+/// Where a window is placed each time it is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dock {
+    /// Nowhere in particular: where the window is, and the size it has.
+    #[default]
+    None,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Dock {
+    /// Every choice, in the order of [`Dock::NAMES`].
+    pub const ALL: [Dock; 5] = [Dock::None, Dock::Top, Dock::Bottom, Dock::Left, Dock::Right];
+
+    /// What each choice is called in the config file.
+    pub const NAMES: [&'static str; 5] = ["none", "top", "bottom", "left", "right"];
 }
 
 /// The program that runs in every pane.
@@ -279,6 +353,7 @@ impl Eq for Binding {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     /// What the program does before it has read a config file. An empty or
     /// missing file has to leave all of it as it was.
@@ -388,6 +463,30 @@ mod tests {
         assert_eq!(Colors::of(nord).resolve().cursor, nord.cursor);
     }
 
+    /// A window that is not asked to be anything else is the plain window
+    /// it was before these settings: nothing is taken from other programs,
+    /// and nothing is kept above them or let through.
+    #[test]
+    fn the_default_window_is_a_plain_one() {
+        let window = Settings::default().window;
+        assert_eq!(window.global_hotkey, None);
+        assert_eq!(window.dock, Dock::None);
+        assert_eq!(window.dock_size, 0.5);
+        assert!(!window.hide_on_focus_loss);
+        assert!(!window.always_on_top);
+        assert_eq!(window.opacity, 1.0);
+        assert!(Window::DOCK_SIZES.contains(&window.dock_size));
+        assert!(Window::OPACITIES.contains(&window.opacity));
+    }
+
+    #[test]
+    fn every_dock_has_a_name_of_its_own() {
+        let names: HashSet<&str> = Dock::NAMES.into_iter().collect();
+        assert_eq!(names.len(), Dock::ALL.len());
+        assert_eq!(Dock::NAMES[0], "none");
+        assert_eq!(Dock::ALL[0], Dock::default());
+    }
+
     #[test]
     fn the_default_font_size_is_one_text_can_have() {
         assert!(Font::SIZES.contains(&Font::default().size));
@@ -409,6 +508,7 @@ mod tests {
         assert_ne!(before, after);
         assert_eq!(before.font, after.font);
         assert_eq!(before.grid, after.grid);
+        assert_eq!(before.window, after.window);
         assert_eq!(before.scrollback, after.scrollback);
         assert_eq!(before.shell, after.shell);
         assert_eq!(before.hint_alphabet, after.hint_alphabet);

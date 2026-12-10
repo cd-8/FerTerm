@@ -17,10 +17,26 @@
 //! where it is made sense of, in `pointer`, and does to the window what
 //! comes back: minimise it, maximise it, move it, resize it. What a click
 //! asks for beyond that, it hands on as a [`Request`].
+//!
+//! The window can be more than a window that is opened and stays where it
+//! is, as the settings ask ([`Options`]) and the commands say: it can be
+//! docked to an edge of the screen, with the part of the screen it takes
+//! worked out in `dock`, above the others, over the whole screen, and let
+//! what is behind it show through (`opacity`). It can be put off the screen
+//! and brought back, which is what the global hotkey does to it
+//! ([`View::toggle_visibility`]). Each time it is brought back it is put
+//! against its edge again, on the monitor that the pointer is on
+//! (`screen`). Another window is another process, started by `relaunch`.
 
+mod dock;
 mod exposure;
 mod icon;
+mod opacity;
 mod pointer;
+pub mod relaunch;
+mod screen;
+
+pub use self::dock::Side;
 
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -30,7 +46,9 @@ use softbuffer::{Context, SoftBufferError, Surface};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton};
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
-use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes};
+use winit::window::{
+    CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttributes, WindowLevel,
+};
 
 use self::exposure::Exposure;
 use self::pointer::{Action, Pointer};
@@ -55,6 +73,33 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// this long after ([`View::redraw_due`]), and until it has been made every
 /// present is of all of the picture.
 const SETTLE: Duration = Duration::from_millis(500);
+
+/// What the window is asked to be, by the settings: where it is put, whether
+/// it is kept above the others, and how much of it shows. The default is a
+/// window that is none of those.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    /// The side of the screen that the window is put against, each time it
+    /// is shown, and the part of the screen it takes across that side. A
+    /// window that is docked is above the others whatever else is asked.
+    /// `None` leaves the window where it is, in the size it has.
+    pub dock: Option<(Side, f32)>,
+    /// The window is above the others from the start.
+    pub always_on_top: bool,
+    /// How much of the window shows, from 0 to 1. At 1 the window is a
+    /// solid one, and as it was before there was such a thing.
+    pub opacity: f32,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            dock: None,
+            always_on_top: false,
+            opacity: 1.0,
+        }
+    }
+}
 
 /// What a click in the window asks for that is not the window's own to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +146,12 @@ pub struct View {
     pointer: Pointer,
     /// The shape the pointer was last given.
     cursor: CursorIcon,
+    /// What the window was asked to be when it was opened.
+    options: Options,
+    /// Whether the user has the window above the others: what the options
+    /// ask for, until the command that toggles it is run. A docked window
+    /// is above the others besides.
+    always_on_top: bool,
 }
 
 impl View {
@@ -108,6 +159,9 @@ impl View {
     /// at `font_px` pixels per em at 100% scale under its strip. Its text
     /// is drawn in `fonts` and all of it in the colours of `theme`. Call
     /// [`View::show`] once there is something to show in it.
+    ///
+    /// The window is what `options` ask for. One that is docked is put
+    /// against its edge, and has the size of that and not of `grid`.
     ///
     /// The window may come out another size than asked for, on a small
     /// screen for one: [`View::grid_size`] says what fits.
@@ -122,20 +176,27 @@ impl View {
         font_px: f32,
         theme: Theme,
         grid: Size,
+        options: Options,
     ) -> Result<View, String> {
+        let on_top = options.always_on_top || options.dock.is_some();
         let window = event_loop
-            .create_window(attributes())
+            .create_window(attributes(on_top))
             .map_err(|error| format!("cannot open a window: {error}"))?;
+        opacity::apply(&window, options.opacity);
         // Only the window knows which display it is on, and so its scale.
         let scale = window.scale_factor();
         let mut frame = Frame::new(fonts, font_px, theme, scale)
             .map_err(|error| format!("cannot draw with the font: {error}"))?;
 
         let (width, height) = frame.size_of(grid);
+        let docked = options
+            .dock
+            .and_then(|(side, part)| dock_to(&window, side, part));
+        let wanted = docked.unwrap_or(PhysicalSize::new(width, height));
         // Where the size is not applied at once, it arrives as a `Resized`
         // event later.
         let size = window
-            .request_inner_size(PhysicalSize::new(width, height))
+            .request_inner_size(wanted)
             .unwrap_or_else(|| window.inner_size());
         frame.resize(size.width, size.height);
 
@@ -153,6 +214,8 @@ impl View {
             pointer_at: None,
             pointer: Pointer::new(),
             cursor: CursorIcon::Default,
+            options,
+            always_on_top: options.always_on_top,
         })
     }
 
@@ -160,12 +223,90 @@ impl View {
     /// draw the window has nothing of its own to show there.
     pub fn show(&self) {
         self.window().set_visible(true);
+        self.keep_opacity();
     }
 
     /// Takes the window off the screen. It stays there until the view is
     /// dropped or shown again.
     pub fn hide(&self) {
         self.window().set_visible(false);
+        self.keep_opacity();
+    }
+
+    /// What the global hotkey does to the window: puts it off the screen if
+    /// it is on it and in front, which is where the keyboard is, and
+    /// otherwise brings it back, whether it was off the screen, minimised or
+    /// only behind other windows. Returns true if it was brought back, and
+    /// so has to be drawn, as [`View::reveal`] says.
+    pub fn toggle_visibility(&mut self) -> bool {
+        let window = self.window();
+        let visible = window.is_visible() != Some(false);
+        let minimised = window.is_minimized() == Some(true);
+        if hides(visible, minimised, window.has_focus()) {
+            self.hide();
+            false
+        } else {
+            self.reveal();
+            true
+        }
+    }
+
+    /// Brings the window back to the screen, in front, with the keyboard.
+    ///
+    /// A minimised window is restored, and a docked one is put against its
+    /// edge of the monitor that the pointer is on, as big as the settings
+    /// say, whatever place and size the user had given it since. A window
+    /// that fills the screen is left as it is. Draw right after, and give
+    /// the panes the grid that fits: the window may have another size and
+    /// the picture was not painted while it was off the screen.
+    pub fn reveal(&mut self) {
+        let window = self.window();
+        if window.is_minimized() == Some(true) {
+            window.set_minimized(false);
+        }
+        if let Some((side, part)) = self.options.dock
+            && window.fullscreen().is_none()
+        {
+            // A maximised window has no place of its own to be put in.
+            if window.is_maximized() {
+                window.set_maximized(false);
+            }
+            if let Some(size) = dock_to(window, side, part) {
+                // Applied at once where it can be, and told by an event
+                // otherwise, which `resized` is then called for.
+                let _ = window.request_inner_size(size);
+            }
+        }
+        window.set_visible(true);
+        self.keep_opacity();
+        // A hotkey has just been pressed, so the program may be given the
+        // keyboard. Where that is not so the system has its own say.
+        self.window().focus_window();
+        // What the screen shows of the window is not what it was when the
+        // window went: it has to be given all of the picture.
+        self.unsettled = Some(Instant::now());
+        self.resized();
+    }
+
+    /// Keeps the window above all others, or lets others cover it again.
+    /// A docked window is above them in any case, so for it nothing shows.
+    pub fn toggle_always_on_top(&mut self) {
+        self.always_on_top = !self.always_on_top;
+        let on_top = self.always_on_top || self.options.dock.is_some();
+        self.window().set_window_level(level(on_top));
+        self.keep_opacity();
+    }
+
+    /// Has the window fill the screen it is on, without a border, or puts
+    /// it back as it was.
+    pub fn toggle_fullscreen(&mut self) {
+        let window = self.window();
+        let fullscreen = match window.fullscreen() {
+            Some(_) => None,
+            None => Some(Fullscreen::Borderless(None)),
+        };
+        window.set_fullscreen(fullscreen);
+        self.keep_opacity();
     }
 
     /// How many cells of text fit in the window: the grid its panes share.
@@ -185,6 +326,7 @@ impl View {
     /// following it would shrink the terminal to one cell and cut off its
     /// contents for good.
     pub fn resized(&mut self) {
+        self.keep_opacity();
         let PhysicalSize { width, height } = self.window().inner_size();
         if width > 0 && height > 0 {
             self.frame.resize(width, height);
@@ -373,6 +515,7 @@ impl View {
     ) {
         let now = Instant::now();
         self.drawn = Some(now);
+        self.keep_opacity();
         // Nothing can be done about a failure but to try again with the
         // next draw, which then has all of the picture to put on the screen.
         if let Err(error) = self.paint(now, panes, separators) {
@@ -383,6 +526,17 @@ impl View {
 
     fn window(&self) -> &Window {
         self.surface.window()
+    }
+
+    /// Has the window show as much of itself as it was asked to. The
+    /// windowing library undoes that whenever it changes a window's styles,
+    /// which it does for some of what is asked of it, among them to show or
+    /// hide the window, so this is asked again after each. It does nothing
+    /// at all for a window that is solid.
+    fn keep_opacity(&self) {
+        if self.options.opacity < 1.0 {
+            opacity::apply(self.window(), self.options.opacity);
+        }
     }
 
     /// What [`View::draw`] does, when it can: has the frame paint in the
@@ -483,8 +637,49 @@ fn to_surface(rect: &Rect) -> Option<softbuffer::Rect> {
     })
 }
 
+/// Whether the hotkey takes the window off the screen: it does when the
+/// window is on the screen, not minimised, and has the keyboard. In any other
+/// state it brings the window back.
+fn hides(visible: bool, minimised: bool, focused: bool) -> bool {
+    visible && !minimised && focused
+}
+
+/// The level a window is at: above all others, or among them.
+fn level(on_top: bool) -> WindowLevel {
+    if on_top {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
+    }
+}
+
+/// Puts `window` against `side` of the screen the pointer is on, as far as
+/// its position goes, and returns the size to give it so that it takes
+/// `part` of the screen across that side and all of the screen along it.
+/// `None`, and the window untouched, if no screen can be found.
+///
+/// The screen is the room that the monitor has for windows: not what the
+/// taskbar takes. Where the system cannot say that or where the pointer is,
+/// it is the monitor the window is on.
+fn dock_to(window: &Window, side: Side, part: f32) -> Option<PhysicalSize<u32>> {
+    let area = screen::usable_area_under_pointer().or_else(|| {
+        let monitor = window.current_monitor()?;
+        let (position, size) = (monitor.position(), monitor.size());
+        Some(dock::Bounds {
+            x: position.x,
+            y: position.y,
+            width: size.width,
+            height: size.height,
+        })
+    })?;
+    let docked = dock::place(area, side, part);
+    window.set_outer_position(PhysicalPosition::new(docked.x, docked.y));
+    Some(PhysicalSize::new(docked.width, docked.height))
+}
+
 /// What the program's window is created with: not shown yet, with the
-/// program's icon, and without a title bar or border from the system.
+/// program's icon, and without a title bar or border from the system. It
+/// is above the other windows if `on_top` says so.
 ///
 /// On Windows such a window is still one to the system in every other way:
 /// it keeps its entry in the taskbar, Alt+F4, the snapping keys and its
@@ -495,10 +690,11 @@ fn to_surface(rect: &Rect) -> Option<softbuffer::Rect> {
 /// There, too, a window is made ready to have files dropped on it unless
 /// told otherwise, which takes longer than all the rest of creating it.
 /// Nothing here takes a dropped file, so it is told otherwise.
-fn attributes() -> WindowAttributes {
+fn attributes(on_top: bool) -> WindowAttributes {
     let attributes = Window::default_attributes()
         .with_visible(false)
-        .with_decorations(false);
+        .with_decorations(false)
+        .with_window_level(level(on_top));
     #[cfg(windows)]
     let attributes = {
         use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
@@ -520,5 +716,38 @@ fn direction(edge: Edge) -> ResizeDirection {
         Edge::TopRight => ResizeDirection::NorthEast,
         Edge::BottomLeft => ResizeDirection::SouthWest,
         Edge::BottomRight => ResizeDirection::SouthEast,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_in_front_is_hidden_and_any_other_is_brought_back() {
+        // On the screen, not minimised and with the keyboard: in front.
+        assert!(hides(true, false, true));
+        // Behind other windows, which is on the screen without the keyboard.
+        assert!(!hides(true, false, false));
+        // Minimised, off the screen, or both.
+        assert!(!hides(true, true, true));
+        assert!(!hides(true, true, false));
+        assert!(!hides(false, false, false));
+        assert!(!hides(false, false, true));
+        assert!(!hides(false, true, true));
+    }
+
+    #[test]
+    fn the_default_window_is_a_solid_one_that_is_not_docked() {
+        let options = Options::default();
+        assert_eq!(options.dock, None);
+        assert!(!options.always_on_top);
+        assert_eq!(options.opacity, 1.0);
+    }
+
+    #[test]
+    fn a_window_is_above_the_others_when_it_is_asked_to_be() {
+        assert_eq!(level(true), WindowLevel::AlwaysOnTop);
+        assert_eq!(level(false), WindowLevel::Normal);
     }
 }
