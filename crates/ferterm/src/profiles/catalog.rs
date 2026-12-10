@@ -99,7 +99,7 @@ fn same(one: &str, other: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::cell::Cell;
 
     use super::*;
 
@@ -110,10 +110,15 @@ mod tests {
         }
     }
 
-    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        /// How many times `shells` was called on this thread. Each test has
+        /// a thread of its own, so tests that run at the same time do not
+        /// count each other's looks.
+        static LOOKS: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn shells() -> Vec<Profile> {
-        LOOKS.fetch_add(1, Ordering::SeqCst);
+        LOOKS.set(LOOKS.get() + 1);
         vec![
             named("Command Prompt", "cmd.exe"),
             named("Git Bash", "bash.exe"),
@@ -165,16 +170,16 @@ mod tests {
 
     #[test]
     fn the_shells_are_looked_for_when_wanted_and_once() {
-        let before = LOOKS.load(Ordering::SeqCst);
+        let before = LOOKS.get();
         let mut catalog = Catalog::new(vec![named("Work", "ssh")], Some(shells), OnExit::Auto);
-        assert_eq!(LOOKS.load(Ordering::SeqCst), before);
+        assert_eq!(LOOKS.get(), before);
         // A name the file has is found without looking.
         assert!(catalog.find("Work").is_some());
-        assert_eq!(LOOKS.load(Ordering::SeqCst), before);
+        assert_eq!(LOOKS.get(), before);
         catalog.list();
         catalog.list();
         catalog.find("Git Bash");
-        assert_eq!(LOOKS.load(Ordering::SeqCst), before + 1);
+        assert_eq!(LOOKS.get(), before + 1);
     }
 
     #[test]
