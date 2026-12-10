@@ -173,9 +173,14 @@ impl Screen {
         }
     }
 
+    /// Forgets all of history and takes the viewport back to the page. Every
+    /// row is marked as changed, though the rows on show may be the same, so
+    /// that whatever is drawn about history, such as how much there is, is
+    /// drawn again.
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.set_offset(0);
+        self.mark_all();
     }
 
     /// Switches drawing to the alternate page, leaving the main page as it

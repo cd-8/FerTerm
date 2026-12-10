@@ -7,10 +7,12 @@
 
 mod cell;
 mod key;
+mod mouse;
 mod size;
 mod term;
 
 pub use cell::{Attrs, Cell, Color};
 pub use key::{Key, Mods};
+pub use mouse::{MouseButton, MouseEvent, MouseKind, MouseReporting};
 pub use size::Size;
-pub use term::{Cursor, CursorShape, Damage, Point, Span, Terminal};
+pub use term::{Cursor, CursorShape, Damage, Point, Progress, ProgressState, Span, Terminal};

@@ -10,11 +10,23 @@ use vte::{Params, Parser, Perform};
 use super::CursorShape;
 use super::charset::Charset;
 use super::emulator::{AlternateScreen, Emulator, Extent, Mode};
+use super::mouse::MouseMode;
+use super::osc;
+
+/// How many bytes of an operating system command the parser keeps. It is
+/// built without `std`, so that the text of a command that never ends cannot
+/// make a buffer grow without end: it keeps this much and drops the rest.
+const OSC_BUFFER: usize = 1024;
+
+/// How many parts the parser keeps of an operating system command, which it
+/// splits wherever the text has a `;`. This number is fixed in `vte`, and a
+/// test fails if it ever gets smaller.
+const OSC_PARTS: usize = 16;
 
 /// Turns the child's output into calls on an emulator, remembering the
 /// unfinished sequence, if any, between one piece of output and the next.
 pub(super) struct Interpreter {
-    parser: Parser,
+    parser: Parser<OSC_BUFFER>,
     /// How many more bytes the character at the end of the output so far
     /// needs before it is complete, going by its first byte.
     unfinished: u8,
@@ -23,7 +35,7 @@ pub(super) struct Interpreter {
 impl Interpreter {
     pub fn new() -> Self {
         Self {
-            parser: Parser::new(),
+            parser: Parser::new_with_size(),
             unfinished: 0,
         }
     }
@@ -78,6 +90,7 @@ impl Perform for Performer<'_> {
     fn execute(&mut self, byte: u8) {
         let emulator = &mut *self.0;
         match byte {
+            0x07 => emulator.ring_bell(),
             0x08 => emulator.backspace(),
             0x09 => emulator.tab(1),
             // Line feed, vertical tab and form feed all move down a line.
@@ -152,8 +165,8 @@ impl Perform for Performer<'_> {
                 _ => {}
             },
             ([b' '], 'q') => {
-                if let Some(shape) = cursor_shape(args.number(0)) {
-                    emulator.set_cursor_shape(shape);
+                if let Some((shape, blinking)) = cursor_style(args.number(0)) {
+                    emulator.set_cursor_style(shape, blinking);
                 }
             }
             ([], 'r') => {
@@ -186,16 +199,46 @@ impl Perform for Performer<'_> {
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        // Commands 0 and 2 set the title. No command is ever answered, since
-        // an answer would carry text of the child's choosing back to it.
-        if let [b"0" | b"2", text @ ..] = params
-            && !text.is_empty()
-        {
-            // The text was split wherever it contains the parameter separator.
-            let text = text.join(&b';');
-            self.0.set_title(&String::from_utf8_lossy(&text));
+        // No command is ever answered, since an answer would carry text of
+        // the child's choosing back to it.
+        let emulator = &mut *self.0;
+        match params {
+            // Commands 0 and 2 set the title.
+            [b"0" | b"2", text @ ..] if !text.is_empty() => {
+                // The text was split wherever it contains the parameter separator.
+                let text = text.join(&b';');
+                emulator.set_title(&String::from_utf8_lossy(&text));
+            }
+            // Command 7 says where the shell is, as a URL.
+            [b"7", url @ ..] if arrived_whole(params) => {
+                if let Some(directory) = osc::file_url_path(url) {
+                    emulator.set_working_directory(directory);
+                }
+            }
+            // Command 9 is the one that ConEmu made a family of. Sub-command
+            // 9 says where the shell is, as a path, and 4 how far its work is.
+            [b"9", b"9", path @ ..] if arrived_whole(params) => {
+                if let Some(directory) = osc::quoted_path(path) {
+                    emulator.set_working_directory(directory);
+                }
+            }
+            [b"9", b"4", report @ ..] => {
+                if let Some((state, percent)) = osc::progress(report) {
+                    emulator.set_progress(state, percent);
+                }
+            }
+            _ => {}
         }
     }
+}
+
+/// Whether the text of an operating system command was kept whole, as far as
+/// can be told. The parser drops what does not fit in its buffer, and what
+/// follows the last part it keeps, without saying so, and a path with its end
+/// cut off is another path. A command that fills the buffer, or that has as
+/// many parts as can be kept, may have lost its end, so it is not believed.
+fn arrived_whole(params: &[&[u8]]) -> bool {
+    params.len() < OSC_PARTS && params.iter().map(|part| part.len()).sum::<usize>() < OSC_BUFFER
 }
 
 /// The parameters of a control sequence.
@@ -246,6 +289,14 @@ fn private_mode(number: u16) -> Option<Mode> {
         47 => Mode::AlternateScreen(AlternateScreen::Plain),
         1047 => Mode::AlternateScreen(AlternateScreen::ErasedOnExit),
         1049 => Mode::AlternateScreen(AlternateScreen::WithSavedCursor),
+        9 => Mode::Mouse(MouseMode::Presses),
+        1000 => Mode::Mouse(MouseMode::Clicks),
+        1002 => Mode::Mouse(MouseMode::Drags),
+        1003 => Mode::Mouse(MouseMode::Motion),
+        1004 => Mode::FocusReporting,
+        1006 => Mode::Mouse(MouseMode::Sgr),
+        1007 => Mode::AlternateScroll,
+        1015 => Mode::Mouse(MouseMode::Urxvt),
         2004 => Mode::BracketedPaste,
         _ => return None,
     })
@@ -261,13 +312,17 @@ fn extent(number: u16) -> Option<Extent> {
     }
 }
 
-/// The cursor shape a number asks for. Blinking and steady variants of a
-/// shape are the same shape here.
-fn cursor_shape(number: u16) -> Option<CursorShape> {
+/// The cursor shape a number asks for, and whether the cursor is to blink.
+/// A blinking and a steady cursor are the same shape. Zero asks for the
+/// default, which is a blinking block.
+fn cursor_style(number: u16) -> Option<(CursorShape, bool)> {
     match number {
-        0..=2 => Some(CursorShape::Block),
-        3 | 4 => Some(CursorShape::Underline),
-        5 | 6 => Some(CursorShape::Bar),
+        0 | 1 => Some((CursorShape::Block, true)),
+        2 => Some((CursorShape::Block, false)),
+        3 => Some((CursorShape::Underline, true)),
+        4 => Some((CursorShape::Underline, false)),
+        5 => Some((CursorShape::Bar, true)),
+        6 => Some((CursorShape::Bar, false)),
         _ => None,
     }
 }
