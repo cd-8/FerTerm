@@ -21,6 +21,9 @@ mod open;
 mod pty;
 mod record;
 mod render;
+// The app wires this next.
+#[allow(dead_code)]
+mod telnet;
 
 use std::env;
 use std::process::ExitCode;
