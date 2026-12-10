@@ -1326,9 +1326,18 @@ fn a_zoomed_pane_has_a_line_in_the_accent_round_the_grid_and_it_goes_with_the_zo
     // the space on each side.
     let (left, right, top, bottom) = (4, 380, 35, 210);
     assert!(all(&area(&frame, left..right + 1, top..top + 1), accent()));
-    assert!(all(&area(&frame, left..right + 1, bottom..bottom + 1), accent()));
-    assert!(all(&area(&frame, left..left + 1, top..bottom + 1), accent()));
-    assert!(all(&area(&frame, right..right + 1, top..bottom + 1), accent()));
+    assert!(all(
+        &area(&frame, left..right + 1, bottom..bottom + 1),
+        accent()
+    ));
+    assert!(all(
+        &area(&frame, left..left + 1, top..bottom + 1),
+        accent()
+    ));
+    assert!(all(
+        &area(&frame, right..right + 1, top..bottom + 1),
+        accent()
+    ));
     let (width, height) = ((right - left + 1) as usize, (bottom - top + 1) as usize);
     let space = around(&frame, &[Area::of(GRID)]);
     let line = 2 * width + 2 * (height - 2);
@@ -1375,7 +1384,10 @@ fn every_pane_that_takes_what_is_typed_is_set_apart_as_the_focused_pane_is() {
     assert!(marked > cross_pixels(&frame));
     let (x, y) = cross_at(&frame);
     assert!(all(&area(&frame, 0..frame.width, y..y + 1), accent()));
-    assert!(all(&area(&frame, x..x + 1, frame.layout.strip_height()..frame.height), accent()));
+    assert!(all(
+        &area(&frame, x..x + 1, frame.layout.strip_height()..frame.height),
+        accent()
+    ));
     // And the cells show what they did.
     assert!(all(&cells_of(&frame, QUARTERS[3]), background()));
 }
@@ -1398,8 +1410,14 @@ fn a_pane_that_takes_what_is_typed_has_a_line_round_the_grid_only_where_it_is_at
     // lines of the cross and not the edge of the grid.
     let (x, y) = cross_at(&frame);
     let (right, bottom) = (380, 210);
-    assert!(all(&area(&frame, x..right + 1, bottom..bottom + 1), accent()));
-    assert!(all(&area(&frame, right..right + 1, y..bottom + 1), accent()));
+    assert!(all(
+        &area(&frame, x..right + 1, bottom..bottom + 1),
+        accent()
+    ));
+    assert!(all(
+        &area(&frame, right..right + 1, y..bottom + 1),
+        accent()
+    ));
     // Nothing on the sides of the grid that the pane is not at, apart from
     // the lines that go through the space there to the window's edge.
     assert!(none(&area(&frame, x + 1..right + 1, 35..36), accent()));
@@ -1444,14 +1462,21 @@ fn what_is_set_apart_and_then_is_not_leaves_the_picture_as_it_was() {
     let before = frame.pixels.clone();
 
     // Some panes at the edges of the grid, and then all of them.
-    for set in [[false, true, false, false], [false, false, true, true], [true; 4]] {
+    for set in [
+        [false, true, false, false],
+        [false, false, true, true],
+        [true; 4],
+    ] {
         for (tile, set) in tiles.iter_mut().zip(set) {
             tile.broadcast = set;
         }
         draw_scene(&mut frame, &mut tiles, &CROSS);
         assert!(frame.pixels != before, "{set:?}");
         let marked = set_apart(&frame, &CROSS, &QUARTERS[..1], &[]);
-        assert!(count(&around(&frame, &QUARTERS), accent()) > marked, "{set:?}");
+        assert!(
+            count(&around(&frame, &QUARTERS), accent()) > marked,
+            "{set:?}"
+        );
     }
     tiles[3].broadcast = true;
     tiles[3].zoomed = true;

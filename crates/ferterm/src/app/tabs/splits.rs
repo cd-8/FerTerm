@@ -1742,7 +1742,10 @@ mod tests {
         ];
         for (number, way, picture) in moves {
             let mut splits = splits(&[(0, Right, 1)]);
-            assert!(splits.resize(pane(number), way, NINE, 2), "{number} {way:?}");
+            assert!(
+                splits.resize(pane(number), way, NINE, 2),
+                "{number} {way:?}"
+            );
             assert_eq!(across(&splits), picture, "{number} {way:?}");
         }
 
@@ -1754,7 +1757,10 @@ mod tests {
         ];
         for (number, way, picture) in stacked {
             let mut splits = splits(&[(0, Down, 1)]);
-            assert!(splits.resize(pane(number), way, NINE, 2), "{number} {way:?}");
+            assert!(
+                splits.resize(pane(number), way, NINE, 2),
+                "{number} {way:?}"
+            );
             assert_eq!(drawn(&splits, 1, 9), picture, "{number} {way:?}");
         }
     }
@@ -1868,13 +1874,25 @@ mod tests {
     fn a_line_is_moved_by_cells_and_follows_the_window_in_proportion() {
         let mut splits = splits(&[(0, Right, 1)]);
         assert!(splits.resize(pane(0), Right, Size::new(41, 1), 4));
-        assert_eq!(row(&splits, 41), format!("{}|{}", "0".repeat(24), "1".repeat(16)));
+        assert_eq!(
+            row(&splits, 41),
+            format!("{}|{}", "0".repeat(24), "1".repeat(16))
+        );
         // Three fifths of the cells, in a window that has twice as many.
-        assert_eq!(row(&splits, 81), format!("{}|{}", "0".repeat(48), "1".repeat(32)));
-        assert_eq!(row(&splits, 41), format!("{}|{}", "0".repeat(24), "1".repeat(16)));
+        assert_eq!(
+            row(&splits, 81),
+            format!("{}|{}", "0".repeat(48), "1".repeat(32))
+        );
+        assert_eq!(
+            row(&splits, 41),
+            format!("{}|{}", "0".repeat(24), "1".repeat(16))
+        );
         // Another step is from the cells there are in the grid it is made in.
         assert!(splits.resize(pane(0), Right, Size::new(81, 1), 4));
-        assert_eq!(row(&splits, 81), format!("{}|{}", "0".repeat(52), "1".repeat(28)));
+        assert_eq!(
+            row(&splits, 81),
+            format!("{}|{}", "0".repeat(52), "1".repeat(28))
+        );
     }
 
     #[test]
@@ -1919,20 +1937,32 @@ mod tests {
         let mut splits = splits(&[(0, Right, 1)]);
         let at_4 = Area::new(4, 0, 1, 5);
         // The row of the cell does not matter to a line that runs down.
-        assert_eq!(splits.drag_line(DRAG, at_4, (6, 3)), Some(Area::new(6, 0, 1, 5)));
+        assert_eq!(
+            splits.drag_line(DRAG, at_4, (6, 3)),
+            Some(Area::new(6, 0, 1, 5))
+        );
         assert_eq!(drawn(&splits, 9, 2), ["000000|11"; 2]);
         // Where it is, it stays.
         let at_6 = Area::new(6, 0, 1, 5);
         assert_eq!(splits.drag_line(DRAG, at_6, (6, 0)), Some(at_6));
         // The cells of the panes on either side are the last it goes to.
-        assert_eq!(splits.drag_line(DRAG, at_6, (0, 0)), Some(Area::new(1, 0, 1, 5)));
-        assert_eq!(splits.drag_line(DRAG, Area::new(1, 0, 1, 5), (99, 0)), Some(Area::new(7, 0, 1, 5)));
+        assert_eq!(
+            splits.drag_line(DRAG, at_6, (0, 0)),
+            Some(Area::new(1, 0, 1, 5))
+        );
+        assert_eq!(
+            splits.drag_line(DRAG, Area::new(1, 0, 1, 5), (99, 0)),
+            Some(Area::new(7, 0, 1, 5))
+        );
         assert_eq!(drawn(&splits, 9, 2), ["0000000|1"; 2]);
 
         let mut stacked = splits_stacked();
         let at_2 = Area::new(0, 2, 9, 1);
         // The column does not matter to a line that runs across.
-        assert_eq!(stacked.drag_line(DRAG, at_2, (0, 3)), Some(Area::new(0, 3, 9, 1)));
+        assert_eq!(
+            stacked.drag_line(DRAG, at_2, (0, 3)),
+            Some(Area::new(0, 3, 9, 1))
+        );
         assert_eq!(drawn(&stacked, 2, 5), ["00", "00", "00", "--", "11"]);
     }
 
@@ -1945,7 +1975,11 @@ mod tests {
         let mut splits = splits(&[(0, Right, 1), (1, Down, 2)]);
         let before = splits.layout(DRAG);
         assert_eq!(
-            before.separators.iter().map(|line| line.area).collect::<Vec<_>>(),
+            before
+                .separators
+                .iter()
+                .map(|line| line.area)
+                .collect::<Vec<_>>(),
             [Area::new(4, 0, 1, 5), Area::new(5, 2, 4, 1)]
         );
         let not_lines = [
@@ -1974,17 +2008,34 @@ mod tests {
         // 0000|2222
         let mut splits = splits(&[(0, Right, 1), (1, Down, 2)]);
         let across = Area::new(5, 2, 4, 1);
-        assert_eq!(splits.drag_line(DRAG, across, (0, 3)), Some(Area::new(5, 3, 4, 1)));
+        assert_eq!(
+            splits.drag_line(DRAG, across, (0, 3)),
+            Some(Area::new(5, 3, 4, 1))
+        );
         assert_eq!(
             drawn(&splits, 9, 5),
-            ["0000|1111", "0000|1111", "0000|1111", "0000|----", "0000|2222"]
+            [
+                "0000|1111",
+                "0000|1111",
+                "0000|1111",
+                "0000|----",
+                "0000|2222"
+            ]
         );
         // The line down is dragged, and the one across goes with its side.
         let down = Area::new(4, 0, 1, 5);
-        assert_eq!(splits.drag_line(DRAG, down, (6, 0)), Some(Area::new(6, 0, 1, 5)));
+        assert_eq!(
+            splits.drag_line(DRAG, down, (6, 0)),
+            Some(Area::new(6, 0, 1, 5))
+        );
         let layout = splits.layout(DRAG);
         assert_eq!(layout.area(pane(2)), Some(Area::new(7, 4, 2, 1)));
-        assert!(layout.separators.iter().any(|line| line.area == Area::new(7, 3, 2, 1)));
+        assert!(
+            layout
+                .separators
+                .iter()
+                .any(|line| line.area == Area::new(7, 3, 2, 1))
+        );
     }
 
     #[test]
@@ -1993,17 +2044,36 @@ mod tests {
         // line down a pane that is one row high is.
         let mut stacked = splits(&[(0, Down, 1), (1, Down, 2)]);
         let grid = Size::new(1, 9);
-        let lines: Vec<Area> = stacked.layout(grid).separators.iter().map(|line| line.area).collect();
+        let lines: Vec<Area> = stacked
+            .layout(grid)
+            .separators
+            .iter()
+            .map(|line| line.area)
+            .collect();
         assert_eq!(lines, [Area::new(0, 4, 1, 1), Area::new(0, 7, 1, 1)]);
         // Only the row is looked at, as for any line that runs across.
-        assert_eq!(stacked.drag_line(grid, lines[0], (7, 2)), Some(Area::new(0, 2, 1, 1)));
-        assert_eq!(drawn(&stacked, 1, 9), ["0", "0", "-", "1", "1", "1", "-", "2", "2"]);
+        assert_eq!(
+            stacked.drag_line(grid, lines[0], (7, 2)),
+            Some(Area::new(0, 2, 1, 1))
+        );
+        assert_eq!(
+            drawn(&stacked, 1, 9),
+            ["0", "0", "-", "1", "1", "1", "-", "2", "2"]
+        );
 
         let mut beside = splits(&[(0, Right, 1), (1, Right, 2)]);
         let grid = Size::new(9, 1);
-        let lines: Vec<Area> = beside.layout(grid).separators.iter().map(|line| line.area).collect();
+        let lines: Vec<Area> = beside
+            .layout(grid)
+            .separators
+            .iter()
+            .map(|line| line.area)
+            .collect();
         assert_eq!(lines, [Area::new(4, 0, 1, 1), Area::new(7, 0, 1, 1)]);
-        assert_eq!(beside.drag_line(grid, lines[1], (6, 7)), Some(Area::new(6, 0, 1, 1)));
+        assert_eq!(
+            beside.drag_line(grid, lines[1], (6, 7)),
+            Some(Area::new(6, 0, 1, 1))
+        );
     }
 
     #[test]
@@ -2024,7 +2094,8 @@ mod tests {
                 let moved = if dice.roll(2) == 0 {
                     // A line dragged, which is one that the layout has.
                     let lines = &before.separators;
-                    let Some(line) = lines.get(dice.roll(lines.len().max(1) as u64) as usize) else {
+                    let Some(line) = lines.get(dice.roll(lines.len().max(1) as u64) as usize)
+                    else {
                         continue;
                     };
                     let now = splits.drag_line(grid, line.area, target);
@@ -2041,7 +2112,11 @@ mod tests {
                 };
                 let after = splits.layout(grid);
                 picture(&after, grid);
-                assert_eq!(after.panes.len(), count, "round {round}: a pane lost its cells");
+                assert_eq!(
+                    after.panes.len(),
+                    count,
+                    "round {round}: a pane lost its cells"
+                );
                 assert_eq!(moved, after != before, "round {round}");
                 assert_eq!(splits.panes(), held);
             }
@@ -2061,7 +2136,10 @@ mod tests {
         // The same in a column, and with a pane in the middle divided last.
         let mut column = splits(&[(0, Down, 1), (1, Down, 2)]);
         assert!(column.equalize());
-        assert_eq!(drawn(&column, 1, 11), ["0", "0", "0", "-", "1", "1", "1", "-", "2", "2", "2"]);
+        assert_eq!(
+            drawn(&column, 1, 11),
+            ["0", "0", "0", "-", "1", "1", "1", "-", "2", "2", "2"]
+        );
         let mut middle = splits(&[(0, Right, 2), (0, Right, 1), (1, Right, 3)]);
         assert_eq!(row(&middle, 15), "000|1|3|2222222");
         assert!(middle.resize(pane(2), Left, Size::new(15, 1), 6));
@@ -2096,11 +2174,19 @@ mod tests {
                 // `equalize`.
                 assert!(splits.resize(pane(0), Right, grid, 3));
                 assert!(splits.equalize());
-                let widths: Vec<u16> = splits.layout(grid).panes.iter().map(|(_, area)| area.cols).collect();
+                let widths: Vec<u16> = splits
+                    .layout(grid)
+                    .panes
+                    .iter()
+                    .map(|(_, area)| area.cols)
+                    .collect();
                 let (least, most) = (widths.iter().min().unwrap(), widths.iter().max().unwrap());
                 // A share cannot take the lines between panes into account,
                 // which the cells make up for by a cell or two.
-                assert!(most - least <= 2, "{count} panes in {cols} cells: {widths:?}");
+                assert!(
+                    most - least <= 2,
+                    "{count} panes in {cols} cells: {widths:?}"
+                );
             }
         }
     }

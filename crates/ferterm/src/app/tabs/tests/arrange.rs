@@ -248,7 +248,13 @@ fn panes_are_read_by_where_they_are_and_not_by_when_they_were_made() {
     split(&mut tabs, Up, 2);
     assert_eq!(
         drawn(&tabs),
-        ["1111|2222", "1111|2222", "1111|----", "1111|0000", "1111|0000"]
+        [
+            "1111|2222",
+            "1111|2222",
+            "1111|----",
+            "1111|0000",
+            "1111|0000"
+        ]
     );
     assert_eq!(tabs.focus(pane(1)), FOCUS);
     let mut seen = Vec::new();
@@ -327,12 +333,24 @@ fn a_pane_is_made_larger_or_smaller_by_the_key_for_the_way_the_line_goes() {
     assert_eq!(tabs.resize_pane(Up, GRID, 1), LAYOUT);
     assert_eq!(
         drawn(&tabs),
-        ["0000|1111", "0000|----", "0000|2222", "0000|2222", "0000|2222"]
+        [
+            "0000|1111",
+            "0000|----",
+            "0000|2222",
+            "0000|2222",
+            "0000|2222"
+        ]
     );
     assert_eq!(tabs.resize_pane(Down, GRID, 2), LAYOUT);
     assert_eq!(
         drawn(&tabs),
-        ["0000|1111", "0000|1111", "0000|1111", "0000|----", "0000|2222"]
+        [
+            "0000|1111",
+            "0000|1111",
+            "0000|1111",
+            "0000|----",
+            "0000|2222"
+        ]
     );
 }
 
@@ -410,7 +428,13 @@ fn only_the_active_tab_is_resized() {
     // (Its panes are 1, 2 and 3.)
     assert_eq!(
         drawn(&tabs),
-        ["11|222222", "11|222222", "11|------", "11|333333", "11|333333"]
+        [
+            "11|222222",
+            "11|222222",
+            "11|------",
+            "11|333333",
+            "11|333333"
+        ]
     );
 }
 
@@ -420,7 +444,10 @@ fn only_the_active_tab_is_resized() {
 fn a_line_dragged_goes_to_the_cell_and_says_where_it_is() {
     let mut tabs = three();
     let down = Area::new(4, 0, 1, 5);
-    assert_eq!(tabs.drag_separator(GRID, down, (6, 4)), (LAYOUT, Area::new(6, 0, 1, 5)));
+    assert_eq!(
+        tabs.drag_separator(GRID, down, (6, 4)),
+        (LAYOUT, Area::new(6, 0, 1, 5))
+    );
     assert_eq!(drawn(&tabs), columns(6));
     // Where it is, it stays: nothing changed.
     let now = Area::new(6, 0, 1, 5);
@@ -428,15 +455,27 @@ fn a_line_dragged_goes_to_the_cell_and_says_where_it_is() {
     // Dragged further than the panes allow, it goes as far as they do.
     let far = Area::new(7, 0, 1, 5);
     assert_eq!(tabs.drag_separator(GRID, now, (99, 0)), (LAYOUT, far));
-    assert_eq!(tabs.drag_separator(GRID, far, (0, 0)).1, Area::new(1, 0, 1, 5));
+    assert_eq!(
+        tabs.drag_separator(GRID, far, (0, 0)).1,
+        Area::new(1, 0, 1, 5)
+    );
 
     // The line across, between 1 and 2, goes with the row.
     let mut tabs = three();
     let across = Area::new(5, 2, 4, 1);
-    assert_eq!(tabs.drag_separator(GRID, across, (0, 3)), (LAYOUT, Area::new(5, 3, 4, 1)));
+    assert_eq!(
+        tabs.drag_separator(GRID, across, (0, 3)),
+        (LAYOUT, Area::new(5, 3, 4, 1))
+    );
     assert_eq!(
         drawn(&tabs),
-        ["0000|1111", "0000|1111", "0000|1111", "0000|----", "0000|2222"]
+        [
+            "0000|1111",
+            "0000|1111",
+            "0000|1111",
+            "0000|----",
+            "0000|2222"
+        ]
     );
 }
 
@@ -444,18 +483,27 @@ fn a_line_dragged_goes_to_the_cell_and_says_where_it_is() {
 fn a_line_that_is_not_there_is_left_alone() {
     let mut tabs = three();
     let nowhere = Area::new(2, 2, 1, 1);
-    assert_eq!(tabs.drag_separator(GRID, nowhere, (6, 0)), (Change::NONE, nowhere));
+    assert_eq!(
+        tabs.drag_separator(GRID, nowhere, (6, 0)),
+        (Change::NONE, nowhere)
+    );
     assert_eq!(drawn(&tabs), plain_three());
 
     // A zoom has no lines on show to drag.
     let down = Area::new(4, 0, 1, 5);
     assert_eq!(tabs.toggle_zoom(), LAYOUT);
-    assert_eq!(tabs.drag_separator(GRID, down, (6, 0)), (Change::NONE, down));
+    assert_eq!(
+        tabs.drag_separator(GRID, down, (6, 0)),
+        (Change::NONE, down)
+    );
     assert!(tabs.is_zoomed());
 
     let mut empty = Tabs::new(pane(0));
     assert_eq!(empty.close_tab().closed, [pane(0)]);
-    assert_eq!(empty.drag_separator(GRID, down, (6, 0)), (Change::NONE, down));
+    assert_eq!(
+        empty.drag_separator(GRID, down, (6, 0)),
+        (Change::NONE, down)
+    );
 }
 
 // Equal shares.
@@ -465,7 +513,10 @@ fn equal_shares_take_back_what_the_lines_were_moved_by_and_are_no_change_if_none
     let mut tabs = three();
     assert_eq!(tabs.equalize(), Change::NONE);
     assert_eq!(tabs.resize_pane(Left, GRID, 2), LAYOUT);
-    assert_eq!(tabs.drag_separator(GRID, Area::new(3, 2, 6, 1), (0, 3)).0, LAYOUT);
+    assert_eq!(
+        tabs.drag_separator(GRID, Area::new(3, 2, 6, 1), (0, 3)).0,
+        LAYOUT
+    );
     assert_ne!(drawn(&tabs), plain_three());
     assert_eq!(tabs.equalize(), LAYOUT);
     assert_eq!(drawn(&tabs), plain_three());
@@ -479,7 +530,11 @@ fn equal_shares_make_panes_in_a_row_as_wide_as_each_other() {
     split(&mut tabs, Right, 2);
     let grid = Size::new(11, 1);
     let widths = |tabs: &Tabs| -> Vec<u16> {
-        tabs.layout(grid).panes.iter().map(|(_, area)| area.cols).collect()
+        tabs.layout(grid)
+            .panes
+            .iter()
+            .map(|(_, area)| area.cols)
+            .collect()
     };
     assert_eq!(widths(&tabs), [5, 2, 2]);
     assert_eq!(tabs.equalize(), LAYOUT);

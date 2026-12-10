@@ -696,7 +696,15 @@ mod tests {
         }
         // Without Shift or the other modifier these are the shell's: Tab,
         // the Enter key and the Alt chords that a shell reads as editing.
-        let others = ["ctrl+i", "alt+i", "ctrl+enter", "alt+enter", "alt+n", "alt+p", "ctrl+["];
+        let others = [
+            "ctrl+i",
+            "alt+i",
+            "ctrl+enter",
+            "alt+enter",
+            "alt+n",
+            "alt+p",
+            "ctrl+[",
+        ];
         assert_unbound(Mode::Insert, &others);
     }
 

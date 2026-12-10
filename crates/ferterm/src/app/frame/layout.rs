@@ -294,10 +294,21 @@ impl Layout {
             }
         };
         let thick = (cols.thick, rows.thick);
-        edge(pane.row == 0, rect(across.0, top, across.1, top.saturating_add_unsigned(thick.1)));
+        edge(
+            pane.row == 0,
+            rect(
+                across.0,
+                top,
+                across.1,
+                top.saturating_add_unsigned(thick.1),
+            ),
+        );
         let at_bottom = u32::from(pane.row) + u32::from(pane.rows) >= u32::from(grid.rows);
         edge(at_bottom, rect(across.0, bottom, across.1, bottom_end));
-        edge(pane.col == 0, rect(left, down.0, left.saturating_add_unsigned(thick.0), down.1));
+        edge(
+            pane.col == 0,
+            rect(left, down.0, left.saturating_add_unsigned(thick.0), down.1),
+        );
         let at_right = u32::from(pane.col) + u32::from(pane.cols) >= u32::from(grid.cols);
         edge(at_right, rect(right, down.0, right_end, down.1));
     }
@@ -943,7 +954,10 @@ mod tests {
         let upper_left = Area::new(0, 0, 49, 15);
         assert_eq!(
             rim(&layout, upper_left),
-            [from_to(4, 35, 8 + 49 * 9 + 5, 36), from_to(4, 35, 5, 38 + 15 * 19 + 10)]
+            [
+                from_to(4, 35, 8 + 49 * 9 + 5, 36),
+                from_to(4, 35, 5, 38 + 15 * 19 + 10)
+            ]
         );
         // The lower right one: its bottom and its right.
         let lower_right = Area::new(50, 15, 50, 15);
