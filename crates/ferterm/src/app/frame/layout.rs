@@ -9,10 +9,10 @@ use super::super::strip::{Metrics, Part};
 /// The space left blank around the grid on a display at 100% scale, in
 /// pixels, so that text touches neither the edges of the window nor the
 /// strip. The pixels too few for another cell are added at the right and at
-/// the bottom, which is why the bottom asks for less.
-const PAD_SIDES: f64 = 8.0;
-const PAD_TOP: f64 = 6.0;
-const PAD_BOTTOM: f64 = 4.0;
+/// the bottom, after this space.
+const PAD_SIDES: f64 = 15.0;
+const PAD_TOP: f64 = 15.0;
+const PAD_BOTTOM: f64 = 15.0;
 
 /// How far inside the window its edges reach, at 100% scale: the pointer is
 /// on an edge when it is that near to it. An undecorated window has no
@@ -584,9 +584,10 @@ mod tests {
     }
 
     /// What the place at (x, y) is for in a window laid out as `layout`
-    /// whose strip shows no title. Besides the window buttons, such a strip
-    /// has the button for a new tab, which starts 16 pixels from the left
-    /// at 100% scale and is 32 wide.
+    /// whose strip shows no tabs. Besides the window buttons, such a strip
+    /// has the button for the settings before them, and from the left edge
+    /// the buttons for a new tab and for the profiles, each 38 wide at 100%
+    /// scale.
     fn target(layout: &Layout, x: f64, y: f64, maximized: bool) -> Option<Target> {
         target_among(layout, &[], x, y, maximized)
     }
@@ -600,7 +601,14 @@ mod tests {
         y: f64,
         maximized: bool,
     ) -> Option<Target> {
-        let places = Places::new(layout.strip, layout.width, Contents::Title(0));
+        let places = Places::new(
+            layout.strip,
+            layout.width,
+            Contents {
+                tabs: 0,
+                close_buttons: false,
+            },
+        );
         let panes = panes.iter().map(|&(number, area)| (PaneId(number), area));
         layout.target_at(x, y, maximized, |x, y| places.part_at(x, y), panes)
     }
@@ -617,13 +625,13 @@ mod tests {
     #[test]
     fn the_grid_is_below_the_strip_with_space_around_it() {
         let layout = layout(1000, 700);
-        assert_eq!(layout.strip_height(), 32);
-        // Eight pixels from the left edge, and six below the strip.
-        assert_eq!((layout.col_left(0), layout.row_top(0)), (8, 38));
-        assert_eq!((layout.col_left(1), layout.row_top(1)), (17, 57));
-        assert_eq!((layout.col_left(100), layout.row_top(30)), (908, 608));
-        // 984 pixels across for cells of 9, and 658 down for cells of 19.
-        assert_eq!(layout.grid_size(), Size::new(109, 34));
+        assert_eq!(layout.strip_height(), 38);
+        // Fifteen pixels from the left edge, and fifteen below the strip.
+        assert_eq!((layout.col_left(0), layout.row_top(0)), (15, 53));
+        assert_eq!((layout.col_left(1), layout.row_top(1)), (24, 72));
+        assert_eq!((layout.col_left(100), layout.row_top(30)), (915, 623));
+        // 970 pixels across for cells of 9, and 632 down for cells of 19.
+        assert_eq!(layout.grid_size(), Size::new(107, 33));
     }
 
     #[test]
@@ -649,32 +657,32 @@ mod tests {
 
     #[test]
     fn the_initial_window_is_the_grid_plus_the_strip_and_the_space_around() {
-        // 100 cells of 9 and 16 pixels at the sides; 30 rows of 19 under a
-        // strip of 32, with 6 pixels above them and 4 below.
+        // 100 cells of 9 and 30 pixels at the sides; 30 rows of 19 under a
+        // strip of 38, with 15 pixels above them and 15 below.
         let layout = layout(0, 0);
-        assert_eq!(layout.size_for(Size::new(100, 30)), (916, 612));
+        assert_eq!(layout.size_for(Size::new(100, 30)), (930, 638));
         // Everything but the cells grows with the scale.
         let scaled = Layout::new(0, 0, 2.0, Metrics::new(2.0), CELL);
-        assert_eq!(scaled.size_for(Size::new(100, 30)), (932, 654));
+        assert_eq!(scaled.size_for(Size::new(100, 30)), (960, 706));
     }
 
     #[test]
     fn the_cells_never_reach_into_the_space_around_them() {
-        for (width, height) in [(916, 612), (917, 613), (1000, 700), (333, 222), (924, 630)] {
+        for (width, height) in [(930, 638), (931, 639), (1000, 700), (333, 222), (938, 650)] {
             let layout = layout(width, height);
             let grid = layout.grid_size();
             let right = layout.col_left(grid.cols) as u32;
             let bottom = layout.row_top(grid.rows) as u32;
-            assert!(right + 8 <= width, "{width} by {height}: {right}");
-            assert!(bottom + 4 <= height, "{width} by {height}: {bottom}");
+            assert!(right + 15 <= width, "{width} by {height}: {right}");
+            assert!(bottom + 15 <= height, "{width} by {height}: {bottom}");
             // And no further cell would have fitted.
-            assert!(right + 8 + 9 > width && bottom + 4 + 19 > height);
+            assert!(right + 15 + 9 > width && bottom + 15 + 19 > height);
         }
     }
 
     #[test]
     fn the_cells_of_an_area_are_those_of_the_grid_from_its_own_corner() {
-        // A grid of 109 by 34 cells.
+        // A grid of 107 by 33 cells.
         let layout = layout(1000, 700);
         let area = Area::new(50, 10, 20, 5);
         let corner = (layout.col_left(50), layout.row_top(10));
@@ -682,8 +690,8 @@ mod tests {
         let within = (layout.col_left(53), layout.row_top(12));
         assert_eq!(layout.cell(area, 3, 2), within);
         let cells = Rect {
-            left: 8 + 50 * 9,
-            top: 38 + 10 * 19,
+            left: 15 + 50 * 9,
+            top: 53 + 10 * 19,
             width: 20 * 9,
             height: 5 * 19,
         };
@@ -701,16 +709,16 @@ mod tests {
 
     #[test]
     fn an_area_is_cut_off_at_the_edges_of_the_grid() {
-        // A grid of 109 by 34 cells.
+        // A grid of 107 by 33 cells.
         let layout = layout(1000, 700);
         let on_grid = |col, row, cols, rows| layout.on_grid(Area::new(col, row, cols, rows));
-        assert_eq!(on_grid(0, 0, 109, 34), Area::new(0, 0, 109, 34));
+        assert_eq!(on_grid(0, 0, 107, 33), Area::new(0, 0, 107, 33));
         assert_eq!(on_grid(5, 6, 20, 10), Area::new(5, 6, 20, 10));
-        assert_eq!(on_grid(100, 30, 20, 10), Area::new(100, 30, 9, 4));
-        assert_eq!(on_grid(0, 0, u16::MAX, u16::MAX), Area::new(0, 0, 109, 34));
+        assert_eq!(on_grid(100, 30, 20, 10), Area::new(100, 30, 7, 3));
+        assert_eq!(on_grid(0, 0, u16::MAX, u16::MAX), Area::new(0, 0, 107, 33));
         // Nothing is left of one that starts outside it.
-        assert_eq!(on_grid(109, 0, 5, 5).cols, 0);
-        assert_eq!(on_grid(0, 34, 5, 5).rows, 0);
+        assert_eq!(on_grid(107, 0, 5, 5).cols, 0);
+        assert_eq!(on_grid(0, 33, 5, 5).rows, 0);
         let far = on_grid(u16::MAX, u16::MAX, u16::MAX, u16::MAX);
         assert_eq!(far.size(), Size::new(0, 0));
     }
@@ -718,7 +726,7 @@ mod tests {
     #[test]
     fn the_gaps_are_the_cells_of_the_grid_that_no_area_has() {
         // A grid of 100 by 30 cells.
-        let layout = layout(916, 612);
+        let layout = layout(930, 638);
         let gaps = |areas: &[Area]| {
             let mut found = Vec::new();
             layout.gaps(areas.iter().copied(), |gap| found.push(gap));
@@ -775,51 +783,51 @@ mod tests {
 
     #[test]
     fn the_line_of_a_separator_runs_through_the_middle_of_its_cells() {
-        // A grid of 100 by 30 cells, from (8, 38) to (908, 608).
-        let layout = layout(916, 612);
+        // A grid of 100 by 30 cells, from (15, 53) to (915, 623).
+        let layout = layout(930, 638);
         let alone = |separator: Area| layout.line(separator, &[separator]);
 
         // Down a column: one pixel wide, four pixels into cells of nine.
         // Along a row: one pixel tall, nine pixels into cells of nineteen.
         let down = alone(Area::new(49, 5, 1, 10));
-        assert_eq!(down, from_to(453, 133, 454, 323));
+        assert_eq!(down, from_to(460, 148, 461, 338));
         let along = alone(Area::new(10, 14, 30, 1));
-        assert_eq!(along, from_to(98, 313, 368, 314));
+        assert_eq!(along, from_to(105, 328, 375, 329));
 
         // One that ends at the edge of the grid goes on to the strip, or to
         // the edge of the window.
         let whole = alone(Area::new(49, 0, 1, 30));
-        assert_eq!(whole, from_to(453, 32, 454, 612));
-        assert_eq!(alone(Area::new(0, 14, 100, 1)), from_to(0, 313, 916, 314));
-        assert_eq!(alone(Area::new(49, 20, 1, 10)).top, 38 + 20 * 19);
-        assert_eq!(alone(Area::new(0, 14, 30, 1)), from_to(0, 313, 278, 314));
+        assert_eq!(whole, from_to(460, 38, 461, 638));
+        assert_eq!(alone(Area::new(0, 14, 100, 1)), from_to(0, 328, 930, 329));
+        assert_eq!(alone(Area::new(49, 20, 1, 10)).top, 53 + 20 * 19);
+        assert_eq!(alone(Area::new(0, 14, 30, 1)), from_to(0, 328, 285, 329));
 
         // A single cell is a line down it.
-        assert_eq!(alone(Area::new(49, 5, 1, 1)), from_to(453, 133, 454, 152));
+        assert_eq!(alone(Area::new(49, 5, 1, 1)), from_to(460, 148, 461, 167));
     }
 
     #[test]
     fn a_line_goes_on_to_the_line_of_a_separator_it_meets() {
-        let layout = layout(916, 612);
+        let layout = layout(930, 638);
         let down = Area::new(49, 0, 1, 30);
         let (left, right) = (Area::new(0, 14, 49, 1), Area::new(50, 14, 50, 1));
         let all = [down, left, right];
 
         // The two that run across reach the one that runs down, from either
         // side, and it is as it would be alone.
-        assert_eq!(layout.line(left, &all), from_to(0, 313, 454, 314));
-        assert_eq!(layout.line(right, &all), from_to(453, 313, 916, 314));
+        assert_eq!(layout.line(left, &all), from_to(0, 328, 461, 329));
+        assert_eq!(layout.line(right, &all), from_to(460, 328, 930, 329));
         assert_eq!(layout.line(down, &all), layout.line(down, &[down]));
 
         // One that runs down from another that runs across starts at it.
         let across = Area::new(0, 4, 100, 1);
         let below = Area::new(49, 5, 1, 25);
         let hanging = layout.line(below, &[across, below]);
-        assert_eq!(hanging, from_to(453, 38 + 4 * 19 + 9, 454, 612));
+        assert_eq!(hanging, from_to(460, 53 + 4 * 19 + 9, 461, 638));
         // And one that stops short of it does not.
         let short = Area::new(49, 6, 1, 24);
         let apart = layout.line(short, &[across, short]);
-        assert_eq!(apart.top, 38 + 6 * 19);
+        assert_eq!(apart.top, 53 + 6 * 19);
         // Its own cells are not something it meets.
         assert_eq!(layout.line(down, &[down, down]), layout.line(down, &[down]));
     }
@@ -830,20 +838,20 @@ mod tests {
         let down = Area::new(49, 0, 1, 30);
         // Two pixels wide, eight into cells of eighteen.
         let line = twice.line(down, &[down]);
-        assert_eq!((line.left, line.width), (16 + 49 * 18 + 8, 2));
-        assert_eq!((line.top, line.height), (64, 1224 - 64));
+        assert_eq!((line.left, line.width), (30 + 49 * 18 + 8, 2));
+        assert_eq!((line.top, line.height), (76, 1224 - 76));
         let along = Area::new(0, 14, 100, 1);
         assert_eq!(twice.line(along, &[along]).height, 2);
 
         // In cells of one pixel a line is that pixel.
         let tiny = Layout::new(400, 300, 3.0, Metrics::new(3.0), (1, 1));
         let line = tiny.line(Area::new(5, 0, 1, 10), &[]);
-        assert_eq!((line.left, line.width), (24 + 5, 1));
+        assert_eq!((line.left, line.width), (45 + 5, 1));
     }
 
     #[test]
     fn a_separator_that_is_not_on_the_grid_has_no_line() {
-        let layout = layout(916, 612);
+        let layout = layout(930, 638);
         let nowhere = [
             Area::new(100, 0, 1, 30),
             Area::new(0, 30, 100, 1),
@@ -860,28 +868,28 @@ mod tests {
         // What is on it of one that reaches beyond is as if it ended there.
         let beyond = Area::new(49, 10, 1, u16::MAX);
         let line = layout.line(beyond, &[beyond]);
-        assert_eq!(line, from_to(453, 38 + 10 * 19, 454, 612));
+        assert_eq!(line, from_to(460, 53 + 10 * 19, 461, 638));
     }
 
     #[test]
     fn the_lines_along_a_pane_are_those_beside_it_as_far_as_its_corners() {
         // Four panes around a cross, in a grid of 100 by 30.
-        let layout = layout(916, 612);
+        let layout = layout(930, 638);
         let down = Area::new(49, 0, 1, 30);
         let (left, right) = (Area::new(0, 14, 49, 1), Area::new(50, 14, 50, 1));
         let all = [down, left, right];
         let along = |separator: Area, pane: Area| layout.line_along(separator, &all, pane);
-        // The lines cross at (453, 313).
+        // The lines cross at (460, 328).
         let upper_left = Area::new(0, 0, 49, 14);
-        assert_eq!(along(down, upper_left), Some(from_to(453, 32, 454, 314)));
-        assert_eq!(along(left, upper_left), Some(from_to(0, 313, 454, 314)));
+        assert_eq!(along(down, upper_left), Some(from_to(460, 38, 461, 329)));
+        assert_eq!(along(left, upper_left), Some(from_to(0, 328, 461, 329)));
         // Of the line across the other half, the pixel where they cross.
-        assert_eq!(along(right, upper_left), Some(from_to(453, 313, 454, 314)));
+        assert_eq!(along(right, upper_left), Some(from_to(460, 328, 461, 329)));
 
         let lower_right = Area::new(50, 15, 50, 15);
-        assert_eq!(along(down, lower_right), Some(from_to(453, 313, 454, 612)));
-        assert_eq!(along(right, lower_right), Some(from_to(453, 313, 916, 314)));
-        assert_eq!(along(left, lower_right), Some(from_to(453, 313, 454, 314)));
+        assert_eq!(along(down, lower_right), Some(from_to(460, 328, 461, 638)));
+        assert_eq!(along(right, lower_right), Some(from_to(460, 328, 930, 329)));
+        assert_eq!(along(left, lower_right), Some(from_to(460, 328, 461, 329)));
 
         // A pane as tall as the grid has all of the line beside it, and
         // nothing of a line that only ends at its side.
@@ -913,50 +921,49 @@ mod tests {
 
     #[test]
     fn a_pane_with_the_whole_grid_has_a_line_round_it_in_the_space_around() {
-        // Cells start 8 pixels from the left and 38 from the top, and the
-        // grid ends 908 from the left and 608 from the top. The lines are in
-        // the middle of the 8 pixels at the sides, the 6 above and the 4
-        // below, and meet at the corners.
-        let layout = layout(916, 612);
+        // Cells start 15 pixels from the left and 53 from the top, and the
+        // grid ends 915 from the left and 623 from the top. The lines are in
+        // the middle of the 15 pixels all round, and meet at the corners.
+        let layout = layout(930, 638);
         let whole = Area::new(0, 0, 100, 30);
         assert_eq!(
             rim(&layout, whole),
             [
-                from_to(4, 35, 912, 36),
-                from_to(4, 609, 912, 610),
-                from_to(4, 35, 5, 610),
-                from_to(911, 35, 912, 610),
+                from_to(7, 45, 923, 46),
+                from_to(7, 630, 923, 631),
+                from_to(7, 45, 8, 631),
+                from_to(922, 45, 923, 631),
             ]
         );
     }
 
     #[test]
     fn a_line_round_the_grid_is_as_thick_as_the_scale() {
-        let twice = Layout::new(1832, 1224, 2.0, Metrics::new(2.0), (18, 38));
+        let twice = Layout::new(1860, 1276, 2.0, Metrics::new(2.0), (18, 38));
         assert_eq!(twice.grid_size(), Size::new(100, 30));
         let whole = Area::new(0, 0, 100, 30);
         assert_eq!(
             rim(&twice, whole),
             [
-                from_to(7, 69, 1825, 71),
-                from_to(7, 1219, 1825, 1221),
-                from_to(7, 69, 9, 1221),
-                from_to(1823, 69, 1825, 1221),
+                from_to(14, 90, 1846, 92),
+                from_to(14, 1260, 1846, 1262),
+                from_to(14, 90, 16, 1262),
+                from_to(1844, 90, 1846, 1262),
             ]
         );
     }
 
     #[test]
     fn a_pane_has_a_line_only_along_the_sides_that_reach_the_edge_of_the_grid() {
-        let layout = layout(916, 612);
+        let layout = layout(930, 638);
         // The upper left quarter: its top and its left, which go on half a
         // cell past it where the lines between the panes are.
         let upper_left = Area::new(0, 0, 49, 15);
         assert_eq!(
             rim(&layout, upper_left),
             [
-                from_to(4, 35, 8 + 49 * 9 + 5, 36),
-                from_to(4, 35, 5, 38 + 15 * 19 + 10)
+                from_to(7, 45, 15 + 49 * 9 + 5, 46),
+                from_to(7, 45, 8, 53 + 15 * 19 + 10)
             ]
         );
         // The lower right one: its bottom and its right.
@@ -964,8 +971,8 @@ mod tests {
         assert_eq!(
             rim(&layout, lower_right),
             [
-                from_to(8 + 49 * 9 + 4, 609, 912, 610),
-                from_to(911, 38 + 14 * 19 + 9, 912, 610),
+                from_to(15 + 49 * 9 + 4, 630, 923, 631),
+                from_to(922, 53 + 14 * 19 + 9, 923, 631),
             ]
         );
         // A pane in the middle has none, and one that is not on the grid
@@ -977,13 +984,13 @@ mod tests {
 
     #[test]
     fn a_pane_in_the_middle_of_a_side_has_a_line_that_ends_at_the_lines_beside_it() {
-        let layout = layout(916, 612);
+        let layout = layout(930, 638);
         // Between two panes that have a separator each, from the middle of
         // the cell before it to that of the cell after, and the lines
         // along it are those of the separators.
         let top = Area::new(30, 0, 20, 10);
         let line = rim(&layout, top);
-        assert_eq!(line, [from_to(8 + 29 * 9 + 4, 35, 8 + 50 * 9 + 5, 36)]);
+        assert_eq!(line, [from_to(15 + 29 * 9 + 4, 45, 15 + 50 * 9 + 5, 46)]);
         let beside = Area::new(29, 0, 1, 10);
         let (lines, own) = (
             layout.line(beside, &[beside]),
@@ -1005,16 +1012,22 @@ mod tests {
         // Sizes that cannot be are survived as well.
         let huge = Layout::new(u32::MAX, u32::MAX, 4.0, Metrics::new(4.0), (0, 0));
         assert_eq!(huge.grid_size(), Size::new(u16::MAX, u16::MAX));
-        assert_eq!(huge.size_for(Size::new(u16::MAX, u16::MAX)).0, 65_535 + 64);
-        assert_eq!(huge.col_left(u16::MAX), 65_535 + 32);
+        assert_eq!(huge.size_for(Size::new(u16::MAX, u16::MAX)).0, 65_535 + 120);
+        assert_eq!(huge.col_left(u16::MAX), 65_535 + 60);
     }
 
     #[test]
-    fn the_title_starts_in_line_with_the_text() {
+    fn the_space_around_the_grid_is_fifteen_pixels_at_every_scale() {
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
             let strip = Metrics::new(scale);
             let layout = Layout::new(800, 600, scale, strip, CELL);
-            assert_eq!(layout.col_left(0), strip.title_inset as i32, "at {scale}");
+            let pad = (15.0 * scale).round() as i32;
+            let top = strip.height as i32 + pad;
+            assert_eq!(
+                (layout.col_left(0), layout.row_top(0)),
+                (pad, top),
+                "at {scale}"
+            );
         }
     }
 
@@ -1024,10 +1037,13 @@ mod tests {
         let at = |x: u32, y: u32| target(&layout, f64::from(x), f64::from(y), false);
         let button = |button| Some(Target::Strip(Part::Button(button)));
 
-        // The buttons are 46 pixels wide, at the right end of the strip.
+        // The buttons are 46 pixels wide, at the right end of the strip,
+        // and the cog of the settings is before them.
         assert_eq!(at(400, 16), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(60, 31), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(800 - 139, 16), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(300, 37), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(800 - 177, 16), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(800 - 176, 16), button(Button::Settings));
+        assert_eq!(at(800 - 139, 16), button(Button::Settings));
         assert_eq!(at(800 - 138, 16), button(Button::Minimize));
         assert_eq!(at(800 - 93, 16), button(Button::Minimize));
         assert_eq!(at(800 - 92, 16), button(Button::Maximize));
@@ -1037,20 +1053,21 @@ mod tests {
         assert_eq!(at(800 - 20, 5), button(Button::Close));
         // And whatever else the strip says it has.
         assert_eq!(at(20, 31), button(Button::NewTab));
+        assert_eq!(at(50, 31), button(Button::Profiles));
 
         // Below the strip everything is the panes', the space around the
         // cells included, and nobody's where there is no pane.
-        assert_eq!(at(400, 32), Some(Target::Between));
+        assert_eq!(at(400, 38), Some(Target::Between));
         assert_eq!(at(6, 300), Some(Target::Between));
         assert_eq!(at(794, 594), Some(Target::Between));
     }
 
     #[test]
     fn a_place_below_the_strip_is_the_panes_whose_cell_it_is_in() {
-        // A grid of 100 by 30 cells from (8, 38) to (908, 608), with eight
+        // A grid of 100 by 30 cells from (15, 53) to (915, 623), with eight
         // pixels over on the right and eighteen at the bottom: a pane on
         // the left, two on the right, and the cells of the lines between.
-        let layout = layout(924, 630);
+        let layout = layout(938, 656);
         assert_eq!(layout.grid_size(), Size::new(100, 30));
         let panes = [
             (0, Area::new(0, 0, 49, 30)),
@@ -1064,32 +1081,32 @@ mod tests {
         let pane = |number: u32| Some(Target::Pane(PaneId(number)));
 
         // The first pixel of each pane's cells, and the last.
-        assert_eq!((at(8, 38), at(448, 607)), (pane(0), pane(0)));
-        assert_eq!((at(458, 38), at(907, 303)), (pane(1), pane(1)));
-        assert_eq!((at(458, 323), at(907, 607)), (pane(2), pane(2)));
+        assert_eq!((at(15, 53), at(455, 622)), (pane(0), pane(0)));
+        assert_eq!((at(465, 53), at(914, 318)), (pane(1), pane(1)));
+        assert_eq!((at(465, 338), at(914, 622)), (pane(2), pane(2)));
         // The cells between them are no pane's, from edge to edge of each
         // and not only where its line is drawn.
-        for (x, y) in [(449, 38), (457, 607), (453, 313), (458, 304), (907, 322)] {
+        for (x, y) in [(456, 53), (464, 622), (460, 328), (465, 319), (914, 337)] {
             assert_eq!(at(x, y), Some(Target::Between), "({x}, {y})");
         }
 
         // The space around the grid goes with the cell nearest to it: below
         // the strip, beside the first column, and past the last column and
         // the last row, as far as the edges of the window reach in.
-        assert_eq!((at(200, 32), at(600, 37)), (pane(0), pane(1)));
-        assert_eq!((at(5, 38), at(7, 607)), (pane(0), pane(0)));
-        assert_eq!((at(908, 100), at(918, 400)), (pane(1), pane(2)));
-        assert_eq!((at(200, 608), at(600, 624)), (pane(0), pane(2)));
-        assert_eq!(at(918, 624), pane(2));
-        assert_eq!(at(453, 620), Some(Target::Between));
-        assert_eq!(at(915, 313), Some(Target::Between));
+        assert_eq!((at(200, 38), at(600, 52)), (pane(0), pane(1)));
+        assert_eq!((at(5, 53), at(14, 622)), (pane(0), pane(0)));
+        assert_eq!((at(915, 100), at(932, 400)), (pane(1), pane(2)));
+        assert_eq!((at(200, 623), at(600, 650)), (pane(0), pane(2)));
+        assert_eq!(at(932, 650), pane(2));
+        assert_eq!(at(460, 640), Some(Target::Between));
+        assert_eq!(at(932, 328), Some(Target::Between));
         assert_eq!(at(4, 300), Some(Target::Edge(Edge::Left)));
-        assert_eq!(at(200, 625), Some(Target::Edge(Edge::Bottom)));
+        assert_eq!(at(200, 651), Some(Target::Edge(Edge::Bottom)));
         // Which is the very corner in a window without edges.
-        assert_eq!(among(0, 32, true), pane(0));
-        assert_eq!(among(923, 629, true), pane(2));
+        assert_eq!(among(0, 38, true), pane(0));
+        assert_eq!(among(937, 655, true), pane(2));
         // The strip stays the strip's.
-        assert_eq!(at(400, 31), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(400, 37), Some(Target::Strip(Part::Grip)));
 
         // Of panes that are given the same cell, the first has it, and one
         // without cells has none.
@@ -1099,14 +1116,14 @@ mod tests {
             (7, Area::new(0, 0, 100, 30)),
         ];
         let at = |x: f64, y: f64| target_among(&layout, &odd, x, y, false);
-        assert_eq!(at(8.0, 38.0), pane(6));
-        assert_eq!(at(98.5, 228.9), pane(7));
+        assert_eq!(at(15.0, 53.0), pane(6));
+        assert_eq!(at(105.5, 243.9), pane(7));
 
         // In a window too small for a cell, the one cell there is said to
         // be has all that is below the strip.
         let tiny = self::layout(24, 60);
         let alone = [(9, Area::new(0, 0, 1, 1))];
-        for (x, y) in [(0.0, 32.0), (12.0, 45.0), (23.0, 59.0)] {
+        for (x, y) in [(0.0, 38.0), (12.0, 50.0), (23.0, 59.0)] {
             assert_eq!(target_among(&tiny, &alone, x, y, true), pane(9));
         }
     }
@@ -1136,7 +1153,10 @@ mod tests {
         assert_eq!(at(4, 11), edge(Edge::TopLeft));
         assert_eq!(at(12, 4), edge(Edge::Top));
         assert_eq!(at(4, 12), edge(Edge::Left));
-        assert_eq!(at(11, 11), Some(Target::Strip(Part::Grip)));
+        assert_eq!(
+            at(11, 11),
+            Some(Target::Strip(Part::Button(Button::NewTab)))
+        );
         assert_eq!(at(799, 0), edge(Edge::TopRight));
         assert_eq!(at(788, 2), edge(Edge::TopRight));
         assert_eq!(at(797, 11), edge(Edge::TopRight));
@@ -1158,7 +1178,7 @@ mod tests {
         // The close button goes into the very corner of the screen.
         assert_eq!(at(799, 0), button(Button::Close));
         assert_eq!(at(730, 0), button(Button::Maximize));
-        assert_eq!(at(0, 0), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(0, 0), button(Button::NewTab));
         assert_eq!(at(400, 0), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(0, 300), Some(Target::Between));
         assert_eq!(at(799, 599), Some(Target::Between));
@@ -1172,9 +1192,9 @@ mod tests {
         assert_eq!(at(800, 10), Some(Target::Strip(Part::Grip)));
         assert_eq!(at(23, 9), Some(Target::Edge(Edge::TopLeft)));
         assert_eq!(at(24, 9), Some(Target::Edge(Edge::Top)));
-        // The strip is 64 pixels tall there, and a button 92 wide.
-        assert_eq!(at(800, 63), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(800, 64), Some(Target::Between));
+        // The strip is 76 pixels tall there, and a button 92 wide.
+        assert_eq!(at(800, 75), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(800, 76), Some(Target::Between));
         let button = |button| Some(Target::Strip(Part::Button(button)));
         assert_eq!(at(1600 - 93, 30), button(Button::Maximize));
         assert_eq!(at(1600 - 92, 30), button(Button::Close));

@@ -23,6 +23,10 @@
 //!
 //! - `recording`: what the commands that record a pane and play a recording
 //!   do, and what a tab shows of a recording.
+//! - `scheme`: the colour scheme, which the window is shown in, and the
+//!   list of schemes that previews each as the selection moves.
+//! - `settings`: what a config file that was saved again changes in a
+//!   session that is running.
 //! - `window`: what the commands for the window leave to it to do, as
 //!   requests that it takes after each event.
 //!
@@ -89,12 +93,15 @@
 
 mod profiles;
 mod recording;
+mod scheme;
+mod settings;
+mod tabs;
 mod window;
 
 use std::mem;
 use std::time::{Duration, Instant};
 
-use ferterm_core::{Key, Mods, Size, Terminal};
+use ferterm_core::{Key, Mods, ProgressState, Size, Terminal};
 
 use super::area::Area;
 use super::frame::{Overlay, PaneView, Patches};
@@ -103,11 +110,12 @@ use super::normal::{Direction, Normal, Scroll, Selection};
 use super::pane::{Pane, PaneId, UNTITLED};
 use super::panes::{Panes, Source, Spawn};
 use super::recordings::Recordings;
+use super::strip::{Progress, TabLook};
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
 use crate::command::Direction as PaneDirection;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
-use crate::config;
+use crate::config::{self, Scheme, schemes};
 use crate::input::{KeyPress, Keymap, Outcome};
 use crate::profiles::Catalog;
 
@@ -188,6 +196,10 @@ pub struct Session {
     /// returns to, both in pixels per em on a display at 100% scale.
     font_px: f32,
     usual_font_px: f32,
+    /// The colour scheme in use, which the list of schemes opens at, and
+    /// the one the user has chosen from that list and not yet been taken.
+    scheme: &'static Scheme,
+    kept_scheme: Option<&'static Scheme>,
     /// What commands have asked of the window and not been taken yet.
     window_requests: Vec<WindowRequest>,
     /// The user asked to quit.
@@ -237,6 +249,8 @@ impl Session {
             titles_stale: true,
             font_px,
             usual_font_px: font_px,
+            scheme: schemes::DEFAULT,
+            kept_scheme: None,
             window_requests: Vec::new(),
             quit: false,
         };
@@ -420,6 +434,7 @@ impl Session {
 
             Command::Hint(action) => self.hint(action),
             Command::Palette => self.open_palette(),
+            Command::ChooseColorScheme => self.choose_color_scheme(),
 
             Command::ToggleRecording => self.toggle_recording(),
             Command::PlayRecording => self.choose_recording(),
@@ -446,6 +461,19 @@ impl Session {
             Command::NextTab => self.change(|tabs, _| tabs.next_tab()),
             Command::PreviousTab => self.change(|tabs, _| tabs.previous_tab()),
             Command::CloseTab => self.change(|tabs, _| tabs.close_tab()),
+            Command::RenameTab => self.ask_tab_name(),
+            Command::SetTabColor => self.choose_tab_color(),
+            Command::MoveTabLeft => self.titles_stale |= self.tabs.move_tab_left(),
+            Command::MoveTabRight => self.titles_stale |= self.tabs.move_tab_right(),
+            Command::GoToTab(place) => {
+                let tab = usize::from(place).checked_sub(1);
+                self.change(|tabs, _| tab.map_or(Change::NONE, |tab| tabs.select_tab(tab)));
+            }
+            Command::ToggleLastTab => self.change(|tabs, _| tabs.toggle_last_tab()),
+            Command::CloseOtherTabs => self.change(|tabs, _| tabs.close_other_tabs()),
+            Command::CloseTabsToTheRight => self.change(|tabs, _| tabs.close_tabs_to_the_right()),
+            Command::CloseTabsToTheLeft => self.change(|tabs, _| tabs.close_tabs_to_the_left()),
+            Command::TabMenu => self.open_tab_menu(),
             Command::ChooseProfile => self.choose_profile(),
             Command::DuplicateTab => self.duplicate_tab(),
             Command::RestartPane => self.restart_pane(),
@@ -457,6 +485,7 @@ impl Session {
             Command::ToggleAlwaysOnTop => self.ask_window(WindowRequest::ToggleAlwaysOnTop),
             Command::ToggleFullscreen => self.ask_window(WindowRequest::ToggleFullscreen),
             Command::NewWindow => self.ask_window(WindowRequest::NewWindow),
+            Command::OpenSettings => self.ask_window(WindowRequest::OpenSettings),
 
             Command::Quit => self.quit = true,
         }
@@ -493,6 +522,25 @@ impl Session {
     /// tab.
     pub fn select_tab(&mut self, index: usize) {
         self.change(|tabs, _| tabs.select_tab(index));
+    }
+
+    /// Closes the tab at `index`, counted from 0 in the order of
+    /// [`Session::tab_titles`], with every pane in it, which is what a click
+    /// on the button that closes it asks for. The tab on show stays on show
+    /// unless it is the one that goes. Does nothing if there is no such tab.
+    pub fn close_tab_at(&mut self, index: usize) {
+        self.change(|tabs, _| tabs.close_tab_at(index));
+    }
+
+    /// Moves the tab at `from` to `to`, counted as for
+    /// [`Session::close_tab_at`], and the tabs between them one place the
+    /// other way, which is what dragging a tab along the strip asks for. The
+    /// tab on show stays on show. Does nothing if either place has no tab or
+    /// they are the same.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if self.tabs.move_tab(from, to) {
+            self.titles_stale = true;
+        }
     }
 
     /// Gives the keyboard to `pane`, one of the panes on show, which is
@@ -538,13 +586,22 @@ impl Session {
     pub fn pump(&mut self, budget: Duration) -> bool {
         let focused = self.tabs.focused();
         let (mut in_focus, mut ended, mut news) = (false, Vec::new(), Vec::new());
+        // The panes of tabs that are not shown that printed something. What
+        // a pane on show changed is for [`Session::take_changed`] to find.
+        let (tabs, mut printed) = (&self.tabs, Vec::new());
         let more = self.panes.pump(budget, |pane| {
             in_focus |= Some(pane.id()) == focused;
             if pane.has_ended() {
                 ended.push(pane.id());
             }
             pane.take_news(&mut news);
+            if tabs.tab_of(pane.id()) != tabs.active() && pane.take_changed() {
+                printed.push(pane.id());
+            }
         });
+        for pane in printed {
+            let _ = self.tabs.note_output(pane);
+        }
         // Any of the shells may have set another title, a recording that is
         // made has grown with what was applied, and one that is played has
         // moved on.
@@ -703,11 +760,12 @@ impl Session {
         self.font_px
     }
 
-    /// What each tab is called, from the first: what its focused pane is
-    /// called ([`Pane::title`]), which is the title that its shell has set
-    /// or the program's name, and for the active tab the mode after that
-    /// when it is not insert. A tab with a pane that is being recorded
-    /// starts with the mark of that, whichever of its panes it is.
+    /// What each tab is called, from the first: the name the user gave it,
+    /// or else what its focused pane is called ([`Pane::title`]), which is
+    /// the title that its shell has set or the program's name, and for the
+    /// active tab the mode after that when it is not insert. A tab with a
+    /// pane that is being recorded starts with the mark of that, whichever
+    /// of its panes it is.
     ///
     /// This is cheap to ask for after every event: the names are worked out
     /// again only once something they depend on may have changed.
@@ -722,11 +780,15 @@ impl Session {
             let focuses = self.tabs.tab_focuses();
             // The names of before give their memory to those of now.
             self.titles.resize_with(focuses.len(), String::new);
-            for (title, (tab, pane)) in self.titles.iter_mut().zip(focuses.enumerate()) {
+            let marks = self.tabs.tab_marks();
+            for (title, ((tab, pane), mark)) in
+                self.titles.iter_mut().zip(focuses.enumerate().zip(marks))
+            {
                 title.clear();
-                match self.panes.get(pane) {
-                    Some(pane) => pane.title(title),
-                    None => title.push_str(UNTITLED),
+                match (mark.name, self.panes.get(pane)) {
+                    (Some(name), _) => title.push_str(name),
+                    (None, Some(pane)) => pane.title(title),
+                    (None, None) => title.push_str(UNTITLED),
                 }
                 if let Some(mode) = mode.filter(|_| Some(tab) == active) {
                     title.extend([" [", mode, "]"]);
@@ -735,6 +797,34 @@ impl Session {
             self.mark_recorded_tabs();
         }
         &self.titles
+    }
+
+    /// What each tab shows, from the first, for the strip to draw: its
+    /// title as [`Session::tab_titles`] has it, its colour, whether it has
+    /// had activity, how far along the work in its focused pane is, as the
+    /// program there has told the terminal, and its number if `numbers`
+    /// says so.
+    pub fn tab_looks(&mut self, numbers: bool) -> impl Iterator<Item = TabLook<'_>> {
+        // Brings the titles up to date.
+        let _ = self.tab_titles();
+        let panes = &self.panes;
+        let progress = |pane: PaneId| {
+            let progress = panes.get(pane)?.terminal().progress()?;
+            Some(match progress.state {
+                ProgressState::Indeterminate => Progress::Indeterminate,
+                _ => Progress::Percent(progress.percent),
+            })
+        };
+        let marks = self.tabs.tab_marks();
+        let focuses = self.tabs.tab_focuses();
+        let tabs = self.titles.iter().zip(marks).zip(focuses);
+        tabs.map(move |((title, mark), pane)| TabLook {
+            title,
+            number: numbers,
+            color: mark.color,
+            activity: mark.activity,
+            progress: progress(pane),
+        })
     }
 
     /// Which of [`Session::tab_titles`] is the active tab's, counted from
@@ -983,6 +1073,19 @@ impl Session {
                 let profile = self.catalog.connect(run);
                 self.launch(&profile);
             }
+            modal::Outcome::RenameTab(name) => {
+                self.modal = None;
+                self.rename_active_tab(&name);
+                self.titles_stale = true;
+            }
+            modal::Outcome::TabColor(color) => {
+                self.modal = None;
+                self.color_active_tab(color);
+            }
+            modal::Outcome::Scheme(scheme) => {
+                self.modal = None;
+                self.keep_scheme(scheme);
+            }
         }
         // Whatever it was, the modal may show something else now.
         self.overlay_stale = true;
@@ -1091,6 +1194,9 @@ mod tests {
     mod playing;
     mod profiles;
     mod recording;
+    mod scheme;
+    mod settings;
+    mod tabs;
     mod window;
 
     const NO_MODS: Mods = Mods::empty();

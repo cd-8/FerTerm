@@ -1086,7 +1086,7 @@ mod tests {
         };
         assert_eq!(keys_of(Mode::Normal, DOWN), ["j", "down"]);
         assert_eq!(keys_of(Mode::Normal, TOP), ["g g"]);
-        assert_eq!(keys_of(Mode::Normal, NEXT_TAB), ["g t"]);
+        assert_eq!(keys_of(Mode::Normal, NEXT_TAB), ["ctrl+tab", "g t"]);
         assert_eq!(keys_of(Mode::Normal, QUIT), ["Z Z"]);
         assert_eq!(keys_of(Mode::Insert, Command::Copy), ["ctrl+shift+c"]);
         assert_eq!(keys_of(Mode::Insert, QUIT), [] as [&str; 0]);

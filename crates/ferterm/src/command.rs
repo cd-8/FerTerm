@@ -170,6 +170,32 @@ pub enum Command {
     PreviousTab,
     /// Close the current tab and every pane in it.
     CloseTab,
+    /// Ask for a name for the current tab, in a line over its pane that
+    /// starts with the name it has. An empty name gives the tab the title of
+    /// its shell again.
+    RenameTab,
+    /// List the colours a tab can have, to choose one for the current tab.
+    SetTabColor,
+    /// Move the current tab one place to the left, which it stays on show
+    /// in.
+    MoveTabLeft,
+    /// Move the current tab one place to the right.
+    MoveTabRight,
+    /// Switch to the tab at the given place, counted from 1 at the left, up
+    /// to 10. Does nothing where there are fewer tabs.
+    GoToTab(u8),
+    /// Switch to the tab that was on show before the current one, and back
+    /// again when it is asked for again.
+    ToggleLastTab,
+    /// Close every tab but the current one, with all their panes.
+    CloseOtherTabs,
+    /// Close the tabs to the right of the current one, with all their panes.
+    CloseTabsToTheRight,
+    /// Close the tabs to the left of the current one, with all their panes.
+    CloseTabsToTheLeft,
+    /// List what can be done to the current tab, to choose one and have it
+    /// done.
+    TabMenu,
     /// List the profiles there are, those of the config file and the
     /// shells of the machine, to choose one by typing and open a tab with
     /// it. What is typed as `[user@]host[:port]` is offered as a
@@ -198,6 +224,14 @@ pub enum Command {
     /// typing and run it.
     Palette,
 
+    /// List the colour schemes, to choose one with the window showing it
+    /// as the selection moves, and keep it in the config file.
+    ChooseColorScheme,
+
+    /// Open the config file in the user's editor, making it from the
+    /// example first if there is none.
+    OpenSettings,
+
     /// Close every tab and exit.
     Quit,
 }
@@ -220,6 +254,10 @@ macro_rules! command_names {
             pub fn name(self) -> &'static str {
                 match self {
                     $(Command::$variant $(($($argument)+))? => $name,)*
+                    // The only command that has a number in it that the
+                    // table does not spell out. None is made of one past
+                    // the tenth place, so it is named after the last.
+                    Command::GoToTab(_) => "go_to_tab_10",
                 }
             }
         }
@@ -291,6 +329,25 @@ command_names! {
     "next_tab"              => NextTab,
     "previous_tab"          => PreviousTab,
     "close_tab"             => CloseTab,
+    "rename_tab"            => RenameTab,
+    "set_tab_color"         => SetTabColor,
+    "move_tab_left"         => MoveTabLeft,
+    "move_tab_right"        => MoveTabRight,
+    "go_to_tab_1"           => GoToTab(1),
+    "go_to_tab_2"           => GoToTab(2),
+    "go_to_tab_3"           => GoToTab(3),
+    "go_to_tab_4"           => GoToTab(4),
+    "go_to_tab_5"           => GoToTab(5),
+    "go_to_tab_6"           => GoToTab(6),
+    "go_to_tab_7"           => GoToTab(7),
+    "go_to_tab_8"           => GoToTab(8),
+    "go_to_tab_9"           => GoToTab(9),
+    "go_to_tab_10"          => GoToTab(10),
+    "toggle_last_tab"       => ToggleLastTab,
+    "close_other_tabs"      => CloseOtherTabs,
+    "close_tabs_to_the_right" => CloseTabsToTheRight,
+    "close_tabs_to_the_left"  => CloseTabsToTheLeft,
+    "tab_menu"              => TabMenu,
     "choose_profile"        => ChooseProfile,
     "duplicate_tab"         => DuplicateTab,
     "restart_pane"          => RestartPane,
@@ -304,6 +361,8 @@ command_names! {
     "new_window"            => NewWindow,
 
     "command_palette"       => Palette,
+    "choose_color_scheme"   => ChooseColorScheme,
+    "open_settings"         => OpenSettings,
 
     "quit"                  => Quit,
 }
@@ -318,6 +377,20 @@ const FORMER_NAMES: &[(&str, Command)] = &[
     // right.
     ("split_horizontal", Command::Split(Direction::Down)),
     ("split_vertical", Command::Split(Direction::Right)),
+];
+
+/// What `Command::GoToTab` does, by the place it goes to, from the first.
+const TAB_PLACES: [&str; 10] = [
+    "Switch to the first tab",
+    "Switch to the second tab",
+    "Switch to the third tab",
+    "Switch to the fourth tab",
+    "Switch to the fifth tab",
+    "Switch to the sixth tab",
+    "Switch to the seventh tab",
+    "Switch to the eighth tab",
+    "Switch to the ninth tab",
+    "Switch to the tenth tab",
 ];
 
 impl Command {
@@ -394,6 +467,16 @@ impl Command {
             NextTab => "Switch to the next tab",
             PreviousTab => "Switch to the previous tab",
             CloseTab => "Close the tab and every pane in it",
+            RenameTab => "Give the tab a name, or let its shell name it",
+            SetTabColor => "Choose a colour for the tab from a list",
+            MoveTabLeft => "Move the tab one place to the left",
+            MoveTabRight => "Move the tab one place to the right",
+            GoToTab(place) => TAB_PLACES[usize::from(place).saturating_sub(1).min(9)],
+            ToggleLastTab => "Switch back to the tab that was shown before this one",
+            CloseOtherTabs => "Close every tab but this one",
+            CloseTabsToTheRight => "Close the tabs to the right of this one",
+            CloseTabsToTheLeft => "Close the tabs to the left of this one",
+            TabMenu => "List what can be done to the tab, to choose one",
             ChooseProfile => "Open a tab with a profile chosen from a list",
             DuplicateTab => "Open a tab like this one",
             RestartPane => "Start the pane's program again, keeping its text",
@@ -407,6 +490,8 @@ impl Command {
             NewWindow => "Open another window of the program",
 
             Palette => "List every command, to find one by typing and run it",
+            ChooseColorScheme => "Choose a colour scheme, with a live preview",
+            OpenSettings => "Open the config file in your editor",
 
             Quit => "Close every tab and exit",
         }
@@ -467,10 +552,13 @@ mod tests {
             let name = command.name();
             assert!(seen.insert(name), "`{name}` names two commands");
             let words: Vec<&str> = name.split('_').collect();
+            // A word is lower case letters, or digits: a place to go to.
+            let letters = |word: &&str| word.chars().all(|c| c.is_ascii_lowercase());
+            let digits = |word: &&str| word.chars().all(|c| c.is_ascii_digit());
             assert!(
                 words
                     .iter()
-                    .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase())),
+                    .all(|word| !word.is_empty() && (letters(word) || digits(word))),
                 "`{name}` is not snake_case"
             );
         }
@@ -545,6 +633,25 @@ mod tests {
                 "next_tab",
                 "previous_tab",
                 "close_tab",
+                "rename_tab",
+                "set_tab_color",
+                "move_tab_left",
+                "move_tab_right",
+                "go_to_tab_1",
+                "go_to_tab_2",
+                "go_to_tab_3",
+                "go_to_tab_4",
+                "go_to_tab_5",
+                "go_to_tab_6",
+                "go_to_tab_7",
+                "go_to_tab_8",
+                "go_to_tab_9",
+                "go_to_tab_10",
+                "toggle_last_tab",
+                "close_other_tabs",
+                "close_tabs_to_the_right",
+                "close_tabs_to_the_left",
+                "tab_menu",
                 "choose_profile",
                 "duplicate_tab",
                 "restart_pane",
@@ -555,6 +662,8 @@ mod tests {
                 "toggle_fullscreen",
                 "new_window",
                 "command_palette",
+                "choose_color_scheme",
+                "open_settings",
                 "quit",
             ]
         );

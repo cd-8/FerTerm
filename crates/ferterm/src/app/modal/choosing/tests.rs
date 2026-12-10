@@ -9,15 +9,18 @@ use crate::app::frame::tests::{
     repainted_rows, row as row_pixels, rows_rect,
 };
 use crate::command::{Direction, Mode};
+use crate::config::{Scheme, schemes};
 use crate::input::Keymap;
 use crate::profiles::{Profile, Run, Ssh};
+use crate::render::Rgb;
 
 const NO_MODS: Mods = Mods::empty();
 
 /// The widths the two columns have for the built-in bindings of normal
-/// mode: those of `scroll_half_page_down` and of `ctrl+f, pagedown`.
-const NAME: usize = 21;
-const KEYS: usize = 16;
+/// mode: those of `close_tabs_to_the_right` and of `ctrl+shift+pagedown`,
+/// which `ctrl+shift+tab, g T` is as wide as.
+const NAME: usize = 23;
+const KEYS: usize = 19;
 
 /// The built-in bindings of `mode`.
 fn bindings(mode: Mode) -> Vec<(String, Command)> {
@@ -69,6 +72,9 @@ fn rows(overlay: &Overlay) -> Vec<String> {
 fn listed(choosing: &mut Choosing, terminal: &Terminal) -> Vec<String> {
     rows(&shown(choosing, terminal))
 }
+
+/// What `rename_tab` does, as the list has it.
+const RENAME_TAB: &str = "Give the tab a name, or let its shell name it";
 
 /// A row of the list as it is laid out where there is room for all of it.
 fn row(name: &str, keys: &str, description: &str) -> String {
@@ -188,13 +194,21 @@ fn the_columns_are_as_wide_as_the_longest_name_and_the_longest_keys() {
     type_text(&mut choosing, "scroll_half_page_down");
     assert_eq!(
         listed(&mut choosing, &terminal)[1],
-        " scroll_half_page_down  ctrl+d            Scroll half a page towards newer output"
+        row(
+            "scroll_half_page_down",
+            "ctrl+d",
+            "Scroll half a page towards newer output"
+        )
     );
     let (mut choosing, terminal) = open(120, 30);
     type_text(&mut choosing, "scroll_page_down");
     assert_eq!(
         listed(&mut choosing, &terminal)[1],
-        " scroll_page_down       ctrl+f, pagedown  Scroll a page towards newer output"
+        row(
+            "scroll_page_down",
+            "ctrl+f, pagedown",
+            "Scroll a page towards newer output"
+        )
     );
 }
 
@@ -224,7 +238,10 @@ fn the_keys_of_a_command_are_those_of_the_mode_the_palette_was_opened_from() {
     assert_eq!(choosing.keys_width, 0);
     assert_eq!(
         listed(&mut choosing, &terminal)[1],
-        " enter_insert           Go to insert mode, where keys go to the shell"
+        format!(
+            " {:<NAME$}  {}",
+            "enter_insert", "Go to insert mode, where keys go to the shell"
+        )
     );
 }
 
@@ -236,35 +253,33 @@ fn what_is_typed_lists_the_commands_it_is_found_in_and_sets_apart_where() {
     // Those with it in their names first, the shorter names before the
     // longer, and then those that only do something with it.
     assert_eq!(
-        rows(&overlay)[..7],
+        rows(&overlay)[..6],
         [
             ":tab".to_owned(),
+            row(
+                "tab_menu",
+                "",
+                "List what can be done to the tab, to choose one"
+            ),
             row("new_tab", "ctrl+t", "Open a new tab"),
-            row("next_tab", "g t", "Switch to the next tab"),
+            row("next_tab", "ctrl+tab, g t", "Switch to the next tab"),
             row("close_tab", "ctrl+w", "Close the tab and every pane in it"),
-            row("previous_tab", "g T", "Switch to the previous tab"),
-            row("duplicate_tab", "ctrl+shift+d", "Open a tab like this one"),
-            row("quit", "Z Z", "Close every tab and exit"),
+            row("rename_tab", "g r", RENAME_TAB),
         ]
     );
     assert_eq!(overlay.cursor, Some((4, 0)));
     assert_eq!(chosen(&overlay, 100), [1]);
-    // `new_tab` is in the cells from the second on, and `tab` is found at
-    // its fifth character.
+    // `tab_menu` has it from its first character, in the cells from the
+    // second on, and `new_tab` at its fifth.
     let found = |row: u16| -> Vec<usize> {
         let cells = cells(&overlay, row);
         let set_apart = |index: &usize| cells[*index].attrs.contains(FOUND);
         (0..cells.len()).filter(set_apart).collect()
     };
-    assert_eq!(found(1), [5, 6, 7]);
-    assert_eq!(found(4), [10, 11, 12]);
+    assert_eq!(found(1), [1, 2, 3]);
+    assert_eq!(found(2), [5, 6, 7]);
+    assert_eq!(found(5), [8, 9, 10]);
     assert_eq!(found(0), [] as [usize; 0]);
-    // In `quit` it is found in what the command does: `Close every tab`.
-    let description = 1 + NAME + 2 + KEYS + 2;
-    assert_eq!(
-        found(6),
-        [description + 12, description + 13, description + 14]
-    );
 
     // Found in what a command does, where its name has none of it.
     let (mut choosing, terminal) = open(100, 30);
@@ -370,9 +385,9 @@ fn what_the_palette_shows_is_put_over_what_the_mode_beneath_it_shows() {
 
 #[test]
 fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name() {
-    // The row of `scroll_page_down`: the name column of 21 cells after a
-    // blank, then the keys, which are 16 cells, then what it does, which
-    // is 34.
+    // The row of `scroll_page_down`: the name column of 23 cells after a
+    // blank, then the keys, which are 19 cells wide for every row, then
+    // what it does, which is 34.
     let row_at = |cols: u16| -> String {
         let (mut choosing, terminal) = open(cols, 4);
         type_text(&mut choosing, "scroll_page_down");
@@ -388,36 +403,36 @@ fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name
         keys,
         "Scroll a page towards newer output",
     );
-    assert_eq!(whole.chars().count(), 76);
+    assert_eq!(whole.chars().count(), 81);
     assert_eq!(row_at(120), whole);
-    assert_eq!(row_at(76), whole);
+    assert_eq!(row_at(81), whole);
     // A cell short: the description ends in an ellipsis.
     let cut = row(
         "scroll_page_down",
         keys,
         "Scroll a page towards newer outp\u{2026}",
     );
-    assert_eq!(row_at(75), cut);
+    assert_eq!(row_at(80), cut);
     assert_eq!(
-        row_at(59),
+        row_at(64),
         row("scroll_page_down", keys, "Scroll a page to\u{2026}")
     );
     // Four cells are the fewest a description is shown in.
-    assert_eq!(row_at(46), row("scroll_page_down", keys, "Scr\u{2026}"));
+    assert_eq!(row_at(51), row("scroll_page_down", keys, "Scr\u{2026}"));
     let without = format!(" {:<NAME$}  {keys}", "scroll_page_down");
-    for cols in [45, 43, 40] {
+    for cols in [50, 48, 45] {
         assert_eq!(row_at(cols), without, "at {cols} columns");
     }
     // Then the keys are cut short, down to four cells, and go.
     assert_eq!(
-        row_at(39),
+        row_at(41),
         format!(" {:<NAME$}  ctrl+f, pagedo\u{2026}", "scroll_page_down")
     );
     assert_eq!(
-        row_at(28),
+        row_at(30),
         format!(" {:<NAME$}  ctr\u{2026}", "scroll_page_down")
     );
-    for cols in [27, 24, 22, 18, 17] {
+    for cols in [29, 26, 24, 20, 17] {
         assert_eq!(row_at(cols), name, "at {cols} columns");
     }
     // And at last the name is.
@@ -440,6 +455,19 @@ fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name
 
 #[test]
 fn the_longest_name_is_never_cut_while_there_is_room_for_it() {
+    let (mut choosing, terminal) = open(24, 4);
+    type_text(&mut choosing, "close_tabs_to_the_right");
+    assert_eq!(
+        listed(&mut choosing, &terminal)[1],
+        " close_tabs_to_the_right"
+    );
+    let (mut choosing, terminal) = open(23, 4);
+    type_text(&mut choosing, "close_tabs_to_the_right");
+    assert_eq!(
+        listed(&mut choosing, &terminal)[1],
+        " close_tabs_to_the_rig\u{2026}"
+    );
+
     let (mut choosing, terminal) = open(22, 4);
     type_text(&mut choosing, "scroll_half_page_down");
     assert_eq!(
@@ -498,9 +526,9 @@ fn the_list_follows_the_size_of_the_pane() {
         rows(&overlay),
         [
             ":",
-            " move_left              h, le\u{2026}",
-            " move_down              j, do\u{2026}",
-            " move_up                k, up"
+            " move_left                h, \u{2026}",
+            " move_down                j, \u{2026}",
+            " move_up                  k, \u{2026}"
         ]
     );
     assert_eq!(chosen(&overlay, 30), [3]);
@@ -573,7 +601,7 @@ fn the_selection_moves_by_an_entry_a_page_or_to_an_end_and_the_list_scrolls_with
     press(&mut choosing, Key::End);
     let names = names(&mut choosing, &terminal);
     assert_eq!(names.len(), 10);
-    assert_eq!(names[8..], ["command_palette", "quit"]);
+    assert_eq!(names[8..], ["open_settings", "quit"]);
 }
 
 #[test]
@@ -913,6 +941,151 @@ fn a_name_longer_than_names_are_given_room_for_is_cut_short() {
     assert_eq!(press(&mut choosing, Key::Enter), plays(&long));
 }
 
+// The colour schemes.
+
+/// The list of colour schemes over a pane of `cols` by `rows` cells, with
+/// `current` in use.
+fn open_schemes(current: &Scheme, cols: u16, rows: u16) -> (Choosing, Terminal) {
+    let terminal = Terminal::new(Size::new(cols, rows));
+    (Choosing::schemes(current, &terminal), terminal)
+}
+
+/// The name of the scheme that the list has selected, for the window to be
+/// shown in.
+fn previewed(choosing: &Choosing) -> &'static str {
+    choosing.preview().expect("a scheme is selected").name
+}
+
+#[test]
+fn the_list_of_schemes_is_every_scheme_in_order_with_what_it_is_beside_it() {
+    let (mut choosing, terminal) = open_schemes(schemes::DEFAULT, 60, 40);
+    let first = listed(&mut choosing, &terminal);
+    assert_eq!(first[0], "scheme:");
+    assert_eq!(first.len(), 1 + 10);
+    let name = schemes::ALL[0].name;
+    assert_eq!(name, "Tabby Default");
+    let width = schemes::ALL
+        .iter()
+        .map(|scheme| scheme.name.len())
+        .max()
+        .unwrap();
+    assert_eq!(first[1], format!(" {name:<width$}  dark, in use"));
+    assert_eq!(
+        first[2],
+        format!(" {:<width$}  light", schemes::ALL[1].name)
+    );
+    // Each says whether it is dark or light, and that it is in use only
+    // where it is.
+    let (mut choosing, terminal) = open_schemes(schemes::DEFAULT, 60, 5);
+    for scheme in schemes::ALL {
+        let overlay = shown(&mut choosing, &terminal);
+        let rows = rows(&overlay);
+        let selected = chosen(&overlay, 60)[0];
+        let row = &rows[usize::from(selected)];
+        let kind = if scheme.is_dark() { "dark" } else { "light" };
+        let in_use = if std::ptr::eq(scheme, schemes::DEFAULT) {
+            ", in use"
+        } else {
+            ""
+        };
+        assert!(row.starts_with(&format!(" {}", scheme.name)), "{row}");
+        assert!(row.ends_with(&format!("{kind}{in_use}")), "{row}");
+        press(&mut choosing, Key::Down);
+    }
+    assert!(choosing.takes_text());
+}
+
+#[test]
+fn the_list_of_schemes_opens_on_the_scheme_in_use_and_it_is_the_one_previewed() {
+    let nord = schemes::find("Nord").unwrap();
+    let (mut choosing, terminal) = open_schemes(nord, 60, 12);
+    assert!(std::ptr::eq(choosing.preview().unwrap(), nord));
+    let overlay = shown(&mut choosing, &terminal);
+    let rows = rows(&overlay);
+    // It is on show and the chosen row, and says that it is in use.
+    let at = rows.iter().position(|row| row.contains("Nord")).unwrap();
+    assert!(rows[at].ends_with("dark, in use"), "{}", rows[at]);
+    assert_eq!(chosen(&overlay, 60), [at as u16]);
+    assert_eq!(
+        rows.iter().filter(|row| row.contains("in use")).count(),
+        1,
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn moving_the_selection_changes_the_scheme_that_is_previewed() {
+    let (mut choosing, _terminal) = open_schemes(schemes::DEFAULT, 60, 12);
+    assert_eq!(previewed(&choosing), "Tabby Default");
+    let steps = [
+        (Key::Down, schemes::ALL[1].name),
+        (Key::Down, schemes::ALL[2].name),
+        (Key::Up, schemes::ALL[1].name),
+        (Key::End, schemes::ALL[schemes::ALL.len() - 1].name),
+        (Key::Home, schemes::ALL[0].name),
+        (Key::PageDown, schemes::ALL[9].name),
+    ];
+    for (key, name) in steps {
+        assert_eq!(press(&mut choosing, key), Outcome::Stay, "{key:?}");
+        assert_eq!(previewed(&choosing), name, "{key:?}");
+    }
+}
+
+#[test]
+fn what_is_typed_narrows_the_schemes_and_the_best_find_is_previewed() {
+    let (mut choosing, terminal) = open_schemes(schemes::DEFAULT, 60, 12);
+    type_text(&mut choosing, "solar");
+    assert_eq!(previewed(&choosing), "Solarized Dark");
+    press(&mut choosing, Key::Down);
+    assert_eq!(previewed(&choosing), "Solarized Light");
+    let rows = listed(&mut choosing, &terminal);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    // Nothing is found: no scheme is previewed, and Enter does nothing.
+    type_text(&mut choosing, "zzz");
+    assert_eq!(choosing.preview(), None);
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        ["scheme: solarzzz", " no colour scheme is called that"]
+    );
+}
+
+#[test]
+fn enter_keeps_the_scheme_that_is_selected_and_escape_keeps_nothing() {
+    let (mut choosing, _terminal) = open_schemes(schemes::DEFAULT, 60, 12);
+    press(&mut choosing, Key::Down);
+    press(&mut choosing, Key::Down);
+    let third = &schemes::ALL[2];
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Scheme(third));
+
+    let (mut choosing, _terminal) = open_schemes(schemes::DEFAULT, 60, 12);
+    press(&mut choosing, Key::Down);
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+    // Backspace on nothing typed closes it too, as it does the palette.
+    assert_eq!(press(&mut choosing, Key::Backspace), Outcome::Leave);
+}
+
+#[test]
+fn the_other_lists_have_no_scheme_to_preview() {
+    let (mut palette, _terminal) = open(100, 30);
+    assert_eq!(palette.preview(), None);
+    type_text(&mut palette, "scheme");
+    assert_eq!(palette.preview(), None);
+    let terminal = Terminal::new(Size::new(80, 5));
+    let recordings = Choosing::recordings(recordings(), &terminal);
+    assert_eq!(recordings.preview(), None);
+}
+
+#[test]
+fn the_command_for_the_schemes_is_in_the_palette_and_is_run_from_it() {
+    let (mut choosing, _terminal) = open(100, 30);
+    type_text(&mut choosing, "choose_color");
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::ChooseColorScheme)
+    );
+}
+
 // The profiles.
 
 fn work() -> Profile {
@@ -1150,4 +1323,87 @@ fn the_keys_of_a_command_that_do_not_fit_the_column_show_the_first_of_them_whole
         keys: long,
     });
     assert_eq!(fitted.keys, ["a".repeat(30)]);
+}
+
+// The colours and the menu of a tab.
+
+#[test]
+fn the_list_of_colours_has_none_first_and_each_choice_is_its_colour() {
+    let terminal = Terminal::new(Size::new(60, 9));
+    let mut choosing = Choosing::tab_colors(&terminal);
+    let listed = listed(&mut choosing, &terminal);
+    assert_eq!(listed[0], "colour:");
+    let names: Vec<&str> = listed[1..]
+        .iter()
+        .map(|row| row.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["No", "Blue", "Green", "Orange", "Purple", "Red", "Yellow"]
+    );
+    // No keys have a column, as no colour has any.
+    assert_eq!(choosing.keys_width, 0);
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::TabColor(None));
+    press(&mut choosing, Key::Down);
+    let blue = Some(Rgb(0x02, 0x75, 0xd8));
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::TabColor(blue));
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+
+    // Found by name, or by the number that is its description.
+    type_text(&mut choosing, "yel");
+    let yellow = Some(Rgb(0xff, 0xd5, 0x00));
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::TabColor(yellow));
+}
+
+#[test]
+fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
+    let terminal = Terminal::new(Size::new(100, 14));
+    let mut choosing = Choosing::tab_menu(&bindings(Mode::Normal), &terminal);
+    let rows = listed(&mut choosing, &terminal);
+    assert_eq!(rows[0], "tab:");
+    assert_eq!(
+        rows[1],
+        row(
+            "Rename tab",
+            "g r",
+            "Give the tab a name, or let its shell name it"
+        )
+    );
+    assert_eq!(rows.len(), 1 + 10);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::RenameTab)
+    );
+
+    // Each entry is of the command listed with it, down to the last.
+    let commands = [
+        Command::RenameTab,
+        Command::SetTabColor,
+        Command::MoveTabLeft,
+        Command::MoveTabRight,
+        Command::DuplicateTab,
+        Command::Split(Direction::Right),
+        Command::Split(Direction::Down),
+        Command::Split(Direction::Left),
+        Command::Split(Direction::Up),
+        Command::CloseTab,
+        Command::CloseOtherTabs,
+        Command::CloseTabsToTheRight,
+        Command::CloseTabsToTheLeft,
+    ];
+    for (place, command) in commands.into_iter().enumerate() {
+        let mut choosing = Choosing::tab_menu(&bindings(Mode::Normal), &terminal);
+        for _ in 0..place {
+            press(&mut choosing, Key::Down);
+        }
+        assert_eq!(press(&mut choosing, Key::Enter), Outcome::Run(command));
+    }
+
+    // Typed text finds an entry, in what it does as well as in its name.
+    type_text(&mut choosing, "other");
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::CloseOtherTabs)
+    );
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
 }

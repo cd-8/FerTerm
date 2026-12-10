@@ -1,7 +1,8 @@
 //! What takes the keyboard away from the key bindings for a while: hint
-//! mode, the command palette, the list of recordings to play and the list
-//! of profiles to open a tab with, which are the palette with other
-//! entries.
+//! mode, the command palette, the lists of recordings to play, of profiles
+//! to open a tab with, of colours for a tab and of what can be done to one,
+//! which are the palette with other entries, and the line that asks for the
+//! name of a tab.
 //!
 //! Each is put up over the pane with the focus by a command, takes every
 //! key for itself while it is up, and is gone again after a few presses,
@@ -18,9 +19,10 @@
 //! comes to, which a modal says as an [`Outcome`]. Whatever a modal wants
 //! done to the session it asks for that way. In particular a command chosen
 //! from the palette is handed back to be run where every command is run,
-//! a recording chosen from the list of them is handed back to be played, and
-//! a profile chosen from its list, or a connection typed in it, is handed
-//! back to be started in a tab.
+//! a recording chosen from the list of them is handed back to be played, a
+//! profile chosen from its list, or a connection typed in it, is handed back to
+//! be started in a tab, and a colour scheme chosen from its list is handed back
+//! to be kept.
 //!
 //! Its parts, by what each one knows:
 //!
@@ -28,10 +30,12 @@
 //!   picked, and where its labels are shown.
 //! - `choosing`: the keys of the palette, and how its list is laid out in
 //!   the cells of a pane, whatever the list is of.
+//! - `asking`: a line of text to answer, and what the answer comes to.
 //!
 //! What there is to pick, and which entries are listed for what is typed,
 //! is the knowledge of the models, `hints` and `palette`.
 
+mod asking;
 mod choosing;
 mod hinting;
 
@@ -39,11 +43,14 @@ use std::path::PathBuf;
 
 use ferterm_core::{Key, Mods, Terminal};
 
+pub use self::asking::Asking;
 pub use self::choosing::Choosing;
 pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
+use crate::config::Scheme;
 use crate::profiles::{Profile, Run};
+use crate::render::Rgb;
 
 /// Something that has the keyboard to itself, over the pane with the focus.
 ///
@@ -72,6 +79,14 @@ pub trait Modal {
     /// Adds to `overlay` what the window should show of the modal, over
     /// whatever the mode beneath it has put there.
     fn overlay(&mut self, terminal: &Terminal, overlay: &mut Overlay);
+
+    /// The colour scheme that the whole window is to be shown in while the
+    /// modal is up, in place of the one in use: what a list of colour
+    /// schemes has selected, which is seen before it is chosen. `None` for
+    /// every modal that is not that, and for a list with nothing selected.
+    fn preview(&self) -> Option<&'static Scheme> {
+        None
+    }
 }
 
 /// What a key press or a change of the terminal came to for a modal: what
@@ -91,10 +106,19 @@ pub enum Outcome {
     /// Take the modal down and then play the recording in this file, in a
     /// pane of its own.
     Play(PathBuf),
+    /// Take the modal down and keep this colour scheme: it is the one in
+    /// use from now on, and the one the config file is to name.
+    Scheme(&'static Scheme),
     /// Take the modal down and then open a tab that runs this profile.
     Launch(Box<Profile>),
     /// Take the modal down and then open a tab that connects here, by SSH,
     /// by Telnet or to a serial port, with the profile that connections made
     /// of what is typed have.
     Connect(Run),
+    /// Take the modal down and then give the tab on show this name, or the
+    /// title of its shell again if the name is empty.
+    RenameTab(String),
+    /// Take the modal down and then give the tab on show this colour, or
+    /// none.
+    TabColor(Option<Rgb>),
 }

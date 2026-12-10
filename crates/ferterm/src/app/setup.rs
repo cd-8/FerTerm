@@ -31,9 +31,10 @@ use ferterm_core::Size;
 
 use super::args::Args;
 use super::window::{Options as WindowOptions, Side};
-use crate::config::{self, Binding, Colors, Dock, Settings, Warning};
+use crate::config::{self, Binding, Colors, Dock, Scheme, Settings, Warning};
 use crate::hotkey::Hotkey;
 use crate::input::{KeyPress, Keymap};
+use crate::open;
 use crate::profiles::{self, Catalog, Detect, Profile, Run, Ssh, Telnet};
 use crate::pty::Shell;
 use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
@@ -65,6 +66,48 @@ struct Chosen {
     /// The key of the config file that named it. `None` when it is the
     /// command line's or the platform's.
     blame: Option<&'static str>,
+}
+
+/// What is different in the settings after the config file was read again,
+/// by what each part of the running program is to be told.
+///
+/// A setting that the file leaves as it was is not in it: the part of the
+/// program that it is for is not touched, and keeps what it has made of it.
+/// So a user who has zoomed in with the keys does not lose that by saving
+/// the file with another colour in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The colour scheme, or the colours that are set in place of it.
+    pub colors: bool,
+    /// The font family or the font file: the fonts all text is drawn in.
+    pub fonts: bool,
+    /// The size of the terminals' text that the file asks for.
+    pub font_size: bool,
+    /// The changes to the key bindings.
+    pub keys: bool,
+    /// The keys that the labels of hint mode are made of.
+    pub hint_alphabet: bool,
+    /// The folder that recordings are made in.
+    pub recordings: bool,
+    /// What the window is asked to be: docked, above the others, how much
+    /// of it shows, and whether it goes off the screen with the keyboard.
+    pub window: bool,
+    /// The global hotkey.
+    pub hotkey: bool,
+    /// The program that new tabs run and the arguments it is given, the
+    /// profile that they open with, the profiles and the shells that are
+    /// listed: for the panes that are opened from then on.
+    pub shell: bool,
+    /// How many lines each pane keeps that have scrolled off its screen:
+    /// for the panes that are opened from then on.
+    pub scrollback: bool,
+}
+
+impl Changes {
+    /// Whether anything is different.
+    pub fn any(&self) -> bool {
+        *self != Changes::default()
+    }
 }
 
 /// The command line and the user's settings, as one account of how the
@@ -151,13 +194,7 @@ impl Setup {
         });
         let on_exit = on_exit(settings.shell.on_exit);
         let own = own_profiles(&settings.profiles, on_exit, &mut warnings);
-        let detect = settings.shell.detect.then_some(profiles::detect as Detect);
-        // The serial ports are found out with the shells, or not at all.
-        let catalog = Catalog::new(own, detect, on_exit);
-        let catalog = match detect {
-            Some(_) => catalog.with_ports(profiles::serial_ports),
-            None => catalog,
-        };
+        let catalog = catalog_of(own, settings.shell.detect, on_exit);
         Setup {
             program: shell,
             recording: play,
@@ -372,6 +409,124 @@ impl Setup {
         Ok(Shell::platform_default())
     }
 
+    /// The config file the settings are from, or would be: the one the
+    /// command line names, or else the platform's place for it. `None` where
+    /// the command line names none and the platform has no place for one.
+    /// The file may not be there.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// Opens the config file in the user's editor, after making it from the
+    /// example, with its folder, if there is none: what the user has to
+    /// change is in front of them with what each setting takes.
+    ///
+    /// Nothing waits for the editor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no place for a config
+    /// file, it cannot be made, or no editor can be started.
+    pub fn open_file(&self) -> Result<(), String> {
+        let Some(file) = self.file() else {
+            return Err(
+                "this platform has no place for a config file: start the program \
+                        with --config and a file to have one"
+                    .to_owned(),
+            );
+        };
+        config::create_from_example(file)
+            .map_err(|error| format!("cannot make {}: {error}", file.display()))?;
+        open::config_file(file).map_err(|error| format!("cannot open {}: {error}", file.display()))
+    }
+
+    /// Reads the config file again, as it is now that it was saved, and
+    /// keeps what it says in place of the settings. Returns what is
+    /// different, which is for the caller to apply: asking for what changed,
+    /// as [`Setup::fonts`], [`Setup::keymap`] and [`Setup::theme`] give it.
+    ///
+    /// A file that cannot be used at all is not read: it cannot be read, is
+    /// larger than a config file is, is not UTF-8 text or is not TOML, or it
+    /// has gone. The settings stay as they are then, nothing is different,
+    /// and the one warning in [`Setup::problems`] says why. A mistake in one
+    /// setting is a warning as at the start, and the rest of the file
+    /// applies.
+    ///
+    /// What the command line asked for stays what it was: the file cannot
+    /// undo it. Where there is no config file nothing is read.
+    ///
+    /// What was found out about the fonts, the shell and the hotkey at the
+    /// start is still true of them as long as they are the same, and their
+    /// warnings are kept. Ask for the fonts when they have changed, for the
+    /// profile and then the catalog when the shell has, and for the keymap,
+    /// before asking for [`Setup::problems`].
+    pub fn reload(&mut self) -> Changes {
+        let Some(file) = self.file.clone() else {
+            return Changes::default();
+        };
+        let (settings, mut warnings) = match config::reload(&file) {
+            Ok(read) => read,
+            Err(whole) => {
+                self.warnings = self.derived_warnings(|_| true);
+                self.warnings.push(whole);
+                return Changes::default();
+            }
+        };
+        let old = std::mem::replace(&mut self.settings, settings);
+        let new = &self.settings;
+        let changes = Changes {
+            colors: old.colors != new.colors,
+            fonts: (&old.font.family, &old.font.file) != (&new.font.family, &new.font.file),
+            font_size: old.font.size != new.font.size,
+            keys: old.keys != new.keys,
+            hint_alphabet: old.hint_alphabet != new.hint_alphabet,
+            recordings: old.recordings_dir != new.recordings_dir,
+            window: old.window != new.window,
+            hotkey: old.window.global_hotkey != new.window.global_hotkey,
+            shell: old.shell != new.shell || old.profiles != new.profiles,
+            scrollback: old.scrollback != new.scrollback,
+        };
+        let carried = self.derived_warnings(|key| match key {
+            FONT_FAMILY | FONT_FILE => !changes.fonts,
+            SHELL_PROGRAM | SHELL_PROFILE => !changes.shell,
+            GLOBAL_HOTKEY => !changes.hotkey,
+            _ => false,
+        });
+        // What of the profiles cannot be started is the file's to be told
+        // at each save, as the rest of it is.
+        let on_exit = on_exit(new.shell.on_exit);
+        let own = own_profiles(&new.profiles, on_exit, &mut warnings);
+        if changes.shell {
+            // The profile that new tabs open with is worked out again from
+            // these, when it is asked for.
+            self.catalog = catalog_of(own, new.shell.detect, on_exit);
+            self.chosen = None;
+        }
+        warnings.extend(carried);
+        self.warnings = warnings;
+        changes
+    }
+
+    /// The warnings that were made here, from what turned out of the
+    /// settings and not from the file, for the keys that `keep` says to
+    /// keep.
+    fn derived_warnings(&self, keep: impl Fn(&str) -> bool) -> Vec<Warning> {
+        let derived = [
+            FONT_FAMILY,
+            FONT_FILE,
+            SHELL_PROGRAM,
+            SHELL_PROFILE,
+            GLOBAL_HOTKEY,
+        ];
+        // The file's own warnings are about a line, or are about all of it.
+        let kept = |warning: &&Warning| {
+            warning.line.is_none()
+                && derived.contains(&warning.key.as_str())
+                && keep(warning.key.as_str())
+        };
+        self.warnings.iter().filter(kept).cloned().collect()
+    }
+
     /// The grid a new window is sized for, in cells.
     pub fn grid(&self) -> Size {
         self.settings.grid
@@ -460,9 +615,52 @@ impl Setup {
         named.or_else(config::default_recordings_dir)
     }
 
-    /// The colours everything is drawn in.
+    /// What the tabs along the top of the window show.
+    pub fn tabs(&self) -> &config::Tabs {
+        &self.settings.tabs
+    }
+
+    /// The colours everything is drawn in: those of the colour scheme the
+    /// settings name, and the ones the settings set in place of the
+    /// scheme's own.
     pub fn theme(&self) -> Theme {
-        theme(&self.settings.colors)
+        colors_theme(&self.settings.colors)
+    }
+
+    /// The colours of `scheme` in place of the settings' own scheme, with
+    /// the colours that the settings set still set. This is what choosing
+    /// `scheme` makes of the window, which is what is shown while it is
+    /// only looked at.
+    pub fn theme_for(&self, scheme: &'static Scheme) -> Theme {
+        colors_theme(&self.settings.colors.with_scheme(scheme))
+    }
+
+    /// The colour scheme the settings name.
+    pub fn scheme(&self) -> &'static Scheme {
+        self.settings.colors.scheme
+    }
+
+    /// Makes `scheme`, which the user chose, the colour scheme of the
+    /// settings, and writes its name into the config file, where it is the
+    /// one that the next start reads. The rest of the file stays as it is.
+    ///
+    /// The scheme is the settings' even if the file cannot be written.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no place for a config
+    /// file or the file cannot be changed: it cannot be read or written, or
+    /// it is not TOML that can be changed with certainty.
+    pub fn keep_scheme(&mut self, scheme: &'static Scheme) -> Result<(), String> {
+        self.settings.colors.scheme = scheme;
+        let unsaved = "the scheme is in use until the program ends";
+        let Some(file) = self.file() else {
+            return Err(format!(
+                "this platform has no place for a config file; {unsaved}"
+            ));
+        };
+        config::write_color_scheme(file, scheme.name)
+            .map_err(|problem| format!("{problem}; {unsaved}"))
     }
 
     /// The fonts all text is drawn in: those of the file the settings name.
@@ -558,6 +756,18 @@ impl Setup {
         // What is not about the file comes after it, under no heading.
         told.extend(self.notices.iter().cloned());
         told
+    }
+}
+
+/// What lists the profiles `own`, and the shells and the serial ports that
+/// the machine has if `detect` says to look for them, which is for when the
+/// list is wanted and not before.
+fn catalog_of(own: Vec<Profile>, detect: bool, on_exit: profiles::OnExit) -> Catalog {
+    let shells = detect.then_some(profiles::detect as Detect);
+    let catalog = Catalog::new(own, shells, on_exit);
+    match detect {
+        true => catalog.with_ports(profiles::serial_ports),
+        false => catalog,
     }
 }
 
@@ -730,23 +940,48 @@ fn warning(key: &str, message: String) -> Warning {
     }
 }
 
+/// The colours of a colour scheme as the theme that everything is drawn in,
+/// the colours of the window around the terminal included, which follow
+/// from the scheme as they do in Tabby.
+///
+/// This is the whole of what a scheme is to the program, for whatever has
+/// a scheme of its own: a profile that names one is drawn in this.
+pub fn scheme_theme(scheme: &'static Scheme) -> Theme {
+    colors_theme(&Colors::of(scheme))
+}
+
 /// The settings' colours as the theme that everything is drawn in.
-fn theme(colors: &Colors) -> Theme {
+fn colors_theme(colors: &Colors) -> Theme {
+    let config::Resolved {
+        foreground,
+        background,
+        cursor,
+        ansi,
+        selection,
+        search_match,
+        current_match,
+        hint,
+        strip,
+        strip_text,
+        close_hover,
+        separator,
+        accent,
+    } = colors.resolve();
     let rgb = |[red, green, blue]: config::Rgb| Rgb(red, green, blue);
     Theme {
-        foreground: rgb(colors.foreground),
-        background: rgb(colors.background),
-        cursor: rgb(colors.cursor),
-        ansi: colors.ansi.map(rgb),
-        selection: rgb(colors.selection),
-        search_match: rgb(colors.search_match),
-        current_match: rgb(colors.current_match),
-        hint: rgb(colors.hint),
-        strip: rgb(colors.strip),
-        strip_text: rgb(colors.strip_text),
-        close_hover: rgb(colors.close_hover),
-        separator: rgb(colors.separator),
-        accent: rgb(colors.accent),
+        foreground: rgb(foreground),
+        background: rgb(background),
+        cursor: rgb(cursor),
+        ansi: ansi.map(rgb),
+        selection: rgb(selection),
+        search_match: rgb(search_match),
+        current_match: rgb(current_match),
+        hint: rgb(hint),
+        strip: rgb(strip),
+        strip_text: rgb(strip_text),
+        close_hover: rgb(close_hover),
+        separator: rgb(separator),
+        accent: rgb(accent),
     }
 }
 
@@ -763,6 +998,7 @@ mod tests {
     use super::super::strip::tests::{font_file, usual_fonts};
     use super::*;
     use crate::command::{Command, Direction, Mode, Motion, ScrollAmount};
+    use crate::config::schemes;
     use crate::input::{KeyPress, Outcome};
     use crate::render::{Canvas, Renderer};
 
@@ -863,10 +1099,10 @@ mod tests {
     fn without_a_config_file_the_program_is_as_it_was_before_it_read_one() {
         let mut setup = without_a_file();
         assert_eq!(setup.grid(), Size::new(100, 30));
-        assert_eq!(setup.font_px(), 16.0);
+        assert_eq!(setup.font_px(), 14.0);
         assert_eq!(setup.scrollback(), 10_000);
         assert_eq!(setup.shell(), Shell::platform_default());
-        assert_eq!(setup.theme(), Theme::default());
+        assert_eq!(setup.theme(), scheme_theme(schemes::DEFAULT));
         if let Some(usual) = usual_fonts() {
             assert!(look(&setup.fonts().unwrap()) == look(&usual));
         }
@@ -1144,7 +1380,603 @@ mod tests {
         );
         assert_eq!(setup.problems(), [about, none]);
         assert_eq!(setup.grid(), Size::new(100, 30));
-        assert_eq!(setup.theme(), Theme::default());
+        assert_eq!(setup.theme(), scheme_theme(schemes::DEFAULT));
+    }
+
+    // The file that is opened.
+
+    #[test]
+    fn the_file_is_made_from_the_example_and_handed_to_the_editor() {
+        let file = TempFile::missing("opened-made");
+        let setup = Setup::read(Args::default(), || Some(file.0.clone()));
+        assert_eq!(setup.file(), Some(file.0.as_path()));
+        assert!(!file.0.exists());
+        setup.open_file().unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), EXAMPLE);
+        assert_eq!(open::opened_files(), std::slice::from_ref(&file.0));
+    }
+
+    #[test]
+    fn a_file_that_is_there_is_handed_to_the_editor_as_it_is() {
+        let file = TempFile::holding("opened-there", "[font]\nsize = 20\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let setup = Setup::read(args, no_default);
+        setup.open_file().unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), "[font]\nsize = 20\n");
+        assert_eq!(open::opened_files(), std::slice::from_ref(&file.0));
+    }
+
+    #[test]
+    fn the_folder_of_the_file_is_made_with_it() {
+        let file = TempFile::missing("opened-folder");
+        let folder = file.0.with_extension("");
+        let in_it = folder.join("ferterm").join("config.toml");
+        let setup = Setup::read(Args::default(), || Some(in_it.clone()));
+        setup.open_file().unwrap();
+        assert_eq!(fs::read_to_string(&in_it).unwrap(), EXAMPLE);
+        assert_eq!(open::opened_files(), std::slice::from_ref(&in_it));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn there_is_nothing_to_open_where_there_is_no_place_for_the_file() {
+        let setup = without_a_file();
+        assert_eq!(setup.file(), None);
+        let said = setup.open_file().unwrap_err();
+        assert!(said.contains("no place for a config file"), "{said}");
+        assert_eq!(open::opened_files(), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn an_editor_that_cannot_be_started_is_a_message_for_the_user() {
+        let file = TempFile::missing("opened-failing");
+        let setup = Setup::read(Args::default(), || Some(file.0.clone()));
+        open::fail_next();
+        let said = setup.open_file().unwrap_err();
+        assert!(said.starts_with("cannot open "), "{said}");
+        assert!(said.contains(&file.0.display().to_string()), "{said}");
+        // The file is there for the editor the user opens it with.
+        assert!(file.0.exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_made_is_a_message_for_the_user() {
+        let file = TempFile::holding("opened-in-the-way", "");
+        // A file where the folder is to be.
+        let below = file.0.join("config.toml");
+        let setup = Setup::read(Args::default(), || Some(below.clone()));
+        let said = setup.open_file().unwrap_err();
+        assert!(said.starts_with("cannot make "), "{said}");
+        assert_eq!(open::opened_files(), [] as [PathBuf; 0]);
+    }
+
+    // The scheme that the user chose.
+
+    #[test]
+    fn a_scheme_that_is_kept_is_the_one_of_the_settings_and_is_written_to_the_file() {
+        let file = TempFile::holding(
+            "kept-scheme",
+            "# my settings\n[font]\nsize = 20\n\n[colors]\nscheme = \"Nord\"\nforeground = \"#112233\"\n",
+        );
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let mut setup = Setup::read(args, no_default);
+        assert_eq!(setup.scheme().name, "Nord");
+        let dracula = schemes::find("Dracula").unwrap();
+        setup.keep_scheme(dracula).unwrap();
+        assert!(std::ptr::eq(setup.scheme(), dracula));
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "# my settings\n[font]\nsize = 20\n\n[colors]\nscheme = \"Dracula\"\nforeground = \"#112233\"\n"
+        );
+        // What the file says is the new scheme, with what else it sets.
+        let again = Setup::read(
+            Args {
+                config: Some(file.0.clone()),
+                ..Args::default()
+            },
+            no_default,
+        );
+        assert_eq!(again.scheme().name, "Dracula");
+        assert_eq!(again.theme(), setup.theme());
+        assert_eq!(again.theme().foreground, Rgb(0x11, 0x22, 0x33));
+    }
+
+    #[test]
+    fn a_scheme_is_kept_in_a_file_that_is_not_there_yet_and_in_its_folder() {
+        let file = TempFile::missing("kept-scheme-made");
+        let folder = file.0.with_extension("");
+        let place = folder.join("ferterm").join("config.toml");
+        let mut setup = Setup::read(Args::default(), || Some(place.clone()));
+        setup
+            .keep_scheme(schemes::find("Zenburn").unwrap())
+            .unwrap();
+        let written = fs::read_to_string(&place).unwrap();
+        assert_eq!(written.trim(), "[colors]\nscheme = \"Zenburn\"");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_scheme_that_cannot_be_written_is_still_in_use_and_the_user_is_told() {
+        // No place for a file.
+        let mut setup = without_a_file();
+        let nord = schemes::find("Nord").unwrap();
+        let said = setup.keep_scheme(nord).unwrap_err();
+        assert!(said.contains("no place for a config file"), "{said}");
+        assert!(said.contains("in use until the program ends"), "{said}");
+        assert!(std::ptr::eq(setup.scheme(), nord));
+
+        // A file that is not TOML is left as it is.
+        let file = TempFile::holding("kept-scheme-broken", "[colors\nscheme = 1\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let mut setup = Setup::read(args, no_default);
+        let said = setup.keep_scheme(nord).unwrap_err();
+        assert!(said.contains("in use until the program ends"), "{said}");
+        assert!(std::ptr::eq(setup.scheme(), nord));
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "[colors\nscheme = 1\n"
+        );
+    }
+
+    #[test]
+    fn the_theme_of_another_scheme_keeps_the_colours_the_file_sets() {
+        let setup = from_text(
+            "theme-for",
+            "[colors]\nscheme = \"Nord\"\nbackground = \"#101010\"\n",
+        );
+        let dracula = schemes::find("Dracula").unwrap();
+        let theme = setup.theme_for(dracula);
+        assert_eq!(theme.background, Rgb(0x10, 0x10, 0x10));
+        assert_eq!(theme.foreground, scheme_theme(dracula).foreground);
+        assert_ne!(theme, setup.theme());
+        assert_eq!(setup.theme_for(setup.scheme()), setup.theme());
+    }
+
+    // The file read again.
+
+    /// The setup of a program started with `--config` and a file that holds
+    /// `text`, and the file, which is for the test to write again.
+    fn with_file(name: &str, text: &str) -> (Setup, TempFile) {
+        let file = TempFile::holding(name, text);
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        (Setup::read(args, no_default), file)
+    }
+
+    /// What `reload` finds different in the file when it is saved as `text`.
+    fn changed_by(was: &str, text: &str) -> Changes {
+        let (mut setup, file) = with_file("reload", was);
+        fs::write(&file.0, text).unwrap();
+        setup.reload()
+    }
+
+    #[test]
+    fn a_file_that_is_as_it_was_changes_nothing() {
+        let text = "[font]\nsize = 20\n[colors]\nscheme = \"Nord\"\n";
+        let (mut setup, _file) = with_file("reload-same", text);
+        let (theme, warnings) = (setup.theme(), setup.problems());
+        let changes = setup.reload();
+        assert_eq!(changes, Changes::default());
+        assert!(!changes.any());
+        assert_eq!((setup.theme(), setup.problems()), (theme, warnings));
+        // Nor does a file that has only changed its way of saying it.
+        assert!(
+            !changed_by(
+                text,
+                "# new\n[colors]\nscheme = 'nord'\n[font]\nsize = 20.0\n"
+            )
+            .any()
+        );
+    }
+
+    #[test]
+    fn each_setting_that_is_different_is_found_different_and_nothing_else() {
+        let none = Changes::default();
+        let cases = [
+            (
+                "[colors]\nscheme = \"Nord\"",
+                Changes {
+                    colors: true,
+                    ..none
+                },
+            ),
+            (
+                "[colors]\nbackground = \"#101010\"",
+                Changes {
+                    colors: true,
+                    ..none
+                },
+            ),
+            (
+                "[colors.ansi]\nred = \"#ff0000\"",
+                Changes {
+                    colors: true,
+                    ..none
+                },
+            ),
+            (
+                "[font]\nsize = 22",
+                Changes {
+                    font_size: true,
+                    ..none
+                },
+            ),
+            (
+                "[font]\nfamily = \"Times New Roman\"",
+                Changes {
+                    fonts: true,
+                    ..none
+                },
+            ),
+            (
+                "[font]\nfile = \"x.ttf\"",
+                Changes {
+                    fonts: true,
+                    ..none
+                },
+            ),
+            (
+                "[keys.normal]\n\"ctrl+g\" = \"quit\"",
+                Changes { keys: true, ..none },
+            ),
+            (
+                "[hints]\nalphabet = \"jkl\"",
+                Changes {
+                    hint_alphabet: true,
+                    ..none
+                },
+            ),
+            (
+                "[recordings]\ndirectory = \"somewhere\"",
+                Changes {
+                    recordings: true,
+                    ..none
+                },
+            ),
+            (
+                "[window]\nopacity = 0.8",
+                Changes {
+                    window: true,
+                    ..none
+                },
+            ),
+            (
+                "[window]\nalways_on_top = true",
+                Changes {
+                    window: true,
+                    ..none
+                },
+            ),
+            (
+                "[window]\nhide_on_focus_loss = true",
+                Changes {
+                    window: true,
+                    ..none
+                },
+            ),
+            (
+                "[window]\nglobal_hotkey = \"ctrl+`\"",
+                Changes {
+                    window: true,
+                    hotkey: true,
+                    ..none
+                },
+            ),
+            (
+                "[scrollback]\nlines = 500",
+                Changes {
+                    scrollback: true,
+                    ..none
+                },
+            ),
+            (
+                "[shell]\nprogram = \"pwsh.exe\"",
+                Changes {
+                    shell: true,
+                    ..none
+                },
+            ),
+            (
+                "[shell]\nargs = [\"-NoLogo\"]",
+                Changes {
+                    shell: true,
+                    ..none
+                },
+            ),
+        ];
+        for (text, expected) in cases {
+            let was = "# nothing set\n";
+            assert_eq!(changed_by(was, text), expected, "{text}");
+            // And back again: the same is different the other way.
+            assert_eq!(changed_by(text, was), expected, "{text}, back");
+        }
+    }
+
+    #[test]
+    fn what_the_file_says_is_what_the_setup_gives_after_it_is_read_again() {
+        let (mut setup, file) = with_file("reload-gives", "[colors]\nscheme = \"Nord\"\n");
+        assert_eq!(setup.scheme().name, "Nord");
+        fs::write(
+            &file.0,
+            "[font]\nsize = 21\n[colors]\nscheme = \"Dracula\"\nhint_alphabet = \"x\"\n\
+             [window]\nopacity = 0.5\n",
+        )
+        .unwrap();
+        let changes = setup.reload();
+        assert!(changes.colors && changes.font_size && changes.window);
+        assert_eq!(setup.scheme().name, "Dracula");
+        assert_eq!(setup.font_px(), 21.0);
+        assert_eq!(setup.window_options().opacity, 0.5);
+        assert_eq!(
+            setup.theme(),
+            scheme_theme(schemes::find("Dracula").unwrap())
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_leaves_the_settings_and_says_why() {
+        let text = "[font]\nsize = 20\n[colors]\nscheme = \"Nord\"\n";
+        let wrong = [
+            "[font\nsize = 1\n".to_owned(),
+            "size = = 1".to_owned(),
+            "x".repeat(5_000_000),
+        ];
+        for broken in wrong {
+            let (mut setup, file) = with_file("reload-broken", text);
+            let before = (setup.theme(), setup.font_px());
+            fs::write(&file.0, &broken).unwrap();
+            assert_eq!(setup.reload(), Changes::default());
+            assert_eq!((setup.theme(), setup.font_px()), before);
+            let lines = told(&setup);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            // Nothing is applied, whichever way the file cannot be used.
+            let says = |words: &str| lines[0].contains(words);
+            assert!(
+                says("not valid TOML") || says("are left as they are"),
+                "{lines:?}"
+            );
+
+            // Put right, it is read.
+            fs::write(&file.0, "[colors]\nscheme = \"Dracula\"\n").unwrap();
+            assert_eq!(
+                setup.reload(),
+                Changes {
+                    colors: true,
+                    font_size: true,
+                    ..Changes::default()
+                }
+            );
+            assert_eq!(setup.problems(), [] as [&str; 0]);
+        }
+        // A file that has gone.
+        let (mut setup, file) = with_file("reload-gone", text);
+        drop(file);
+        assert_eq!(setup.reload(), Changes::default());
+        assert_eq!(setup.scheme().name, "Nord");
+        let told = told(&setup);
+        assert!(told[0].contains("there is no file"), "{told:?}");
+    }
+
+    #[test]
+    fn what_is_wrong_in_the_file_is_told_each_time_it_is_read_and_not_when_put_right() {
+        let (mut setup, file) = with_file("reload-warns", "");
+        fs::write(&file.0, "[font]\nsize = -3\n").unwrap();
+        setup.reload();
+        let lines = told(&setup);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("line 2: font.size:"), "{lines:?}");
+        // Saved again with the mistake still there: told again.
+        fs::write(&file.0, "[font]\nsize = -3\n# more\n").unwrap();
+        setup.reload();
+        assert_eq!(told(&setup).len(), 1);
+        fs::write(&file.0, "[font]\nsize = 12\n").unwrap();
+        setup.reload();
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn what_was_found_wrong_with_the_fonts_stays_until_they_are_changed() {
+        let Some(_) = usual_fonts() else { return };
+        let (mut setup, file) = with_file(
+            "reload-fonts",
+            &format!("[font]\nfamily = \"{NO_FAMILY}\"\n"),
+        );
+        setup.fonts().unwrap();
+        assert_eq!(told(&setup).len(), 1);
+        // Something else changes: the fonts are not looked for again, and
+        // the file is still wrong about them.
+        fs::write(
+            &file.0,
+            format!("[font]\nfamily = \"{NO_FAMILY}\"\nsize = 20\n"),
+        )
+        .unwrap();
+        let changes = setup.reload();
+        assert!(!changes.fonts);
+        let told_now = told(&setup);
+        assert_eq!(told_now.len(), 1, "{told_now:?}");
+        assert!(told_now[0].contains(NO_FAMILY), "{told_now:?}");
+        // Another family: the old warning is gone, and it is looked for.
+        fs::write(&file.0, "[font]\nfamily = \"Consolas\"\n").unwrap();
+        assert!(setup.reload().fonts);
+        assert_eq!(told(&setup).len(), 0);
+        setup.fonts().unwrap();
+        assert_eq!(told(&setup).len(), 0);
+    }
+
+    #[test]
+    fn what_was_found_wrong_with_the_shell_and_the_hotkey_stays_until_they_are_changed() {
+        let text = "[shell]\nprogram = \"ferterm-no-such-program.exe\"\n\
+                    [window]\nglobal_hotkey = \"g\"\n";
+        let (mut setup, file) = with_file("reload-carried", text);
+        setup.fall_back("cannot start it".to_owned()).unwrap();
+        setup.global_hotkey();
+        assert_eq!(told(&setup).len(), 2);
+        fs::write(&file.0, format!("{text}[scrollback]\nlines = 5\n")).unwrap();
+        let changes = setup.reload();
+        assert!(changes.scrollback && !changes.shell && !changes.hotkey);
+        let told_now = told(&setup);
+        assert_eq!(told_now.len(), 2, "{told_now:?}");
+
+        // The shell is another one: that warning goes. The hotkey is
+        // another: so does that.
+        fs::write(&file.0, "[shell]\nprogram = \"cmd.exe\"\n").unwrap();
+        let changes = setup.reload();
+        assert!(changes.shell && changes.hotkey);
+        assert_eq!(told(&setup).len(), 0);
+    }
+
+    /// The text of a file with the shells of the machine not listed, and
+    /// then `text`.
+    fn no_detect(text: &str) -> String {
+        format!("[shell]\ndetect = false\n{text}")
+    }
+
+    /// A `[[profiles]]` table for a program that is called `name`.
+    fn profile_table(name: &str, program: &str) -> String {
+        format!("[[profiles]]\nname = \"{name}\"\nprogram = \"{program}\"\n")
+    }
+
+    #[test]
+    fn the_profiles_of_the_file_are_given_again_when_it_is_read_again() {
+        let was = no_detect(&profile_table("Work", "nu.exe"));
+        let (mut setup, file) = with_file("reload-profiles", &was);
+        // The session has the catalog by the time the file is saved.
+        let mut first = setup.catalog();
+        assert_eq!(first.list().len(), 1);
+        assert!(setup.catalog().list().is_empty());
+
+        let now = format!("{was}{}", profile_table("Home", "zsh.exe"));
+        fs::write(&file.0, now).unwrap();
+        let changes = setup.reload();
+        assert!(changes.shell);
+        let names: Vec<String> = setup.catalog().list().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Work", "Home"]);
+        // Nothing else of the setup is different.
+        let shell_only = Changes {
+            shell: true,
+            ..Changes::default()
+        };
+        assert_eq!(changes, shell_only);
+    }
+
+    #[test]
+    fn the_profile_that_new_tabs_open_with_follows_the_file_when_it_is_read_again() {
+        let tables = format!(
+            "{}{}",
+            profile_table("Work", "nu.exe"),
+            profile_table("Home", "zsh.exe")
+        );
+        let was = no_detect(&format!("profile = \"Work\"\n{tables}"));
+        let (mut setup, file) = with_file("reload-new-tabs", &was);
+        assert_eq!(setup.profile().name, "Work");
+        drop(setup.catalog());
+
+        let now = was.replace("profile = \"Work\"", "profile = \"Home\"");
+        fs::write(&file.0, now).unwrap();
+        assert!(setup.reload().shell);
+        // It is looked for among the profiles of the file as it is now.
+        let home = setup.profile();
+        assert_eq!(home.name, "Home");
+        assert_eq!(home.run, Profile::program("zsh.exe", vec![]).run);
+        assert_eq!(told(&setup), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_profile_that_is_named_and_not_there_is_told_until_the_shell_is_different() {
+        let was = "[shell]\ndetect = false\nprofile = \"Ghost\"\n";
+        let (mut setup, file) = with_file("reload-ghost", was);
+        let usual = setup.profile();
+        let said = told(&setup);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("no profile is called \"Ghost\""),
+            "{said:?}"
+        );
+        drop(setup.catalog());
+
+        // A save that leaves the shell as it is leaves what was found out.
+        fs::write(&file.0, format!("{was}[font]\nsize = 20\n")).unwrap();
+        let changes = setup.reload();
+        assert!(!changes.shell && changes.font_size);
+        assert_eq!(told(&setup), said);
+        assert_eq!(setup.profile(), usual);
+
+        // A save that names the profile of another name finds out again.
+        fs::write(&file.0, was.replace("Ghost", "Spirit")).unwrap();
+        assert!(setup.reload().shell);
+        let _ = setup.profile();
+        let again = told(&setup);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert!(again[0].contains("\"Spirit\""), "{again:?}");
+
+        // And a save that names none has nothing to tell.
+        fs::write(&file.0, "[shell]\ndetect = false\n").unwrap();
+        assert!(setup.reload().shell);
+        let _ = setup.profile();
+        assert_eq!(told(&setup), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_started_is_told_at_each_save() {
+        let bad = "[[profiles]]\nname = \"Bad\"\ntype = \"ssh\"\nhost = \"-oProxyCommand=x\"\n";
+        let (mut setup, file) = with_file("reload-bad-profile", &no_detect(bad));
+        assert_eq!(told(&setup).len(), 1, "{:?}", told(&setup));
+        drop(setup.catalog());
+
+        // Left as it is, it is as wrong as it was and is told once, not
+        // twice, and is not a profile.
+        fs::write(&file.0, format!("{}[font]\nsize = 20\n", no_detect(bad))).unwrap();
+        assert!(!setup.reload().shell);
+        let said = told(&setup);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("the profile is ignored"), "{said:?}");
+
+        // Mended, it is a profile and nothing is told.
+        let mended = "[[profiles]]\nname = \"Bad\"\ntype = \"ssh\"\nhost = \"example.com\"\n";
+        fs::write(&file.0, no_detect(mended)).unwrap();
+        assert!(setup.reload().shell);
+        assert_eq!(told(&setup), [] as [&str; 0]);
+        assert!(setup.catalog().find("bad").is_some());
+    }
+
+    #[test]
+    fn a_setup_without_a_file_has_nothing_to_read_again() {
+        let mut setup = without_a_file();
+        assert_eq!(setup.reload(), Changes::default());
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn what_the_command_line_asked_for_is_not_undone_by_the_file() {
+        let file = TempFile::holding("reload-args", "");
+        let args = Args {
+            config: Some(file.0.clone()),
+            shell: Some(Shell {
+                program: "cmd.exe".into(),
+                args: vec!["/q".into()],
+                cwd: None,
+                env: Vec::new(),
+            }),
+            ..Args::default()
+        };
+        let mut setup = Setup::read(args, no_default);
+        fs::write(&file.0, "[shell]\nprogram = \"pwsh.exe\"\n").unwrap();
+        let changes = setup.reload();
+        // The file's shell is a different one, but the program is the one
+        // that was asked for.
+        assert!(changes.shell);
+        assert_eq!(setup.shell().program, std::ffi::OsString::from("cmd.exe"));
     }
 
     // The example file.
@@ -1159,7 +1991,7 @@ mod tests {
         assert_eq!(setup.scrollback(), plain.scrollback());
         assert_eq!(setup.hint_alphabet(), plain.hint_alphabet());
         assert_eq!(setup.shell(), plain.shell());
-        assert_eq!(setup.theme(), Theme::default());
+        assert_eq!(setup.theme(), plain.theme());
         if let (Ok(fonts), Ok(plain)) = (setup.fonts(), plain.fonts()) {
             assert!(look(&fonts) == look(&plain));
         }
@@ -1238,7 +2070,7 @@ mod tests {
         assert_eq!(listed.count(), Command::ALL.len());
 
         // "g" and "g g" cannot both be bound. To bind "g" in normal mode,
-        // unbind what starts with it first ("g g", "g t" and "g T"), and
+        // unbind what starts with it first ("g g", "g t", "g T" and "g r"), and
         // to bind "ctrl+w v" there, unbind "ctrl+w". The unbinding is done
         // before the binding, whatever order the lines are in.
         let mut refused = from_text("example-g", "[keys.normal]\n\"g\" = \"quit\"\n");
@@ -1251,7 +2083,7 @@ mod tests {
         );
 
         let text = "[keys.normal]\n\"g\" = \"quit\"\n\"g g\" = \"unbind\"\n\
-                    \"g T\" = \"unbind\"\n\"g t\" = \"unbind\"\n";
+                    \"g T\" = \"unbind\"\n\"g t\" = \"unbind\"\n\"g r\" = \"unbind\"\n";
         let mut freed = from_text("example-g-freed", text);
         let mut keymap = freed.keymap();
         assert_eq!(told(&freed), [] as [&str; 0]);
@@ -1313,30 +2145,40 @@ mod tests {
         assert_eq!(setup.problems(), [] as [&str; 0]);
     }
 
-    /// The two lists of default colours are in two modules that cannot see
-    /// each other.
+    /// The window of a program that has been given nothing is Tabby's: its
+    /// scheme, and what Tabby makes of it for the tab bar.
     #[test]
-    fn the_default_colours_are_the_default_theme() {
-        assert_eq!(theme(&Colors::default()), Theme::default());
+    fn the_default_theme_is_tabbys() {
+        let theme = scheme_theme(schemes::DEFAULT);
+        assert_eq!(colors_theme(&Colors::default()), theme);
+        assert_eq!(theme.foreground, Rgb(0xCA, 0xCA, 0xCA));
+        assert_eq!(theme.background, Rgb(0x17, 0x17, 0x17));
+        assert_eq!(theme.cursor, Rgb(0xBB, 0xBB, 0xBB));
+        assert_eq!(theme.ansi[1], Rgb(0xFF, 0x61, 0x5A));
+        assert_eq!(theme.ansi[15], Rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(theme.strip, Rgb(0x0D, 0x0D, 0x0D));
+        assert_eq!(theme.strip_text, Rgb(0x7A, 0x7A, 0x7A));
+        assert_eq!(theme.accent, theme.ansi[4]);
     }
 
     #[test]
     fn every_colour_reaches_its_place_in_the_theme() {
         // A colour for each, which says in its red which one it is.
         let colors = Colors {
-            foreground: [1, 0, 0xF0],
-            background: [2, 0, 0xF0],
-            cursor: [3, 0, 0xF0],
-            ansi: std::array::from_fn(|index| [100 + index as u8, 0, 0xF0]),
-            selection: [4, 0, 0xF0],
-            search_match: [5, 0, 0xF0],
-            current_match: [6, 0, 0xF0],
-            hint: [12, 0, 0xF0],
-            strip: [7, 0, 0xF0],
-            strip_text: [8, 0, 0xF0],
-            close_hover: [9, 0, 0xF0],
-            separator: [10, 0, 0xF0],
-            accent: [11, 0, 0xF0],
+            foreground: Some([1, 0, 0xF0]),
+            background: Some([2, 0, 0xF0]),
+            cursor: Some([3, 0, 0xF0]),
+            ansi: std::array::from_fn(|index| Some([100 + index as u8, 0, 0xF0])),
+            selection: Some([4, 0, 0xF0]),
+            search_match: Some([5, 0, 0xF0]),
+            current_match: Some([6, 0, 0xF0]),
+            hint: Some([12, 0, 0xF0]),
+            strip: Some([7, 0, 0xF0]),
+            strip_text: Some([8, 0, 0xF0]),
+            close_hover: Some([9, 0, 0xF0]),
+            separator: Some([10, 0, 0xF0]),
+            accent: Some([11, 0, 0xF0]),
+            ..Colors::default()
         };
         let expected = Theme {
             foreground: Rgb(1, 0, 0xF0),
@@ -1353,29 +2195,72 @@ mod tests {
             separator: Rgb(10, 0, 0xF0),
             accent: Rgb(11, 0, 0xF0),
         };
-        assert_eq!(theme(&colors), expected);
+        assert_eq!(colors_theme(&colors), expected);
         // All three parts of a colour, each in its place.
         let colors = Colors {
-            cursor: [0x12, 0x34, 0x56],
+            cursor: Some([0x12, 0x34, 0x56]),
             ..Colors::default()
         };
-        assert_eq!(theme(&colors).cursor, Rgb(0x12, 0x34, 0x56));
+        assert_eq!(colors_theme(&colors).cursor, Rgb(0x12, 0x34, 0x56));
     }
 
     #[test]
     fn the_colours_of_the_file_are_the_theme() {
-        let text = "[colors]\nbackground = \"#102030\"\naccent = \"#FF8000\"\n\
+        let text = "[colors]\ncursor = \"#102030\"\naccent = \"#FF8000\"\n\
                     [colors.ansi]\nbright_blue = \"#0000FF\"\n";
         let theme = from_text("colours", text).theme();
-        let mut ansi = Theme::default().ansi;
+        let tabby = scheme_theme(schemes::DEFAULT);
+        let mut ansi = tabby.ansi;
         ansi[12] = Rgb(0, 0, 0xFF);
         let expected = Theme {
-            background: Rgb(0x10, 0x20, 0x30),
+            cursor: Rgb(0x10, 0x20, 0x30),
             accent: Rgb(0xFF, 0x80, 0),
             ansi,
-            ..Theme::default()
+            ..tabby
         };
         assert_eq!(theme, expected);
+    }
+
+    #[test]
+    fn the_scheme_of_the_file_is_the_theme_and_the_colours_it_sets_are_still_its_own() {
+        let text = "[colors]\nscheme = \"dracula\"\ncursor = \"#102030\"\n";
+        let setup = from_text("scheme", text);
+        assert_eq!(setup.scheme().name, "Dracula");
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+        let dracula = schemes::find("Dracula").unwrap();
+        let theme = setup.theme();
+        assert_eq!(theme.background, Rgb(0x28, 0x2A, 0x36));
+        assert_eq!(theme.foreground, Rgb(0xF8, 0xF8, 0xF2));
+        assert_eq!(theme.cursor, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(
+            theme,
+            Theme {
+                cursor: Rgb(0x10, 0x20, 0x30),
+                ..scheme_theme(dracula)
+            }
+        );
+    }
+
+    #[test]
+    fn another_scheme_is_shown_with_what_the_file_sets_and_without_its_own_scheme() {
+        let setup = from_text(
+            "preview",
+            "[colors]\nscheme = \"nord\"\ncursor = \"#102030\"\n",
+        );
+        let gruvbox = schemes::find("Gruvbox Dark").unwrap();
+        let shown = setup.theme_for(gruvbox);
+        assert_eq!(shown.cursor, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(shown.background, scheme_theme(gruvbox).background);
+        assert_ne!(shown, setup.theme());
+        // What the scheme of the settings gives, it gives back.
+        assert_eq!(setup.theme_for(setup.scheme()), setup.theme());
+    }
+
+    #[test]
+    fn a_scheme_without_a_selection_colour_still_has_one_to_show() {
+        let theme = scheme_theme(schemes::DEFAULT);
+        assert_eq!(theme.selection, Rgb(0x8F, 0x8F, 0x8F));
+        assert_ne!(theme.selection, theme.background);
     }
 
     #[test]

@@ -989,7 +989,7 @@ fn lines_that_meet_are_joined() {
 
     // A cross without a gap in it, from edge to edge both ways.
     let (x, y) = cross_at(&frame);
-    assert_eq!((x, y), (8 + 20 * 9 + 4, 38 + 4 * 19 + 9));
+    assert_eq!((x, y), (15 + 20 * 9 + 4, 53 + 4 * 19 + 9));
     assert!(all(&area(&frame, 0..frame.width, y..y + 1), line_color()));
     assert!(all(&area(&frame, x..x + 1, below_strip), line_color()));
     let outside = around(&frame, &QUARTERS);
@@ -1321,10 +1321,10 @@ fn a_zoomed_pane_has_a_line_in_the_accent_round_the_grid_and_it_goes_with_the_zo
     assert!(scene_is_stale(&frame, &tiles, &[]));
     draw_scene(&mut frame, &mut tiles, &[]);
     assert!(!scene_is_stale(&frame, &tiles, &[]));
-    // The cells are 8 pixels from the left and 38 from the top, and end 377
-    // from the left and 209 from the top. The line is in the middle of
+    // The cells are 15 pixels from the left and 53 from the top, and end 384
+    // from the left and 224 from the top. The line is in the middle of
     // the space on each side.
-    let (left, right, top, bottom) = (4, 380, 35, 210);
+    let (left, right, top, bottom) = (7, 391, 45, 231);
     assert!(all(&area(&frame, left..right + 1, top..top + 1), accent()));
     assert!(all(
         &area(&frame, left..right + 1, bottom..bottom + 1),
@@ -1409,7 +1409,7 @@ fn a_pane_that_takes_what_is_typed_has_a_line_round_the_grid_only_where_it_is_at
     // Its bottom and its right, and not its top or left side, which are the
     // lines of the cross and not the edge of the grid.
     let (x, y) = cross_at(&frame);
-    let (right, bottom) = (380, 210);
+    let (right, bottom) = (391, 231);
     assert!(all(
         &area(&frame, x..right + 1, bottom..bottom + 1),
         accent()
@@ -1420,8 +1420,8 @@ fn a_pane_that_takes_what_is_typed_has_a_line_round_the_grid_only_where_it_is_at
     ));
     // Nothing on the sides of the grid that the pane is not at, apart from
     // the lines that go through the space there to the window's edge.
-    assert!(none(&area(&frame, x + 1..right + 1, 35..36), accent()));
-    assert!(none(&area(&frame, 4..5, y + 1..bottom + 1), accent()));
+    assert!(none(&area(&frame, x + 1..right + 1, 45..46), accent()));
+    assert!(none(&area(&frame, 7..8, y + 1..bottom + 1), accent()));
 }
 
 #[test]

@@ -38,7 +38,7 @@ file = ""
 # The size of the text, in pixels on a display at 100% scale: a number from
 # 6 to 72. The commands that change the size stay within the same limits,
 # and reset_font_size returns to this one.
-size = 16
+size = 14
 
 [window]
 # How many characters wide a new window is: a whole number from 20 to 1000.
@@ -242,54 +242,92 @@ alphabet = "asdfghjklqwertyuiopzxcvbnm"
 #                    ~/.local/share/ferterm/recordings when that is not set
 directory = ""
 
-# Each of these is a colour written as "#RRGGBB": two hexadecimal digits
-# each for red, green and blue.
+[tabs]
+# Whether each tab shows its number before its title, the number that
+# go_to_tab_1 to go_to_tab_10 go to it by: true or false.
+show_index = true
+# Whether the tab under the pointer shows a button at its right end that
+# closes it: true or false. The tab can be closed by the middle button and
+# by close_tab all the same.
+close_button = true
+
+# The colours of the terminal and of the window around it.
+#
+# They come from a colour scheme, which gives the text, what lies behind it,
+# the cursor, the selection and the sixteen colours that programs ask for
+# by number. FerTerm works out the colours of the window from those, as
+# Tabby does: the strip, its text, the lines between panes, and the colours
+# that mark what a search or hint mode found. Every other key below sets one
+# colour in place of the scheme's own, and a colour that is not set is the
+# scheme's, which is why they are all commented out: take the # off a line
+# to set it, and put it back to have the scheme's again. They show the
+# colours of the scheme set below, the default. Each of them is a colour
+# written as "#RRGGBB": two hexadecimal digits each for red, green and blue.
+#
+# The scheme is changed while FerTerm runs with the command
+# choose_color_scheme, which shows the colours of each as it is moved to.
 [colors]
+# The colour scheme: the name of a colour scheme, in capitals or not. A name
+# that is none of them is a warning, and the default is used. The schemes:
+#
+#   Tabby Default, Tabby Default Light, Campbell, Atom One Dark, Atom One
+#   Light, Ayu, Ayu Light, Ayu Mirage, Catppuccin Latte, Catppuccin Mocha,
+#   Cobalt2, Dracula, Everforest Dark Hard, GitHub Dark Default, GitHub
+#   Light Default, Gruvbox Dark, Gruvbox Light, Kanagawa Wave, Light Owl,
+#   Material, Monokai Classic, Monokai Remastered, Night Owl, Nightfox,
+#   Nord, One Half Dark, One Half Light, Rose Pine, Snazzy, Solarized
+#   Dark, Solarized Light, TokyoNight, TokyoNight Day, TokyoNight Storm,
+#   Tomorrow, Tomorrow Night, Ubuntu, Zenburn.
+scheme = "Tabby Default"
 # Text that asks for no colour of its own.
-foreground = "#CCCCCC"
+# foreground = "#CACACA"
 # What lies behind text that asks for no background of its own.
-background = "#0C0C0C"
+# background = "#171717"
 # The cursor.
-cursor = "#FFFFFF"
-# What selected text is tinted with.
-selection = "#2C54A4"
+# cursor = "#BBBBBB"
+# What selected text is tinted with: what lies behind it is brought halfway
+# to this. For a scheme that says nothing of its selection, as the default
+# does, it is what Tabby's terminal shows: a grey that is not quite opaque,
+# laid over the background.
+# selection = "#8F8F8F"
 # What lies behind text that a search found.
-search_match = "#C19C00"
+# search_match = "#EBD99C"
 # The same for the one match the search is at.
-current_match = "#FF9E3B"
+# current_match = "#F58C80"
 # What lies behind the labels of hint_copy and hint_open, and what the text
 # they label is tinted with.
-hint = "#E879C5"
+# hint = "#E86AFF"
 # The strip along the top of the window, behind its tabs and its buttons.
-strip = "#1A1A1A"
+# strip = "#0D0D0D"
 # The titles in the strip and the icons of its buttons.
-strip_text = "#A6A6A6"
+# strip_text = "#7A7A7A"
 # What lies behind the close button while the pointer is on it.
-close_hover = "#C42B1C"
+# close_hover = "#FF615A"
 # The lines between the panes of a window and between its tabs.
-separator = "#3A3A3A"
+# separator = "#252525"
 # What marks the pane and the tab that the keyboard is in.
-accent = "#4C9AE8"
+# accent = "#5DA9F6"
 
 # The sixteen colours that programs ask for by number: eight colours, then
-# the bright variant of each. Each is a colour written as "#RRGGBB".
+# the bright variant of each. Each is a colour written as "#RRGGBB", and
+# each is the scheme's unless it is set here.
 [colors.ansi]
-black = "#0C0C0C"           # 0
-red = "#C50F1F"             # 1
-green = "#13A10E"           # 2
-yellow = "#C19C00"          # 3
-blue = "#0037DA"            # 4
-magenta = "#881798"         # 5
-cyan = "#3A96DD"            # 6
-white = "#CCCCCC"           # 7
-bright_black = "#767676"    # 8
-bright_red = "#E74856"      # 9
-bright_green = "#16C60C"    # 10
-bright_yellow = "#F9F1A5"   # 11
-bright_blue = "#3B78FF"     # 12
-bright_magenta = "#B4009E"  # 13
-bright_cyan = "#61D6D6"     # 14
-bright_white = "#F2F2F2"    # 15
+# black = "#000000"           # 0
+# red = "#FF615A"             # 1
+# green = "#B1E969"           # 2
+# yellow = "#EBD99C"          # 3
+# blue = "#5DA9F6"            # 4
+# magenta = "#E86AFF"         # 5
+# cyan = "#82FFF7"            # 6
+# white = "#DEDACF"           # 7
+# bright_black = "#313131"    # 8
+# bright_red = "#F58C80"      # 9
+# bright_green = "#DDF88F"    # 10
+# bright_yellow = "#EEE5B2"   # 11
+# bright_blue = "#A5C7FF"     # 12
+# bright_magenta = "#DDAAFF"  # 13
+# bright_cyan = "#B7FFF9"     # 14
+# bright_white = "#FFFFFF"    # 15
 
 # Key bindings.
 #
@@ -317,10 +355,10 @@ bright_white = "#F2F2F2"    # 15
 # A sequence cannot be bound while it is the start of another binding, or
 # another binding is the start of it: "g" and "g g" cannot both be bound,
 # as FerTerm would not know whether to wait for the second g. To bind "g"
-# in normal mode, unbind what starts with it first ("g g", "g t" and
-# "g T"), and to bind "ctrl+w v" there, unbind "ctrl+w". All the unbinding
-# in a file is done before any of the binding, whatever order the lines
-# are in.
+# in normal mode, unbind what starts with it first ("g g", "g t", "g T"
+# and "g r"), and to bind "ctrl+w v" there, unbind "ctrl+w". All the
+# unbinding in a file is done before any of the binding, whatever order
+# the lines are in.
 #
 # The commands:
 #
@@ -342,10 +380,15 @@ bright_white = "#F2F2F2"    # 15
 #   equalize_panes toggle_broadcast
 #   close_pane
 #   new_tab next_tab previous_tab close_tab
+#   rename_tab set_tab_color move_tab_left move_tab_right
+#   go_to_tab_1 go_to_tab_2 go_to_tab_3 go_to_tab_4 go_to_tab_5
+#   go_to_tab_6 go_to_tab_7 go_to_tab_8 go_to_tab_9 go_to_tab_10
+#   toggle_last_tab close_other_tabs
+#   close_tabs_to_the_right close_tabs_to_the_left tab_menu
 #   choose_profile duplicate_tab restart_pane
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
-#   command_palette
+#   command_palette choose_color_scheme open_settings
 #   quit
 #
 # command_palette lists them all, each with what it does and the keys it has
@@ -439,6 +482,49 @@ bright_white = "#F2F2F2"    # 15
 # unbound in [keys.insert], as "ctrl+w" is in the example there, is the
 # shell's again, and still opens or closes a tab from normal mode.
 #
+# next_tab and previous_tab are also on ctrl+tab and ctrl+shift+tab in
+# every mode, as in a browser, and wrap around at the ends of the row.
+#
+# go_to_tab_1 to go_to_tab_10 show the tab at that place, counted from 1 at
+# the left, and do nothing where there are fewer tabs. They are on alt+1 to
+# alt+9 and alt+0 in every mode, so in insert mode those keys do not reach
+# the shell. toggle_last_tab shows the tab that was shown before this one,
+# and the one before that when it is run again; a tab that has been closed
+# is forgotten. It has no key.
+#
+# move_tab_left and move_tab_right move the tab that is shown one place
+# along the row, and stop at its ends. The tab stays shown. They are on
+# ctrl+shift+pageup and ctrl+shift+pagedown in every mode. Dragging a tab
+# along the strip with the mouse moves it the same way, one place each time
+# the pointer passes the middle of the next tab.
+#
+# rename_tab asks for a name for the tab that is shown, in a line over the
+# bottom row of its pane, which starts with the name the tab has: Enter
+# gives the tab the name, an empty name gives it the title of its shell
+# again, Escape leaves it as it was, and ctrl+u empties the line. It is on
+# g r in normal mode, and a double click on a tab asks for it as well. A
+# tab that is not named is called what its shell calls it, as it changes.
+#
+# set_tab_color lists the colours a tab can have, No colour, Blue, Green,
+# Orange, Purple, Red and Yellow, to choose one for the tab that is shown.
+# The tab gets a bar of the colour along its bottom, and while it is shown
+# a fifth of the colour is mixed into its background. It has no key. A tab
+# that is opened with a profile that has a tab_color starts with that
+# colour.
+#
+# close_other_tabs, close_tabs_to_the_right and close_tabs_to_the_left
+# close the tabs that are not the one shown, or those on that side of it,
+# with every pane in them. The one shown stays shown. They have no keys.
+#
+# tab_menu lists what can be done to the tab that is shown: rename it,
+# colour it, move it left or right, duplicate it, split its pane on any
+# side, close it, close the other tabs, those to the right of it or those to
+# the left of it. Choosing an entry runs its command, as in
+# command_palette. It has no key, and a click with the right button on a
+# tab opens it, after showing that tab. A click with the middle button on a
+# tab closes it, and so does a click on the cross that is on the tab under
+# the pointer.
+#
 # choose_profile lists the profiles there are, to choose one by typing and
 # open a tab with it, as a command is chosen from command_palette: those of
 # [[profiles]] first, and then the shells that FerTerm finds on this
@@ -475,6 +561,22 @@ bright_white = "#F2F2F2"    # 15
 # new_window starts FerTerm again, with the config file this one was
 # started with, in a window of its own that does not depend on this one: it
 # goes on when this one is closed. It is on ctrl+shift+n in every mode.
+#
+# choose_color_scheme lists the colour schemes, with the one in use selected.
+# The whole window is shown in each scheme as the selection moves over it, or
+# as you type to narrow the list. Enter keeps the one that is selected, and
+# writes its name to scheme under [colors] in this file, leaving the rest of
+# the file as it is; Escape puts the window back as it was. It has no keys: it
+# is found with command_palette.
+#
+# open_settings opens this file in your editor, and makes it from this
+# example first, with its folder, if there is none. The editor is the
+# program that the system has set up for files called .toml, and Notepad
+# where there is none. It is on ctrl+, in every mode. FerTerm reads the
+# file again each time it is saved. The colours, the font, the window and
+# the key bindings are applied at once; the shell and the scrollback are
+# what the panes opened from then on start with. A file that is not valid
+# TOML is not applied at all, and the window says so until it is put right.
 #
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the
