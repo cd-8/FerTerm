@@ -87,6 +87,7 @@
 //! for it: how a recording of it ended. It is shown over the pane with the
 //! focus, whichever pane it is about.
 
+mod profiles;
 mod recording;
 mod window;
 
@@ -107,6 +108,7 @@ use crate::clipboard;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
 use crate::config;
 use crate::input::{KeyPress, Keymap, Outcome};
+use crate::profiles::Catalog;
 
 pub use self::window::WindowRequest;
 
@@ -154,6 +156,8 @@ pub struct Session {
     hint_alphabet: String,
     /// The folder that recordings are made in.
     recordings: Recordings,
+    /// The profiles that a tab can be opened with.
+    catalog: Catalog,
     /// The lines of the notice that is up. None when there is no notice.
     notice: Vec<String>,
     /// What the window shows over the focused pane, as last worked out.
@@ -209,6 +213,7 @@ impl Session {
             modal: None,
             hint_alphabet: hint_alphabet.to_owned(),
             recordings,
+            catalog: Catalog::default(),
             notice: Vec::new(),
             overlay: Overlay::default(),
             overlay_stale: false,
@@ -286,10 +291,16 @@ impl Session {
         // have lost Shift, which the shell is owed.
         pane.send_key(key, mods);
         // A key can close a pane that plays a recording, and most keys
-        // change what such a pane is called.
-        if pane.has_ended() {
-            let id = pane.id();
+        // change what such a pane is called. One can also start the program
+        // of a pane again, which may not be possible.
+        let (ended, id) = (pane.has_ended(), pane.id());
+        let mut news = Vec::new();
+        pane.take_news(&mut news);
+        if ended {
             self.change(|tabs, _| tabs.close(id));
+        }
+        if !news.is_empty() {
+            self.notify(news);
         }
         self.titles_stale = true;
     }
@@ -362,7 +373,7 @@ impl Session {
             Command::ToggleRecording => self.toggle_recording(),
             Command::PlayRecording => self.choose_recording(),
 
-            Command::Split(direction) => self.change(|tabs, new| tabs.split(direction, new)),
+            Command::Split(direction) => self.split(direction),
             Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
             Command::ClosePane => self.change(|tabs, _| {
                 let focused = tabs.focused();
@@ -373,6 +384,9 @@ impl Session {
             Command::NextTab => self.change(|tabs, _| tabs.next_tab()),
             Command::PreviousTab => self.change(|tabs, _| tabs.previous_tab()),
             Command::CloseTab => self.change(|tabs, _| tabs.close_tab()),
+            Command::ChooseProfile => self.choose_profile(),
+            Command::DuplicateTab => self.duplicate_tab(),
+            Command::RestartPane => self.restart_pane(),
 
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
@@ -756,7 +770,9 @@ impl Session {
                 true
             }
             Err(why) => {
+                // A release build has no console to say it on.
                 eprintln!("ferterm: {why}");
+                self.notify(vec![why]);
                 false
             }
         }
@@ -862,6 +878,15 @@ impl Session {
             modal::Outcome::Play(file) => {
                 self.modal = None;
                 self.play(&file);
+            }
+            modal::Outcome::Launch(profile) => {
+                self.modal = None;
+                self.launch(&profile);
+            }
+            modal::Outcome::Connect(ssh) => {
+                self.modal = None;
+                let profile = self.catalog.connect(ssh);
+                self.launch(&profile);
             }
         }
         // Whatever it was, the modal may show something else now.
@@ -2417,6 +2442,13 @@ mod tests {
         shells.fail();
         for command in [Left, Down, Up, Right].map(Command::Split) {
             session.execute(command);
+            // The user is told why, where the window has no console.
+            let told = session.overlay().notice.join(" ");
+            assert!(
+                told.starts_with("cannot start a shell"),
+                "{command:?}: {told}"
+            );
+            session.drop_notice();
             let after = (drawn(&mut session), session.overlay().clone());
             assert_eq!(after, before, "{command:?}");
             assert_eq!(focused(&mut session), Some(0), "{command:?}");

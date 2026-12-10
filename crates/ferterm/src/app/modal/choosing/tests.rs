@@ -235,13 +235,14 @@ fn what_is_typed_lists_the_commands_it_is_found_in_and_sets_apart_where() {
     // Those with it in their names first, the shorter names before the
     // longer, and then those that only do something with it.
     assert_eq!(
-        rows(&overlay)[..6],
+        rows(&overlay)[..7],
         [
             ":tab".to_owned(),
             row("new_tab", "ctrl+t", "Open a new tab"),
             row("next_tab", "g t", "Switch to the next tab"),
             row("close_tab", "ctrl+w", "Close the tab and every pane in it"),
             row("previous_tab", "g T", "Switch to the previous tab"),
+            row("duplicate_tab", "ctrl+shift+d", "Open a tab like this one"),
             row("quit", "Z Z", "Close every tab and exit"),
         ]
     );
@@ -260,7 +261,7 @@ fn what_is_typed_lists_the_commands_it_is_found_in_and_sets_apart_where() {
     // In `quit` it is found in what the command does: `Close every tab`.
     let description = 1 + NAME + 2 + KEYS + 2;
     assert_eq!(
-        found(5),
+        found(6),
         [description + 12, description + 13, description + 14]
     );
 

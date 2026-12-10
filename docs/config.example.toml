@@ -332,6 +332,7 @@ bright_white = "#F2F2F2"    # 15
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
 #   close_pane
 #   new_tab next_tab previous_tab close_tab
+#   choose_profile duplicate_tab restart_pane
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
 #   command_palette
@@ -344,9 +345,11 @@ bright_white = "#F2F2F2"    # 15
 #
 # split_left, split_down, split_up and split_right divide the pane the
 # keyboard is in and start a shell in the new half, which is the one on
-# that side. They are on ctrl+shift+h, j, k and l in every mode. A file
-# that says split_horizontal or split_vertical, as split_down and
-# split_right were called before, is read as it was meant.
+# that side. They are on ctrl+shift+h, j, k and l in every mode. The new
+# half starts what the pane runs, which is its profile, in the directory
+# the pane was started in. A file that says split_horizontal or
+# split_vertical, as split_down and split_right were called before, is read
+# as it was meant.
 #
 # focus_pane_left, focus_pane_down, focus_pane_up and focus_pane_right take
 # the keyboard to the pane on that side. They are on alt+h, j, k and l in
@@ -364,6 +367,27 @@ bright_white = "#F2F2F2"    # 15
 # the cursor, and at many ctrl+t swaps two characters. A key that is
 # unbound in [keys.insert], as "ctrl+w" is in the example there, is the
 # shell's again, and still opens or closes a tab from normal mode.
+#
+# choose_profile lists the profiles there are, to choose one by typing and
+# open a tab with it, as a command is chosen from command_palette: those of
+# [[profiles]] first, and then the shells that FerTerm finds on this
+# machine (unless [shell] detect is false), each with what it runs. What is
+# typed that reads as [user@]host[:port] or as ssh://user@host:port is
+# offered as well, first, as "Connect to user@host:port", and Enter on it
+# opens a tab that runs ssh to there. A host that is a word alone, build or
+# example.com, is offered that way only while no profile is listed for it.
+# choose_profile is on ctrl+shift+t and on ctrl+shift+e in every mode.
+#
+# duplicate_tab opens a tab with the profile of the pane the keyboard is
+# in, in the directory that pane was started in. It is on ctrl+shift+d in
+# every mode. A pane that plays a recording has no profile, and its
+# duplicate has the shell that new tabs have.
+#
+# restart_pane starts the program of the pane the keyboard is in again, in
+# that pane, whether the program has ended or not. What the pane shows stays
+# above it, and so does its scrollback. It has no keys: the palette has it.
+# A pane whose program has ended and is kept (see on_exit below) is started
+# again by Enter, or by any key for an ssh profile, as it says.
 #
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the

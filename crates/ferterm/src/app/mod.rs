@@ -606,6 +606,7 @@ impl Ui {
         let recordings = Recordings::new(setup.recordings_dir());
         let alphabet = setup.hint_alphabet();
         let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
+        session.set_profiles(setup.catalog());
         let hotkey = launch
             .proxy
             .as_ref()

@@ -808,7 +808,7 @@ mod tests {
         );
         assert_eq!(
             typed(&mut keymap, Mode::Insert, "ctrl+shift+t"),
-            Outcome::Unbound
+            runs(Command::ChooseProfile)
         );
 
         assert_eq!(setup.problems(), [] as [&str; 0]);

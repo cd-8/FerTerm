@@ -213,6 +213,7 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
         "pane",
         &[
             "close_pane",
+            "restart_pane",
             "focus_pane_up",
             "focus_pane_left",
             "focus_pane_down",
@@ -304,8 +305,8 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
-    // `tab` is a word of four names. Its letters are also, in their order,
-    // in what eight other commands do: as a word in the first two of them,
+    // `tab` is a word of five names. Its letters are also, in their order,
+    // in what nine other commands do: as a word in the first three of them,
     // the one with the shorter name first, and further and further apart
     // in the rest, down to the `t` of `List`, the `a` of `command` and the
     // `b` of `by`.
@@ -316,8 +317,10 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "next_tab",
             "close_tab",
             "previous_tab",
+            "duplicate_tab",
             "quit",
             "play_recording",
+            "choose_profile",
             "split_up",
             "focus_pane_up",
             "split_down",
