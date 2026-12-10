@@ -10,6 +10,12 @@
 # file changes nothing. Keep only the lines you want to change. To use a
 # file that is somewhere else, start FerTerm with `--config <file>`.
 #
+# A folder called data next to ferterm.exe makes FerTerm portable: its file
+# is then data\config.toml, its recordings go to data\recordings, and
+# whatever else it remembers is kept in data too, so that the program and
+# all it keeps can be carried on a stick. Nothing is made for it: the
+# folder is yours to make, and removing it makes FerTerm as it was.
+#
 # The file is TOML (https://toml.io). A mistake in it never stops FerTerm
 # from starting. A table or key that FerTerm does not know is ignored, and a
 # value that a key cannot take leaves that key at its default; each gets a
