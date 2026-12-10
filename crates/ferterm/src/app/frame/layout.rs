@@ -244,6 +244,75 @@ impl Layout {
         (part.width > 0 && part.height > 0).then_some(part)
     }
 
+    /// Calls `part` with each of the lines drawn in the space around the
+    /// grid along a side of `pane` that lies on an edge of the grid: what
+    /// shows that the pane is set apart at the edges that have no separator
+    /// to carry the mark.
+    ///
+    /// A line is in the middle of the space between the grid and the edge
+    /// of the window, or the strip. It is as long as the side of the pane,
+    /// and goes half a cell further than the pane where another pane lies
+    /// beyond its end, as [`Layout::line_along`] does, so that it meets the
+    /// line of the separator there. Where the side ends at a corner of the
+    /// grid it goes on to the corner of the lines round the grid, which
+    /// those of the two sides share. A pane that has the whole grid has
+    /// all four sides, as one closed line.
+    pub fn rim(&self, pane: Area, mut part: impl FnMut(Rect)) {
+        // What is not on the grid is at no edge of it.
+        let pane = self.on_grid(pane);
+        if pane.cols == 0 || pane.rows == 0 {
+            return;
+        }
+        let (cols, rows) = self.axes();
+        let grid = self.grid_size();
+        // The lines round the grid: left and top of the first cell, right
+        // and bottom of the last, each in the middle of the space there.
+        let before = |pad: u32, thick: u32| to_place((pad + thick) / 2);
+        let after = |pad: u32, thick: u32| to_place(pad.saturating_sub(thick) / 2);
+        let (left, top) = (
+            cols.start(0) - before(self.pad_sides, cols.thick),
+            rows.start(0) - before(self.pad_top, rows.thick),
+        );
+        let (right, bottom) = (
+            cols.start(grid.cols) + after(self.pad_sides, cols.thick),
+            rows.start(grid.rows) + after(self.pad_bottom, rows.thick),
+        );
+        let (right_end, bottom_end) = (
+            right.saturating_add_unsigned(cols.thick),
+            bottom.saturating_add_unsigned(rows.thick),
+        );
+        // Along the side: as far as the pane reaches, and no further than
+        // the corners of the lines round the grid.
+        let (from, to) = cols.reach(pane.col, pane.cols);
+        let across = (from.max(left), to.min(right_end));
+        let (from, to) = rows.reach(pane.row, pane.rows);
+        let down = (from.max(top), to.min(bottom_end));
+
+        let mut edge = |at_edge: bool, rect: Rect| {
+            if at_edge && rect.width > 0 && rect.height > 0 {
+                part(rect);
+            }
+        };
+        let thick = (cols.thick, rows.thick);
+        edge(
+            pane.row == 0,
+            rect(
+                across.0,
+                top,
+                across.1,
+                top.saturating_add_unsigned(thick.1),
+            ),
+        );
+        let at_bottom = u32::from(pane.row) + u32::from(pane.rows) >= u32::from(grid.rows);
+        edge(at_bottom, rect(across.0, bottom, across.1, bottom_end));
+        edge(
+            pane.col == 0,
+            rect(left, down.0, left.saturating_add_unsigned(thick.0), down.1),
+        );
+        let at_right = u32::from(pane.col) + u32::from(pane.cols) >= u32::from(grid.cols);
+        edge(at_right, rect(right, down.0, right_end, down.1));
+    }
+
     /// Finds the cells of the grid that are in none of `areas`, and calls
     /// `gap` with the pixels of each stretch of them along a row.
     ///
@@ -832,6 +901,96 @@ mod tests {
         let huge = Area::new(u16::MAX, u16::MAX, u16::MAX, u16::MAX);
         assert_eq!(along(down, huge), None);
         assert_eq!(layout.line_along(huge, &[huge], huge), None);
+    }
+
+    /// The lines `layout` draws along the sides of `pane` at the edge of
+    /// the grid.
+    fn rim(layout: &Layout, pane: Area) -> Vec<Rect> {
+        let mut parts = Vec::new();
+        layout.rim(pane, |part| parts.push(part));
+        parts
+    }
+
+    #[test]
+    fn a_pane_with_the_whole_grid_has_a_line_round_it_in_the_space_around() {
+        // Cells start 8 pixels from the left and 38 from the top, and the
+        // grid ends 908 from the left and 608 from the top. The lines are in
+        // the middle of the 8 pixels at the sides, the 6 above and the 4
+        // below, and meet at the corners.
+        let layout = layout(916, 612);
+        let whole = Area::new(0, 0, 100, 30);
+        assert_eq!(
+            rim(&layout, whole),
+            [
+                from_to(4, 35, 912, 36),
+                from_to(4, 609, 912, 610),
+                from_to(4, 35, 5, 610),
+                from_to(911, 35, 912, 610),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_round_the_grid_is_as_thick_as_the_scale() {
+        let twice = Layout::new(1832, 1224, 2.0, Metrics::new(2.0), (18, 38));
+        assert_eq!(twice.grid_size(), Size::new(100, 30));
+        let whole = Area::new(0, 0, 100, 30);
+        assert_eq!(
+            rim(&twice, whole),
+            [
+                from_to(7, 69, 1825, 71),
+                from_to(7, 1219, 1825, 1221),
+                from_to(7, 69, 9, 1221),
+                from_to(1823, 69, 1825, 1221),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pane_has_a_line_only_along_the_sides_that_reach_the_edge_of_the_grid() {
+        let layout = layout(916, 612);
+        // The upper left quarter: its top and its left, which go on half a
+        // cell past it where the lines between the panes are.
+        let upper_left = Area::new(0, 0, 49, 15);
+        assert_eq!(
+            rim(&layout, upper_left),
+            [
+                from_to(4, 35, 8 + 49 * 9 + 5, 36),
+                from_to(4, 35, 5, 38 + 15 * 19 + 10)
+            ]
+        );
+        // The lower right one: its bottom and its right.
+        let lower_right = Area::new(50, 15, 50, 15);
+        assert_eq!(
+            rim(&layout, lower_right),
+            [
+                from_to(8 + 49 * 9 + 4, 609, 912, 610),
+                from_to(911, 38 + 14 * 19 + 9, 912, 610),
+            ]
+        );
+        // A pane in the middle has none, and one that is not on the grid
+        // none either.
+        assert_eq!(rim(&layout, Area::new(10, 5, 20, 10)), []);
+        assert_eq!(rim(&layout, Area::new(100, 0, 5, 30)), []);
+        assert_eq!(rim(&layout, Area::new(5, 5, 0, 0)), []);
+    }
+
+    #[test]
+    fn a_pane_in_the_middle_of_a_side_has_a_line_that_ends_at_the_lines_beside_it() {
+        let layout = layout(916, 612);
+        // Between two panes that have a separator each, from the middle of
+        // the cell before it to that of the cell after, and the lines
+        // along it are those of the separators.
+        let top = Area::new(30, 0, 20, 10);
+        let line = rim(&layout, top);
+        assert_eq!(line, [from_to(8 + 29 * 9 + 4, 35, 8 + 50 * 9 + 5, 36)]);
+        let beside = Area::new(29, 0, 1, 10);
+        let (lines, own) = (
+            layout.line(beside, &[beside]),
+            layout.line_along(beside, &[beside], top).unwrap(),
+        );
+        assert_eq!(lines, own);
+        assert_eq!(own.left, line[0].left);
     }
 
     #[test]

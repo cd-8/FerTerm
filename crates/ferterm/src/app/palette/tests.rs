@@ -180,6 +180,7 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
             "enter_insert",
             "enter_normal",
             "enter_visual",
+            "equalize_panes",
             "enter_visual_line",
         ],
     ),
@@ -201,6 +202,7 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
             "focus_pane_up",
             "scroll_line_up",
             "scroll_page_up",
+            "resize_pane_up",
             "scroll_half_page_up",
         ],
     ),
@@ -215,8 +217,11 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
             "close_pane",
             "restart_pane",
             "focus_pane_up",
+            "resize_pane_up",
+            "equalize_panes",
             "focus_pane_left",
             "focus_pane_down",
+            "focus_next_pane",
             "focus_pane_right",
         ],
     ),
@@ -306,10 +311,10 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
     // `tab` is a word of five names. Its letters are also, in their order,
-    // in what nine other commands do: as a word in the first three of them,
-    // the one with the shorter name first, and further and further apart
-    // in the rest, down to the `t` of `List`, the `a` of `command` and the
-    // `b` of `by`.
+    // in what twelve other commands do: as a word in the first six of
+    // them, the one with the shorter name first, and further and further
+    // apart in the rest, down to the `t` of `List`, the `a` of `command`
+    // and the `b` of `by`.
     assert_eq!(
         listed("tab"),
         [
@@ -320,7 +325,10 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "duplicate_tab",
             "quit",
             "play_recording",
+            "equalize_panes",
             "choose_profile",
+            "toggle_pane_zoom",
+            "toggle_broadcast",
             "split_up",
             "focus_pane_up",
             "split_down",
