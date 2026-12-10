@@ -58,6 +58,7 @@ mod view;
 
 use ferterm_core::{Key, Mods, Point, Span, Terminal};
 
+pub use self::motion::{position, text_line};
 pub use self::search::Direction;
 use self::search::Search;
 pub use self::view::{Scroll, View};
@@ -406,7 +407,7 @@ fn shell_cursor(terminal: &Terminal) -> Point {
 /// is the one `Terminal::text` reads it as: the first cell held if its line
 /// has left from the front, the last if its line is past the end, and
 /// otherwise the nearest cell on its line.
-fn within_reach(point: Point, terminal: &Terminal) -> Point {
+pub fn within_reach(point: Point, terminal: &Terminal) -> Point {
     let held = terminal.lines();
     let last_col = terminal.size().cols - 1;
     if point.line < held.start {

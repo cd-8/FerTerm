@@ -21,6 +21,9 @@
 //!   nothing of shells.
 //! - `session`: the modes, the key bindings and what every command does to
 //!   the tabs, the panes and the keyboard.
+//! - `mouse`: what the mouse does in the panes that can be worked out
+//!   alone: the text a press and a drag mark, how the wheel turns into
+//!   steps, and what a program has asked of the mouse.
 //! - `normal`: the cursor of normal mode, its selection and its search,
 //!   worked out from one terminal alone.
 //! - `hints`: what a terminal shows that a user may want to pick, the
@@ -112,6 +115,7 @@ mod hints;
 mod keys;
 mod line;
 mod modal;
+mod mouse;
 mod normal;
 mod palette;
 mod pane;
