@@ -251,6 +251,37 @@ show_index = true
 # by close_tab all the same.
 close_button = true
 
+# What the mouse does in the panes, which is all the mouse does there that a
+# program does not ask for itself: a program that has asked to be told of the
+# mouse, as vim, htop, tmux and mc do, is sent it, and only while Shift is
+# held does the mouse select, as it always does for any other program.
+#
+# The wheel scrolls the pane under the pointer, three lines to a step, or a
+# page with Shift held. In a program on the alternate screen that did not ask
+# for the mouse, it sends it the arrow keys that go up and down instead.
+# Pressing and dragging selects characters, a double click a word, a triple
+# click a line, and Shift with a click moves the end of the selection. The
+# selection is shown as visual mode's is, but it does not change the mode:
+# typing in insert mode drops it and goes to the shell as ever, copy
+# (ctrl+shift+c) copies it, and a click that is not a drag drops it. Ctrl
+# with a click on an address that starts with http:// or https:// opens it.
+# A line between two panes is dragged to move it.
+[mouse]
+# Whether a selection that the mouse has made is put on the clipboard when
+# the button comes up: true or false.
+copy_on_select = true
+# What a click of the right button does: one of "clipboard", "paste" or
+# "off". With "clipboard" it copies the selection and drops it if there is
+# one, and pastes if there is none. With "paste" it always pastes, and with
+# "off" it does nothing.
+right_click = "clipboard"
+# Whether a click of the middle button pastes: true or false.
+middle_click_paste = false
+# The characters that end a word for a double click, as they are written one
+# after another in a string: a string. Blanks always do, whether or not they
+# are here.
+word_separators = " ()[]{}'\""
+
 # The colours of the terminal and of the window around it.
 #
 # They come from a colour scheme, which gives the text, what lies behind it,
