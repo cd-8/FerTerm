@@ -290,3 +290,61 @@ fn narrowing_cuts_a_double_width_character_in_scrollback_as_on_the_screen() {
     assert_eq!(text_in(&term.line(0)), "ab");
     assert_eq!(term.line(0)[2..], [Cell::default(); 4]);
 }
+
+#[test]
+fn the_scrollback_can_be_cleared_from_outside() {
+    let mut term = five_lines();
+    term.scroll_viewport(2);
+    term.clear_scrollback();
+    assert_eq!(lines(&term), ["four", "five"]);
+    assert_eq!(at(&term), (4, 1));
+    assert_eq!(term.lines(), 3..5);
+    assert_eq!(term.viewport_top(), 3);
+    assert_rows_are_lines(&term);
+    term.scroll_viewport(1000);
+    assert_eq!(lines(&term), ["four", "five"]);
+
+    // Output goes on as it did, with the numbers going on from where they were.
+    term.advance(b"\r\nsix");
+    assert_eq!(term.lines(), 3..6);
+    assert_eq!(lines(&term), ["five", "six"]);
+}
+
+#[test]
+fn clearing_the_scrollback_of_a_screen_that_has_none_changes_nothing() {
+    let mut term = fed(10, 2, "one\r\ntwo");
+    term.clear_scrollback();
+    assert_eq!(lines(&term), ["one", "two"]);
+    assert_eq!(term.lines(), 0..2);
+}
+
+#[test]
+fn clearing_the_scrollback_has_the_whole_viewport_drawn_again() {
+    let damaged = |term: &mut Terminal| term.take_damage().rows().collect::<Vec<_>>();
+
+    // Also when the viewport was on the live screen, which shows the same.
+    let mut term = five_lines();
+    term.take_damage();
+    term.clear_scrollback();
+    assert_eq!(damaged(&mut term), [0, 1]);
+    assert!(term.take_damage().is_empty());
+
+    let mut term = five_lines();
+    term.scroll_viewport(3);
+    term.take_damage();
+    term.clear_scrollback();
+    assert_eq!(damaged(&mut term), [0, 1]);
+}
+
+#[test]
+fn the_scrollback_can_be_cleared_while_a_full_screen_program_runs() {
+    let mut term = five_lines();
+    term.advance(b"\x1b[?1049h\x1b[Hmenu");
+    term.clear_scrollback();
+    assert_eq!(lines(&term), ["menu", ""]);
+
+    term.advance(b"\x1b[?1049l");
+    assert_eq!(lines(&term), ["four", "five"]);
+    term.scroll_viewport(1000);
+    assert_eq!(lines(&term), ["four", "five"]);
+}

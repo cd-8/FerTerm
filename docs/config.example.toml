@@ -10,6 +10,12 @@
 # file changes nothing. Keep only the lines you want to change. To use a
 # file that is somewhere else, start FerTerm with `--config <file>`.
 #
+# A folder called data next to ferterm.exe makes FerTerm portable: its file
+# is then data\config.toml, its recordings go to data\recordings, and
+# whatever else it remembers is kept in data too, so that the program and
+# all it keeps can be carried on a stick. Nothing is made for it: the
+# folder is yours to make, and removing it makes FerTerm as it was.
+#
 # The file is TOML (https://toml.io). A mistake in it never stops FerTerm
 # from starting. A table or key that FerTerm does not know is ignored, and a
 # value that a key cannot take leaves that key at its default; each gets a
@@ -39,6 +45,42 @@ size = 16
 columns = 100
 # How many lines of text tall a new window is: a whole number from 5 to 500.
 rows = 30
+# A key press that shows the window when it is hidden or behind other
+# windows, and hides it when it is in front, whichever program has the
+# keyboard: a string, written as the keys of [keys.insert] are, such as
+# "ctrl+`", "super+f12" or "ctrl+alt+t". Empty means none, and is the
+# default because a key taken in this way is taken from every other
+# program: Visual Studio Code has ctrl+` for itself, for one. A key other
+# than F1 to F12 needs ctrl+, alt+ or super+ in front of it. If another
+# program has the key already, the window says so when it opens, and there
+# is no hotkey. The window shows again where it was, on top of the others
+# and with the keyboard; if it was minimised, it is restored.
+global_hotkey = ""
+# Where the window is placed against the screen each time it is shown, and
+# when it opens: one of "none", "top", "bottom", "left" or "right". With
+# "none" it is where it was, in the size it had. With an edge it is put
+# against that edge of the screen that the pointer is on, along all of it
+# and above all other windows: a console that drops from the edge, with
+# global_hotkey to show and hide it. It leaves the room that the taskbar
+# takes.
+dock = "none"
+# How much of the screen a docked window takes across its edge: of the
+# height for "top" and "bottom", of the width for "left" and "right": a
+# number from 0.1 to 1. With 0.5 it is half. Without a dock it does
+# nothing.
+dock_size = 0.5
+# Whether the window hides itself when the keyboard is taken from it, by a
+# click on another window or by another program: true or false. With
+# global_hotkey it makes a console that goes away by itself.
+hide_on_focus_loss = false
+# Whether the window stays above all others: true or false. The command
+# toggle_always_on_top does the same while FerTerm runs. A docked window is
+# always above the others.
+always_on_top = false
+# How much of the window shows, and not of what lies behind it: a number
+# from 0.1 to 1. With 1 it is as solid as a window is. With less the system
+# blends it with what is behind, text and all.
+opacity = 1.0
 
 [scrollback]
 # How many lines that have scrolled off the top of the screen each pane
@@ -179,6 +221,7 @@ bright_white = "#F2F2F2"    # 15
 #   close_pane
 #   new_tab next_tab previous_tab close_tab
 #   increase_font_size decrease_font_size reset_font_size
+#   toggle_always_on_top toggle_fullscreen new_window
 #   command_palette
 #   quit
 #
@@ -213,6 +256,18 @@ bright_white = "#F2F2F2"    # 15
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the
 # window with its last tab.
+#
+# toggle_always_on_top keeps the window above all others, or lets them
+# cover it again. It has no keys: the palette has it, and [window] always_on_top
+# starts the window that way.
+#
+# toggle_fullscreen shows the window over the whole of its screen, without
+# the border of the system, and puts it back as it was. It is on f11 in
+# every mode, so in insert mode that key does not reach the shell.
+#
+# new_window starts FerTerm again, with the config file this one was
+# started with, in a window of its own that does not depend on this one: it
+# goes on when this one is closed. It is on ctrl+shift+n in every mode.
 #
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the

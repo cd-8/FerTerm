@@ -187,3 +187,133 @@ fn a_full_reset_leaves_the_alternate_screen_and_clears_scrollback() {
     term.scroll_viewport(10);
     assert_eq!(lines(&term), ["a", "b"]);
 }
+
+#[test]
+fn the_cursor_blinks_unless_asked_not_to() {
+    let blinking = |input: &str| fed(5, 1, input).cursor().blinking;
+    assert!(blinking(""));
+    assert!(blinking("\x1b[0 q"));
+    assert!(blinking("\x1b[ q"));
+    assert!(blinking("\x1b[1 q"));
+    assert!(!blinking("\x1b[2 q"));
+    assert!(blinking("\x1b[3 q"));
+    assert!(!blinking("\x1b[4 q"));
+    assert!(blinking("\x1b[5 q"));
+    assert!(!blinking("\x1b[6 q"));
+}
+
+#[test]
+fn the_blinking_asked_for_last_is_the_one_kept() {
+    let blinking = |input: &str| fed(5, 1, input).cursor().blinking;
+    assert!(blinking("\x1b[2 q\x1b[1 q"));
+    assert!(!blinking("\x1b[1 q\x1b[6 q"));
+    assert!(blinking("\x1b[6 q\x1b[0 q"));
+    // A request that is not understood changes nothing, and neither does one
+    // that is not of this kind.
+    assert!(!blinking("\x1b[2 q\x1b[9 q"));
+    assert!(!blinking("\x1b[2 q\x1b[1q"));
+}
+
+#[test]
+fn blinking_does_not_change_what_the_shape_is() {
+    let style = |input: &str| {
+        let cursor = fed(5, 1, input).cursor();
+        (cursor.shape, cursor.blinking)
+    };
+    assert_eq!(style("\x1b[1 q"), (CursorShape::Block, true));
+    assert_eq!(style("\x1b[2 q"), (CursorShape::Block, false));
+    assert_eq!(style("\x1b[3 q"), (CursorShape::Underline, true));
+    assert_eq!(style("\x1b[4 q"), (CursorShape::Underline, false));
+    assert_eq!(style("\x1b[5 q"), (CursorShape::Bar, true));
+    assert_eq!(style("\x1b[6 q"), (CursorShape::Bar, false));
+}
+
+#[test]
+fn a_full_reset_makes_the_cursor_blink_again() {
+    let cursor = fed(5, 1, "\x1b[6 q\x1bc").cursor();
+    assert_eq!((cursor.shape, cursor.blinking), (CursorShape::Block, true));
+}
+
+#[test]
+fn a_change_of_blinking_alone_has_the_cursor_drawn_again() {
+    let mut term = fed(5, 3, "\x1b[2;3H");
+    term.take_damage();
+    term.advance(b"\x1b[2 q");
+    assert_eq!(term.take_damage().rows().collect::<Vec<_>>(), [1]);
+    term.advance(b"\x1b[2 q");
+    assert!(term.take_damage().is_empty());
+}
+
+#[test]
+fn focus_is_reported_only_to_a_child_that_asked() {
+    let mut term = term(5, 2);
+    assert_eq!(term.encode_focus(true), b"");
+    assert_eq!(term.encode_focus(false), b"");
+
+    term.advance(b"\x1b[?1004h");
+    assert_eq!(term.encode_focus(true), b"\x1b[I");
+    assert_eq!(term.encode_focus(false), b"\x1b[O");
+
+    term.advance(b"\x1b[?1004l");
+    assert_eq!(term.encode_focus(true), b"");
+    assert_eq!(term.encode_focus(false), b"");
+}
+
+#[test]
+fn a_full_reset_stops_the_reporting_of_focus() {
+    let mut term = fed(5, 2, "\x1b[?1004h");
+    term.advance(b"\x1bc");
+    assert_eq!(term.encode_focus(true), b"");
+}
+
+#[test]
+fn asking_for_focus_prints_nothing_and_is_not_answered() {
+    let mut term = fed(5, 2, "a\x1b[?1004h");
+    assert_eq!(lines(&term), ["a", ""]);
+    assert_eq!(term.take_replies(), b"");
+}
+
+#[test]
+fn the_alternate_screen_can_be_told_from_the_main_one() {
+    let mut term = term(5, 2);
+    assert!(!term.is_alternate_screen());
+    for (on, off) in [
+        ("47", "47"),
+        ("1047", "1047"),
+        ("1049", "1049"),
+        ("47", "1049"),
+    ] {
+        term.advance(format!("\x1b[?{on}h").as_bytes());
+        assert!(term.is_alternate_screen(), "{on}");
+        term.advance(format!("\x1b[?{off}l").as_bytes());
+        assert!(!term.is_alternate_screen(), "{off}");
+    }
+}
+
+#[test]
+fn a_full_reset_leaves_the_alternate_screen_for_the_main_one() {
+    let mut term = fed(5, 2, "\x1b[?1049h");
+    term.advance(b"\x1bc");
+    assert!(!term.is_alternate_screen());
+}
+
+#[test]
+fn the_wheel_stands_in_for_the_arrows_unless_the_program_says_not() {
+    let mut term = term(5, 2);
+    assert!(term.alternate_scroll());
+    term.advance(b"\x1b[?1007l");
+    assert!(!term.alternate_scroll());
+    term.advance(b"\x1b[?1007h");
+    assert!(term.alternate_scroll());
+
+    // It is a mode of its own, which neither the screen nor the mouse touch.
+    term.advance(b"\x1b[?1007l\x1b[?1049h\x1b[?1000h\x1b[?1000l\x1b[?1049l");
+    assert!(!term.alternate_scroll());
+}
+
+#[test]
+fn a_full_reset_gives_the_wheel_back_to_the_arrows() {
+    let mut term = fed(5, 2, "\x1b[?1007l");
+    term.advance(b"\x1bc");
+    assert!(term.alternate_scroll());
+}

@@ -366,11 +366,15 @@ fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
     if overlay.prompt.is_some() {
         return None;
     }
+    // The overlay's cursor blinks as the shell's does, so that one put where
+    // the other is changes nothing.
+    let blinking = terminal.cursor().blinking;
     let block = |(col, row)| Cursor {
         col,
         row,
         visible: true,
         shape: CursorShape::Block,
+        blinking,
     };
     let shell = || Some(terminal.cursor()).filter(|cursor| cursor.visible);
     overlay.cursor.map(block).or_else(shell)

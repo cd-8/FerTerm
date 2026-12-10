@@ -1,6 +1,7 @@
 //! Tests of the terminal through its public interface: feed bytes, check the
 //! grid.
 
+mod bell;
 mod damage;
 mod editing;
 mod erase;
@@ -8,8 +9,10 @@ mod history;
 mod input;
 mod lines;
 mod modes;
+mod mouse;
 mod movement;
 mod printing;
+mod progress;
 mod replies;
 mod resize;
 mod robustness;
@@ -18,6 +21,7 @@ mod scrolling;
 mod search;
 mod sgr;
 mod text;
+mod working_directory;
 
 use crate::{Attrs, Cell, Damage, Point, Size, Span, Terminal};
 

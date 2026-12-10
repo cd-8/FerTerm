@@ -7,7 +7,7 @@ use ferterm_core::Size;
 use super::*;
 use crate::command::{Direction, Motion};
 use crate::config::layout::tests::every_key;
-use crate::config::settings::{Colors, Font, Shell, Tabs};
+use crate::config::settings::{Colors, Dock, Font, Shell, Tabs, Window};
 
 /// The settings of a text that must read without a warning.
 fn settings(text: &str) -> Settings {
@@ -77,6 +77,12 @@ size = 13.5
 [window]
 columns = 120
 rows = 40
+global_hotkey = "ctrl+`"
+dock = "top"
+dock_size = 0.4
+hide_on_focus_loss = true
+always_on_top = true
+opacity = 0.8
 
 [scrollback]
 lines = 2000
@@ -146,6 +152,14 @@ fn every_key_is_applied() {
             size: 13.5,
         },
         grid: Size::new(120, 40),
+        window: Window {
+            global_hotkey: Some("ctrl+`".to_owned()),
+            dock: Dock::Top,
+            dock_size: 0.4,
+            hide_on_focus_loss: true,
+            always_on_top: true,
+            opacity: 0.8,
+        },
         scrollback: 2000,
         shell: Shell {
             program: Some("pwsh.exe".to_owned()),
@@ -412,6 +426,91 @@ fn a_grid_is_whole_numbers_within_their_limits() {
 }
 
 #[test]
+fn a_window_is_docked_to_the_edge_that_is_named() {
+    for (written, dock) in [
+        ("none", Dock::None),
+        ("top", Dock::Top),
+        ("bottom", Dock::Bottom),
+        ("left", Dock::Left),
+        ("right", Dock::Right),
+    ] {
+        let read = settings(&format!("[window]\ndock = \"{written}\"\n"));
+        assert_eq!(read.window.dock, dock, "{written}");
+    }
+    let expected = "expected one of \"none\", \"top\", \"bottom\", \"left\" or \"right\"";
+    for written in ["\"Top\"", "\"above\"", "\"\"", "1", "true"] {
+        assert_eq!(
+            refused(&format!("[window]\ndock = {written}\n")),
+            format!("line 2: window.dock: {expected}, found {written}; the default is used")
+        );
+    }
+}
+
+#[test]
+fn what_the_window_does_for_itself_is_true_or_false() {
+    let read = settings("[window]\nalways_on_top = true\nhide_on_focus_loss = false\n");
+    assert!(read.window.always_on_top && !read.window.hide_on_focus_loss);
+    let read = settings("[window]\nhide_on_focus_loss = true\n");
+    assert!(read.window.hide_on_focus_loss && !read.window.always_on_top);
+    for (written, found) in [
+        ("1", "1"),
+        ("\"true\"", "\"true\""),
+        ("0.5", "0.5"),
+        ("[true]", "an array"),
+    ] {
+        assert_eq!(
+            refused(&format!("[window]\nalways_on_top = {written}\n")),
+            format!(
+                "line 2: window.always_on_top: expected true or false, found {found}; the \
+                 default is used"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_window_is_see_through_and_docked_by_parts_within_their_limits() {
+    for written in ["0.1", "0.5", "1", "1.0", "0.25"] {
+        let read = settings(&format!(
+            "[window]\nopacity = {written}\ndock_size = {written}\n"
+        ));
+        let number: f32 = written.parse().unwrap();
+        assert_eq!(
+            (read.window.opacity, read.window.dock_size),
+            (number, number)
+        );
+    }
+    for written in ["0", "0.09", "1.01", "2", "-1", "\"half\""] {
+        assert_eq!(
+            refused(&format!("[window]\nopacity = {written}\n")),
+            format!(
+                "line 2: window.opacity: expected a number from 0.1 to 1, found {written}; \
+                 the default is used"
+            )
+        );
+        assert_eq!(
+            refused(&format!("[window]\ndock_size = {written}\n")),
+            format!(
+                "line 2: window.dock_size: expected a number from 0.1 to 1, found {written}; \
+                 the default is used"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_global_hotkey_is_the_text_it_is_written_as_and_empty_is_none() {
+    let read = settings("[window]\nglobal_hotkey = \"super+f12\"\n");
+    assert_eq!(read.window.global_hotkey.as_deref(), Some("super+f12"));
+    let read = settings("[window]\nglobal_hotkey = \"\"\n");
+    assert_eq!(read.window.global_hotkey, None);
+    assert_eq!(
+        refused("[window]\nglobal_hotkey = 12\n"),
+        "line 2: window.global_hotkey: expected a string, found 12; the default is used"
+    );
+}
+
+#[test]
 fn scrollback_is_a_whole_number_within_its_limits() {
     for lines in [0, 1, 10_000, 100_000] {
         let read = settings(&format!("[scrollback]\nlines = {lines}\n"));
@@ -640,10 +739,10 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         ["line 2: window.colums: unknown key, ignored; did you mean `columns`?"]
     );
     assert_eq!(
-        warnings("[window]\nopacity = 0.9\n"),
+        warnings("[window]\nborder = 3\n"),
         [
-            "line 2: window.opacity: unknown key, ignored; the known ones here are columns and \
-          rows"
+            "line 2: window.border: unknown key, ignored; the known ones here are columns, \
+          rows, global_hotkey, dock, dock_size, hide_on_focus_loss, always_on_top and opacity"
         ]
     );
     assert_eq!(

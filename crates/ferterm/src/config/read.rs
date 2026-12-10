@@ -145,10 +145,14 @@ impl<'a> Reader<'a> {
             (Takes::Count(limits, set), Value::Integer(count)) if limits.contains(count) => {
                 set(&mut self.settings, *count);
             }
+            (Takes::Flag(set), Value::Bool(flag)) => set(&mut self.settings, *flag),
+            (Takes::Choice(words, set), Value::Text(word)) => {
+                let place = words.iter().position(|choice| choice == word);
+                set(&mut self.settings, place.ok_or(item)?);
+            }
             (Takes::Color(place), Value::Text(text)) => {
                 *place(&mut self.settings.colors) = color(text).ok_or(item)?;
             }
-            (Takes::Switch(set), Value::Switch(on)) => set(&mut self.settings, *on),
             _ => return Err(item),
         }
         Ok(())
