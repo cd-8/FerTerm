@@ -979,7 +979,7 @@ fn lines_that_meet_are_joined() {
 
     // A cross without a gap in it, from edge to edge both ways.
     let (x, y) = cross_at(&frame);
-    assert_eq!((x, y), (8 + 20 * 9 + 4, 38 + 4 * 19 + 9));
+    assert_eq!((x, y), (15 + 20 * 9 + 4, 53 + 4 * 19 + 9));
     assert!(all(&area(&frame, 0..frame.width, y..y + 1), line_color()));
     assert!(all(&area(&frame, x..x + 1, below_strip), line_color()));
     let outside = around(&frame, &QUARTERS);

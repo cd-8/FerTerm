@@ -442,6 +442,8 @@ struct Ui {
     /// The window does not show the latest state and no redraw has been
     /// asked for yet.
     redraw_wanted: bool,
+    /// Whether the tabs show their numbers, as the settings say.
+    show_index: bool,
 }
 
 impl Ui {
@@ -513,6 +515,7 @@ impl Ui {
         }
         session.notify(problems);
         view.set_title(session.title());
+        view.set_close_buttons(setup.tabs().close_button);
         let mut ui = Ui {
             session,
             view,
@@ -522,6 +525,7 @@ impl Ui {
             // behind another.
             active: false,
             redraw_wanted: false,
+            show_index: setup.tabs().show_index,
         };
         // The first picture is put in the window as it comes on the screen,
         // and not left for the system to ask for: until it is there, the
@@ -550,7 +554,11 @@ impl Ui {
             // The mouse is the window's alone: it works the strip and the
             // edges and says which pane has the keyboard, and no terminal
             // ever hears of it.
-            WindowEvent::CursorMoved { position, .. } => self.view.pointer_moved(position),
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(Request::MoveTab(from, to)) = self.view.pointer_moved(position) {
+                    self.session.move_tab(from, to);
+                }
+            }
             WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
             WindowEvent::MouseInput { state, button, .. } => {
                 match self.view.mouse_button(button, state) {
@@ -559,6 +567,16 @@ impl Ui {
                     Some(Request::NewTab) => self.session.execute(Command::NewTab),
                     Some(Request::SelectTab(tab)) => self.session.select_tab(tab),
                     Some(Request::FocusPane(pane)) => self.session.focus_pane(pane),
+                    Some(Request::CloseTab(tab)) => self.session.close_tab_at(tab),
+                    // A drag moves the tab as the pointer passes the others,
+                    // which is `WindowEvent::CursorMoved`'s to see to.
+                    Some(Request::MoveTab(from, to)) => self.session.move_tab(from, to),
+                    // These two will run `choose_profile` and `open_settings`,
+                    // which the commands of the profiles and of the settings
+                    // bring. Until they are connected a click on either does
+                    // nothing.
+                    Some(Request::ChooseProfile | Request::OpenSettings) => {}
+                    Some(Request::RenameTab(_) | Request::TabMenu(_)) => {}
                     None => {}
                 }
             }
@@ -633,7 +651,8 @@ impl Ui {
         self.fit_panes();
         self.view.set_title(self.session.title());
         let active = self.session.active_tab();
-        self.view.set_tabs(self.session.tab_titles(), active);
+        self.view
+            .set_tabs(self.session.tab_looks(self.show_index), active);
         // An input method composes text. Where key presses are not text but
         // belong to the bindings, it would only swallow them.
         self.view.set_ime_allowed(self.session.takes_text());

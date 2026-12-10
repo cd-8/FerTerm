@@ -17,6 +17,11 @@ pub enum Icon {
     Close,
     /// A plus sign: what the button that opens a new tab shows.
     Plus,
+    /// A chevron that points down: what the button that lists the profiles
+    /// shows.
+    Profiles,
+    /// A cog: what the button for the settings shows.
+    Settings,
 }
 
 /// Draws `icon` in `color` in the square of `size` pixels whose top-left
@@ -86,8 +91,72 @@ pub fn draw(
             fill(middle, 0, stroke, side);
             fill(0, middle, side, stroke);
         }
+        Icon::Profiles => {
+            // Two diagonals that come together in the middle of the icon's
+            // width, half as tall as it is wide and in the middle of its
+            // height. They are made as the lines of the cross are.
+            let reach = stroke - 1;
+            let height = (size / 2).max(1);
+            let top = (size - height) / 2;
+            for row in 0..height {
+                let start = row.saturating_sub(reach);
+                let end = (row + reach + 1).min(size);
+                fill(start, top + row, end - start, 1);
+                fill(size - end, top + row, end - start, 1);
+            }
+        }
+        Icon::Settings => cog(size, stroke, &mut fill),
     }
 }
+
+/// Draws a cog in a square of `size` pixels through `fill`, which paints a
+/// rectangle given as where it starts in the square and how wide and tall it
+/// is: a ring `stroke` pixels thick with eight teeth around it, four along
+/// the sides of the square and four along its diagonals.
+///
+/// Every pixel is either in the cog or not by where its middle is, and the
+/// cog is as even on every side as the pixels allow: the same turned a
+/// quarter and held up to a mirror.
+fn cog(size: u32, stroke: u32, fill: &mut impl FnMut(u32, u32, u32, u32)) {
+    let middle = f64::from(size) / 2.0;
+    // The ring is a little less than the square is wide, and the teeth
+    // reach the edge of the square.
+    let ring = middle * COG_RING;
+    let hole = (ring - f64::from(stroke)).max(0.0);
+    // Half the width of a tooth.
+    let tooth = (f64::from(stroke) * COG_TOOTH).max(0.75);
+    for row in 0..size {
+        let mut start = None;
+        for col in 0..=size {
+            let inked = col < size && {
+                let across = (f64::from(col) + 0.5 - middle).abs();
+                let down = (f64::from(row) + 0.5 - middle).abs();
+                let reach = across.hypot(down);
+                let in_ring = reach <= ring && reach >= hole;
+                let in_tooth = reach > ring - 1.0
+                    && reach <= middle
+                    && (across <= tooth
+                        || down <= tooth
+                        || (across - down).abs() <= tooth * std::f64::consts::SQRT_2);
+                in_ring || in_tooth
+            };
+            // A run of inked pixels is filled in one go.
+            match (inked, start) {
+                (true, None) => start = Some(col),
+                (false, Some(from)) => {
+                    fill(from, row, col - from, 1);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// How far out the ring of the cog reaches and how wide its teeth are, as a
+/// part of the half of its square and of the stroke.
+const COG_RING: f64 = 0.72;
+const COG_TOOTH: f64 = 0.75;
 
 #[cfg(test)]
 mod tests {
@@ -232,6 +301,108 @@ mod tests {
     }
 
     #[test]
+    fn the_profiles_icon_is_a_chevron_that_points_down() {
+        assert_eq!(
+            icon(Icon::Profiles, 10, 1),
+            [
+                "..........",
+                "..........",
+                "#........#",
+                ".#......#.",
+                "..#....#..",
+                "...#..#...",
+                "....##....",
+                "..........",
+                "..........",
+                "..........",
+            ]
+        );
+        assert_eq!(
+            icon(Icon::Profiles, 14, 2),
+            [
+                "..............",
+                "..............",
+                "..............",
+                "##..........##",
+                "###........###",
+                ".###......###.",
+                "..###....###..",
+                "...###..###...",
+                "....######....",
+                ".....####.....",
+                "..............",
+                "..............",
+                "..............",
+                "..............",
+            ]
+        );
+        // It is the same from the left and the right, at every size.
+        for (size, stroke) in [(9, 1), (10, 1), (13, 1), (14, 2), (15, 2), (20, 2), (25, 3)] {
+            let rows = icon(Icon::Profiles, size, stroke);
+            let mirrored: Vec<String> =
+                rows.iter().map(|row| row.chars().rev().collect()).collect();
+            assert_eq!(rows, mirrored, "at {size}");
+        }
+    }
+
+    #[test]
+    fn the_cog_is_a_ring_with_eight_teeth() {
+        assert_eq!(
+            icon(Icon::Settings, 10, 1),
+            [
+                "....##....",
+                ".##.##.##.",
+                ".###..###.",
+                "..#....#..",
+                "##......##",
+                "##......##",
+                "..#....#..",
+                ".###..###.",
+                ".##.##.##.",
+                "....##....",
+            ]
+        );
+        assert_eq!(
+            icon(Icon::Settings, 14, 2),
+            [
+                ".....####.....",
+                "...#.####.#...",
+                "..##########..",
+                ".############.",
+                "..###....###..",
+                "####......####",
+                "####......####",
+                "####......####",
+                "####......####",
+                "..###....###..",
+                ".############.",
+                "..##########..",
+                "...#.####.#...",
+                ".....####.....",
+            ]
+        );
+        // It is the same from every side, and has a hole in the middle.
+        for (size, stroke) in [
+            (10, 1),
+            (13, 1),
+            (14, 2),
+            (15, 2),
+            (20, 2),
+            (21, 3),
+            (28, 4),
+        ] {
+            let rows = icon(Icon::Settings, size, stroke);
+            let upside_down: Vec<String> = rows.iter().rev().cloned().collect();
+            let mirrored: Vec<String> =
+                rows.iter().map(|row| row.chars().rev().collect()).collect();
+            assert_eq!(rows, upside_down, "at {size}");
+            assert_eq!(rows, mirrored, "at {size}");
+            let middle = size as usize / 2;
+            assert_eq!(&rows[middle][middle..=middle], ".", "at {size}");
+        }
+    }
+
+    #[test]
     fn lines_thicken_with_the_stroke() {
         assert_eq!(
             icon(Icon::Maximize, 8, 2),
@@ -258,6 +429,8 @@ mod tests {
             Icon::Restore,
             Icon::Close,
             Icon::Plus,
+            Icon::Profiles,
+            Icon::Settings,
         ];
         for size in 1..=40 {
             for stroke in [0, 1, 2, 3, 5, 40, u32::MAX] {
@@ -294,6 +467,8 @@ mod tests {
             Icon::Restore,
             Icon::Close,
             Icon::Plus,
+            Icon::Profiles,
+            Icon::Settings,
         ];
         for kind in icons {
             draw(&mut canvas, kind, -5, -5, 10, 1, INK);

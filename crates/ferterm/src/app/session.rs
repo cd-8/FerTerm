@@ -99,6 +99,7 @@ use super::normal::{Direction, Normal, Scroll, Selection};
 use super::pane::{Pane, PaneId, UNTITLED};
 use super::panes::{Panes, Source, Spawn};
 use super::recordings::Recordings;
+use super::strip::TabLook;
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
@@ -386,6 +387,25 @@ impl Session {
         self.change(|tabs, _| tabs.select_tab(index));
     }
 
+    /// Closes the tab at `index`, counted from 0 in the order of
+    /// [`Session::tab_titles`], with every pane in it, which is what a click
+    /// on the button that closes it asks for. The tab on show stays on show
+    /// unless it is the one that goes. Does nothing if there is no such tab.
+    pub fn close_tab_at(&mut self, index: usize) {
+        self.change(|tabs, _| tabs.close_tab_at(index));
+    }
+
+    /// Moves the tab at `from` to `to`, counted as for
+    /// [`Session::close_tab_at`], and the tabs between them one place the
+    /// other way, which is what dragging a tab along the strip asks for. The
+    /// tab on show stays on show. Does nothing if either place has no tab or
+    /// they are the same.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if self.tabs.move_tab(from, to) {
+            self.titles_stale = true;
+        }
+    }
+
     /// Gives the keyboard to `pane`, one of the panes on show, which is
     /// what a click in it asks for. The focus moves as it does by the
     /// commands that move it, with all that follows from that: the mode
@@ -429,13 +449,22 @@ impl Session {
     pub fn pump(&mut self, budget: Duration) -> bool {
         let focused = self.tabs.focused();
         let (mut in_focus, mut ended, mut news) = (false, Vec::new(), Vec::new());
+        // The panes of tabs that are not shown that printed something. What
+        // a pane on show changed is for [`Session::take_changed`] to find.
+        let (tabs, mut printed) = (&self.tabs, Vec::new());
         let more = self.panes.pump(budget, |pane| {
             in_focus |= Some(pane.id()) == focused;
             if pane.has_ended() {
                 ended.push(pane.id());
             }
             pane.take_news(&mut news);
+            if tabs.tab_of(pane.id()) != tabs.active() && pane.take_changed() {
+                printed.push(pane.id());
+            }
         });
+        for pane in printed {
+            let _ = self.tabs.note_output(pane);
+        }
         // Any of the shells may have set another title, a recording that is
         // made has grown with what was applied, and one that is played has
         // moved on.
@@ -588,11 +617,12 @@ impl Session {
         self.font_px
     }
 
-    /// What each tab is called, from the first: what its focused pane is
-    /// called ([`Pane::title`]), which is the title that its shell has set
-    /// or the program's name, and for the active tab the mode after that
-    /// when it is not insert. A tab with a pane that is being recorded
-    /// starts with the mark of that, whichever of its panes it is.
+    /// What each tab is called, from the first: the name the user gave it,
+    /// or else what its focused pane is called ([`Pane::title`]), which is
+    /// the title that its shell has set or the program's name, and for the
+    /// active tab the mode after that when it is not insert. A tab with a
+    /// pane that is being recorded starts with the mark of that, whichever
+    /// of its panes it is.
     ///
     /// This is cheap to ask for after every event: the names are worked out
     /// again only once something they depend on may have changed.
@@ -607,11 +637,15 @@ impl Session {
             let focuses = self.tabs.tab_focuses();
             // The names of before give their memory to those of now.
             self.titles.resize_with(focuses.len(), String::new);
-            for (title, (tab, pane)) in self.titles.iter_mut().zip(focuses.enumerate()) {
+            let marks = self.tabs.tab_marks();
+            for (title, ((tab, pane), mark)) in
+                self.titles.iter_mut().zip(focuses.enumerate().zip(marks))
+            {
                 title.clear();
-                match self.panes.get(pane) {
-                    Some(pane) => pane.title(title),
-                    None => title.push_str(UNTITLED),
+                match (mark.name, self.panes.get(pane)) {
+                    (Some(name), _) => title.push_str(name),
+                    (None, Some(pane)) => pane.title(title),
+                    (None, None) => title.push_str(UNTITLED),
                 }
                 if let Some(mode) = mode.filter(|_| Some(tab) == active) {
                     title.extend([" [", mode, "]"]);
@@ -620,6 +654,26 @@ impl Session {
             self.mark_recorded_tabs();
         }
         &self.titles
+    }
+
+    /// What each tab shows, from the first, for the strip to draw: its
+    /// title as [`Session::tab_titles`] has it, its colour, whether it has
+    /// had activity, and its number if `numbers` says so. Nothing is shown
+    /// of the progress of a tab yet.
+    pub fn tab_looks(&mut self, numbers: bool) -> impl ExactSizeIterator<Item = TabLook<'_>> {
+        // Brings the titles up to date.
+        let _ = self.tab_titles();
+        let marks = self.tabs.tab_marks();
+        self.titles
+            .iter()
+            .zip(marks)
+            .map(move |(title, mark)| TabLook {
+                title,
+                number: numbers,
+                color: mark.color,
+                activity: mark.activity,
+                progress: None,
+            })
     }
 
     /// Which of [`Session::tab_titles`] is the active tab's, counted from
