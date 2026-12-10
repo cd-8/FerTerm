@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::config::profile::{Connection, Place};
-use crate::config::{Kind, OnExit, Profile, Shell};
+use crate::config::{Kind, OnExit, Profile, Serial, Shell};
 
 /// The settings of a text that must read without a warning.
 fn settings(text: &str) -> Settings {
@@ -81,6 +81,7 @@ on_exit = "reconnect"
         color_scheme: Some("Solarized".to_owned()),
         on_exit: Some(OnExit::Reconnect),
         ssh: Connection::default(),
+        serial: Serial::default(),
     };
     assert_eq!(profiles(text), [expected]);
 }
@@ -227,8 +228,8 @@ fn a_profile_with_nothing_to_run_is_left_out() {
     assert_eq!(
         warnings,
         [
-            "line 1: profiles: profile \"a\": it has no `program`, and is not `type = \"ssh\"`; \
-          the profile is ignored"
+            "line 1: profiles: profile \"a\": it has no `program`, and is not `type = \"ssh\"`, \
+             `\"telnet\"` or `\"serial\"`; the profile is ignored"
         ]
     );
     // An empty program is none.
@@ -278,10 +279,11 @@ fn a_key_for_the_other_kind_of_profile_is_ignored_with_a_warning() {
     assert_eq!(
         warnings,
         [
-            "line 4: profiles.host: only `type = \"ssh\"` has this; it is ignored",
-            "line 5: profiles.port: only `type = \"ssh\"` has this; it is ignored",
-            "line 10: profiles.program: only a profile that is not `type = \"ssh\"` has this; it \
-             is ignored",
+            "line 4: profiles.host: only `type = \"ssh\"` or `type = \"telnet\"` has this; it is \
+             ignored",
+            "line 5: profiles.port: only `type = \"ssh\"`, `type = \"telnet\"` or `type = \
+             \"serial\"` has this; it is ignored",
+            "line 10: profiles.program: only `type = \"local\"` has this; it is ignored",
         ]
     );
 }
@@ -338,8 +340,8 @@ directory = 5
     assert_eq!(
         warnings,
         [
-            "line 6: profiles.port: expected a whole number from 1 to 65535, found 70000; the \
-             default is used",
+            "line 6: profiles.port: expected a whole number from 1 to 65535, or a string, found \
+             70000; the default is used",
             "line 7: profiles.keepalive: expected a whole number from 1 to 3600, found 0; the \
              default is used",
             "line 8: profiles.tab_color: expected a colour written as \"#RRGGBB\", found \"red\"; \
@@ -360,15 +362,15 @@ directory = 5
 }
 
 #[test]
-fn a_type_that_is_neither_local_nor_ssh_is_not_taken() {
+fn a_type_that_is_not_one_of_the_four_is_not_taken() {
     let (found, warnings) =
-        read_profiles("[[profiles]]\nname = \"a\"\ntype = \"telnet\"\nprogram = \"x\"\n");
+        read_profiles("[[profiles]]\nname = \"a\"\ntype = \"rlogin\"\nprogram = \"x\"\n");
     assert_eq!(found, [program("a", "x")]);
     assert_eq!(
         warnings,
         [
-            "line 3: profiles.type: expected one of \"local\" or \"ssh\", found \"telnet\"; the \
-          default is used"
+            "line 3: profiles.type: expected one of \"local\", \"ssh\", \"telnet\" or \"serial\", \
+             found \"rlogin\"; the default is used"
         ]
     );
     assert_eq!(

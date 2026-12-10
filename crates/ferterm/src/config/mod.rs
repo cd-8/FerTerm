@@ -56,7 +56,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 pub use path::{default_path, default_recordings_dir};
-pub use profile::{Kind, OnExit, Profile};
+pub use profile::{Kind, OnExit, Profile, Serial};
 // For the parts of the program that remember something between runs, which
 // there are none of yet.
 #[allow(unused_imports)]

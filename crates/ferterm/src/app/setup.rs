@@ -34,7 +34,7 @@ use super::window::{Options as WindowOptions, Side};
 use crate::config::{self, Binding, Colors, Dock, Settings, Warning};
 use crate::hotkey::Hotkey;
 use crate::input::{KeyPress, Keymap};
-use crate::profiles::{self, Catalog, Detect, Profile, Run, Ssh};
+use crate::profiles::{self, Catalog, Detect, Profile, Run, Ssh, Telnet};
 use crate::pty::Shell;
 use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
 
@@ -152,6 +152,12 @@ impl Setup {
         let on_exit = on_exit(settings.shell.on_exit);
         let own = own_profiles(&settings.profiles, on_exit, &mut warnings);
         let detect = settings.shell.detect.then_some(profiles::detect as Detect);
+        // The serial ports are found out with the shells, or not at all.
+        let catalog = Catalog::new(own, detect, on_exit);
+        let catalog = match detect {
+            Some(_) => catalog.with_ports(profiles::serial_ports),
+            None => catalog,
+        };
         Setup {
             program: shell,
             recording: play,
@@ -161,7 +167,7 @@ impl Setup {
             settings,
             warnings,
             notices,
-            catalog: Catalog::new(own, detect, on_exit),
+            catalog,
             chosen: None,
             first: None,
             stage: Stage::Default,
@@ -566,7 +572,12 @@ fn own_profiles(
     let mut made = Vec::new();
     for profile in wanted {
         match profile_from(profile, on_exit) {
-            Ok(profile) => made.push(profile),
+            Ok(made_profile) => {
+                if let Some(problem) = frame_said_twice(profile) {
+                    warnings.push(Warning::profile(profile, problem));
+                }
+                made.push(made_profile);
+            }
             Err(why) => {
                 let problem = format!("{why}; the profile is ignored");
                 warnings.push(Warning::profile(profile, problem));
@@ -606,6 +617,14 @@ fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<P
             ssh.check()?;
             Run::Ssh(ssh)
         }
+        config::Kind::Telnet => {
+            let connection = &wanted.ssh;
+            let mut telnet = Telnet::to(connection.host.clone());
+            telnet.port = connection.port.unwrap_or(telnet.port);
+            telnet.check()?;
+            Run::Telnet(telnet)
+        }
+        config::Kind::Serial => Run::Serial(serial_from(&wanted.serial)?),
     };
     Ok(Profile {
         name: wanted.name.clone(),
@@ -619,6 +638,64 @@ fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<P
         tab_color: wanted.tab_color,
         color_scheme: wanted.color_scheme.clone(),
         on_exit: wanted.on_exit.map_or(on_exit, self::on_exit),
+    })
+}
+
+/// The serial port that `wanted` says, as its words are read by the `serial`
+/// module: a frame that is `frame`, or else the data bits, the parity and
+/// the stop bits that are given, and what is not given is what most devices
+/// have.
+fn serial_from(wanted: &config::Serial) -> Result<profiles::Serial, String> {
+    let mut serial = profiles::Serial::on(wanted.port.clone());
+    let settings = &mut serial.settings;
+    if let Some(baud) = wanted.baud {
+        settings.baud = baud;
+    }
+    if let Some(frame) = &wanted.frame {
+        *settings = settings.clone().with_frame(parsed(frame)?);
+    } else {
+        if let Some(bits) = &wanted.data_bits {
+            settings.data_bits = parsed(bits)?;
+        }
+        if let Some(parity) = &wanted.parity {
+            settings.parity = parsed(parity)?;
+        }
+        if let Some(bits) = &wanted.stop_bits {
+            settings.stop_bits = parsed(bits)?;
+        }
+    }
+    if let Some(flow) = &wanted.flow_control {
+        settings.flow_control = parsed(flow)?;
+    }
+    if let Some(newline) = &wanted.input_newline {
+        serial.input_newline = Some(parsed(newline)?);
+    }
+    if let Some(newline) = &wanted.output_newline {
+        serial.output_newline = parsed(newline)?;
+    }
+    serial.local_echo = wanted.local_echo;
+    serial.hex_output = wanted.hex_output;
+    serial.check()?;
+    Ok(serial)
+}
+
+/// `text` read as what a serial setting is, or why not.
+fn parsed<T: std::str::FromStr>(text: &str) -> Result<T, String>
+where
+    T::Err: std::fmt::Display,
+{
+    text.parse().map_err(|error: T::Err| error.to_string())
+}
+
+/// What to warn of in `wanted`, a serial profile that has a `frame` and also
+/// some of what the frame is made of: the frame is used, and the rest is not.
+fn frame_said_twice(wanted: &config::Profile) -> Option<String> {
+    let serial = &wanted.serial;
+    let separate = serial.data_bits.is_some() || serial.parity.is_some() || serial.stop_bits.is_some();
+    (wanted.kind == config::Kind::Serial && serial.frame.is_some() && separate).then(|| {
+        "`frame` is given with `data_bits`, `parity` or `stop_bits`; the frame is used and the \
+         others are not"
+            .to_owned()
     })
 }
 
@@ -1782,7 +1859,7 @@ args = ["-v"]
         assert_eq!(setup.profile().on_exit, profiles::OnExit::Reconnect);
         let ssh = Ssh::to("host");
         assert_eq!(
-            setup.catalog.connect(ssh).on_exit,
+            setup.catalog.connect(Run::Ssh(ssh)).on_exit,
             profiles::OnExit::Reconnect
         );
     }
