@@ -2,6 +2,9 @@
 //! box, in the program that is registered for the address's scheme.
 
 use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND};
@@ -35,7 +38,51 @@ const NO_ASSOCIATION: isize = 31;
 /// passed the address on. That can take a noticeable moment the first time,
 /// when the shell loads what it needs for it into this process.
 pub fn launch(address: &str) -> io::Result<()> {
-    let (operation, file) = (wide("open"), wide(address));
+    match shell_open(&wide(address)) {
+        Err(NO_ASSOCIATION) => Err(io::Error::other(
+            "no program is set up to open addresses of the web",
+        )),
+        Err(code) => Err(io::Error::other(format!(
+            "Windows could not open it (error {code})"
+        ))),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// Opens the config file at `path`, which has to be a file that is there.
+///
+/// A file called `.toml` is handed to the shell, which opens it in the
+/// program that is set up for such files, if one is. Where none is, or the
+/// shell cannot start it, and for a file called anything else, it is opened
+/// in Notepad, which comes with Windows and runs nothing but itself. The
+/// shell is never given a path of another name: it would run it if it is a
+/// program, and open it in whatever its name suggests if not.
+pub fn launch_file(path: &Path) -> io::Result<()> {
+    let is_toml = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"));
+    if is_toml {
+        let target: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        if shell_open(&target).is_ok() {
+            return Ok(());
+        }
+    }
+    // Not waited for. Nothing is left to wait on once it is under way.
+    Command::new("notepad.exe")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|error| io::Error::other(format!("cannot start Notepad: {error}")))
+}
+
+/// Has the shell open `target`, which ends with a NUL, as its default
+/// action says. The error is the number that the shell returns when it
+/// has not done it.
+fn shell_open(target: &[u16]) -> Result<(), isize> {
+    let operation = wide("open");
     // SAFETY: both strings end in a NUL and live until the call returns.
     // The other pointers may be null: no window to own what the shell
     // shows, no parameters, and the directory the program is in.
@@ -43,7 +90,7 @@ pub fn launch(address: &str) -> io::Result<()> {
         ShellExecuteW(
             ptr::null_mut(),
             operation.as_ptr(),
-            file.as_ptr(),
+            target.as_ptr(),
             ptr::null(),
             ptr::null(),
             SW_SHOWNORMAL,
@@ -52,12 +99,7 @@ pub fn launch(address: &str) -> io::Result<()> {
     // Not a handle to anything, for all its type: a number, which says
     // what went wrong if it is a small one.
     match result as isize {
-        NO_ASSOCIATION => Err(io::Error::other(
-            "no program is set up to open addresses of the web",
-        )),
-        code if code <= FAILED_UP_TO => Err(io::Error::other(format!(
-            "Windows could not open it (error {code})"
-        ))),
+        code if code <= FAILED_UP_TO => Err(code),
         _ => Ok(()),
     }
 }

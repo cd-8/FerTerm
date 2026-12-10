@@ -9,6 +9,7 @@ use crate::app::frame::tests::{
     repainted_rows, row as row_pixels, rows_rect,
 };
 use crate::command::{Direction, Mode};
+use crate::config::{Scheme, schemes};
 use crate::input::Keymap;
 use crate::profiles::{Profile, Ssh};
 use crate::render::Rgb;
@@ -600,7 +601,7 @@ fn the_selection_moves_by_an_entry_a_page_or_to_an_end_and_the_list_scrolls_with
     press(&mut choosing, Key::End);
     let names = names(&mut choosing, &terminal);
     assert_eq!(names.len(), 10);
-    assert_eq!(names[8..], ["command_palette", "quit"]);
+    assert_eq!(names[8..], ["open_settings", "quit"]);
 }
 
 #[test]
@@ -938,6 +939,151 @@ fn a_name_longer_than_names_are_given_room_for_is_cut_short() {
     assert_eq!(listed(&mut choosing, &terminal), ["play:", &cut, &short]);
     // What is cut is the picture of it, and the file is the whole name's.
     assert_eq!(press(&mut choosing, Key::Enter), plays(&long));
+}
+
+// The colour schemes.
+
+/// The list of colour schemes over a pane of `cols` by `rows` cells, with
+/// `current` in use.
+fn open_schemes(current: &Scheme, cols: u16, rows: u16) -> (Choosing, Terminal) {
+    let terminal = Terminal::new(Size::new(cols, rows));
+    (Choosing::schemes(current, &terminal), terminal)
+}
+
+/// The name of the scheme that the list has selected, for the window to be
+/// shown in.
+fn previewed(choosing: &Choosing) -> &'static str {
+    choosing.preview().expect("a scheme is selected").name
+}
+
+#[test]
+fn the_list_of_schemes_is_every_scheme_in_order_with_what_it_is_beside_it() {
+    let (mut choosing, terminal) = open_schemes(schemes::DEFAULT, 60, 40);
+    let first = listed(&mut choosing, &terminal);
+    assert_eq!(first[0], "scheme:");
+    assert_eq!(first.len(), 1 + 10);
+    let name = schemes::ALL[0].name;
+    assert_eq!(name, "Tabby Default");
+    let width = schemes::ALL
+        .iter()
+        .map(|scheme| scheme.name.len())
+        .max()
+        .unwrap();
+    assert_eq!(first[1], format!(" {name:<width$}  dark, in use"));
+    assert_eq!(
+        first[2],
+        format!(" {:<width$}  light", schemes::ALL[1].name)
+    );
+    // Each says whether it is dark or light, and that it is in use only
+    // where it is.
+    let (mut choosing, terminal) = open_schemes(schemes::DEFAULT, 60, 5);
+    for scheme in schemes::ALL {
+        let overlay = shown(&mut choosing, &terminal);
+        let rows = rows(&overlay);
+        let selected = chosen(&overlay, 60)[0];
+        let row = &rows[usize::from(selected)];
+        let kind = if scheme.is_dark() { "dark" } else { "light" };
+        let in_use = if std::ptr::eq(scheme, schemes::DEFAULT) {
+            ", in use"
+        } else {
+            ""
+        };
+        assert!(row.starts_with(&format!(" {}", scheme.name)), "{row}");
+        assert!(row.ends_with(&format!("{kind}{in_use}")), "{row}");
+        press(&mut choosing, Key::Down);
+    }
+    assert!(choosing.takes_text());
+}
+
+#[test]
+fn the_list_of_schemes_opens_on_the_scheme_in_use_and_it_is_the_one_previewed() {
+    let nord = schemes::find("Nord").unwrap();
+    let (mut choosing, terminal) = open_schemes(nord, 60, 12);
+    assert!(std::ptr::eq(choosing.preview().unwrap(), nord));
+    let overlay = shown(&mut choosing, &terminal);
+    let rows = rows(&overlay);
+    // It is on show and the chosen row, and says that it is in use.
+    let at = rows.iter().position(|row| row.contains("Nord")).unwrap();
+    assert!(rows[at].ends_with("dark, in use"), "{}", rows[at]);
+    assert_eq!(chosen(&overlay, 60), [at as u16]);
+    assert_eq!(
+        rows.iter().filter(|row| row.contains("in use")).count(),
+        1,
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn moving_the_selection_changes_the_scheme_that_is_previewed() {
+    let (mut choosing, _terminal) = open_schemes(schemes::DEFAULT, 60, 12);
+    assert_eq!(previewed(&choosing), "Tabby Default");
+    let steps = [
+        (Key::Down, schemes::ALL[1].name),
+        (Key::Down, schemes::ALL[2].name),
+        (Key::Up, schemes::ALL[1].name),
+        (Key::End, schemes::ALL[schemes::ALL.len() - 1].name),
+        (Key::Home, schemes::ALL[0].name),
+        (Key::PageDown, schemes::ALL[9].name),
+    ];
+    for (key, name) in steps {
+        assert_eq!(press(&mut choosing, key), Outcome::Stay, "{key:?}");
+        assert_eq!(previewed(&choosing), name, "{key:?}");
+    }
+}
+
+#[test]
+fn what_is_typed_narrows_the_schemes_and_the_best_find_is_previewed() {
+    let (mut choosing, terminal) = open_schemes(schemes::DEFAULT, 60, 12);
+    type_text(&mut choosing, "solar");
+    assert_eq!(previewed(&choosing), "Solarized Dark");
+    press(&mut choosing, Key::Down);
+    assert_eq!(previewed(&choosing), "Solarized Light");
+    let rows = listed(&mut choosing, &terminal);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    // Nothing is found: no scheme is previewed, and Enter does nothing.
+    type_text(&mut choosing, "zzz");
+    assert_eq!(choosing.preview(), None);
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        ["scheme: solarzzz", " no colour scheme is called that"]
+    );
+}
+
+#[test]
+fn enter_keeps_the_scheme_that_is_selected_and_escape_keeps_nothing() {
+    let (mut choosing, _terminal) = open_schemes(schemes::DEFAULT, 60, 12);
+    press(&mut choosing, Key::Down);
+    press(&mut choosing, Key::Down);
+    let third = &schemes::ALL[2];
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Scheme(third));
+
+    let (mut choosing, _terminal) = open_schemes(schemes::DEFAULT, 60, 12);
+    press(&mut choosing, Key::Down);
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+    // Backspace on nothing typed closes it too, as it does the palette.
+    assert_eq!(press(&mut choosing, Key::Backspace), Outcome::Leave);
+}
+
+#[test]
+fn the_other_lists_have_no_scheme_to_preview() {
+    let (mut palette, _terminal) = open(100, 30);
+    assert_eq!(palette.preview(), None);
+    type_text(&mut palette, "scheme");
+    assert_eq!(palette.preview(), None);
+    let terminal = Terminal::new(Size::new(80, 5));
+    let recordings = Choosing::recordings(recordings(), &terminal);
+    assert_eq!(recordings.preview(), None);
+}
+
+#[test]
+fn the_command_for_the_schemes_is_in_the_palette_and_is_run_from_it() {
+    let (mut choosing, _terminal) = open(100, 30);
+    type_text(&mut choosing, "choose_color");
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::ChooseColorScheme)
+    );
 }
 
 // The profiles.

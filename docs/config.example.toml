@@ -38,7 +38,7 @@ file = ""
 # The size of the text, in pixels on a display at 100% scale: a number from
 # 6 to 72. The commands that change the size stay within the same limits,
 # and reset_font_size returns to this one.
-size = 16
+size = 14
 
 [window]
 # How many characters wide a new window is: a whole number from 20 to 1000.
@@ -251,54 +251,83 @@ show_index = true
 # by close_tab all the same.
 close_button = true
 
-# Each of these is a colour written as "#RRGGBB": two hexadecimal digits
-# each for red, green and blue.
+# The colours of the terminal and of the window around it.
+#
+# They come from a colour scheme, which gives the text, what lies behind it,
+# the cursor, the selection and the sixteen colours that programs ask for
+# by number. FerTerm works out the colours of the window from those, as
+# Tabby does: the strip, its text, the lines between panes, and the colours
+# that mark what a search or hint mode found. Every other key below sets one
+# colour in place of the scheme's own, and a colour that is not set is the
+# scheme's, which is why they are all commented out: take the # off a line
+# to set it, and put it back to have the scheme's again. They show the
+# colours of the scheme set below, the default. Each of them is a colour
+# written as "#RRGGBB": two hexadecimal digits each for red, green and blue.
+#
+# The scheme is changed while FerTerm runs with the command
+# choose_color_scheme, which shows the colours of each as it is moved to.
 [colors]
+# The colour scheme: the name of a colour scheme, in capitals or not. A name
+# that is none of them is a warning, and the default is used. The schemes:
+#
+#   Tabby Default, Tabby Default Light, Campbell, Atom One Dark, Atom One
+#   Light, Ayu, Ayu Light, Ayu Mirage, Catppuccin Latte, Catppuccin Mocha,
+#   Cobalt2, Dracula, Everforest Dark Hard, GitHub Dark Default, GitHub
+#   Light Default, Gruvbox Dark, Gruvbox Light, Kanagawa Wave, Light Owl,
+#   Material, Monokai Classic, Monokai Remastered, Night Owl, Nightfox,
+#   Nord, One Half Dark, One Half Light, Rose Pine, Snazzy, Solarized
+#   Dark, Solarized Light, TokyoNight, TokyoNight Day, TokyoNight Storm,
+#   Tomorrow, Tomorrow Night, Ubuntu, Zenburn.
+scheme = "Tabby Default"
 # Text that asks for no colour of its own.
-foreground = "#CCCCCC"
+# foreground = "#CACACA"
 # What lies behind text that asks for no background of its own.
-background = "#0C0C0C"
+# background = "#171717"
 # The cursor.
-cursor = "#FFFFFF"
-# What selected text is tinted with.
-selection = "#2C54A4"
+# cursor = "#BBBBBB"
+# What selected text is tinted with: what lies behind it is brought halfway
+# to this. For a scheme that says nothing of its selection, as the default
+# does, it is what Tabby's terminal shows: a grey that is not quite opaque,
+# laid over the background.
+# selection = "#8F8F8F"
 # What lies behind text that a search found.
-search_match = "#C19C00"
+# search_match = "#EBD99C"
 # The same for the one match the search is at.
-current_match = "#FF9E3B"
+# current_match = "#F58C80"
 # What lies behind the labels of hint_copy and hint_open, and what the text
 # they label is tinted with.
-hint = "#E879C5"
+# hint = "#E86AFF"
 # The strip along the top of the window, behind its tabs and its buttons.
-strip = "#1A1A1A"
+# strip = "#0D0D0D"
 # The titles in the strip and the icons of its buttons.
-strip_text = "#A6A6A6"
+# strip_text = "#7A7A7A"
 # What lies behind the close button while the pointer is on it.
-close_hover = "#C42B1C"
+# close_hover = "#FF615A"
 # The lines between the panes of a window and between its tabs.
-separator = "#3A3A3A"
+# separator = "#252525"
 # What marks the pane and the tab that the keyboard is in.
-accent = "#4C9AE8"
+# accent = "#5DA9F6"
 
 # The sixteen colours that programs ask for by number: eight colours, then
-# the bright variant of each. Each is a colour written as "#RRGGBB".
+# the bright variant of each. Each is a colour written as "#RRGGBB", and
+# each is the scheme's unless it is set here.
 [colors.ansi]
-black = "#0C0C0C"           # 0
-red = "#C50F1F"             # 1
-green = "#13A10E"           # 2
-yellow = "#C19C00"          # 3
-blue = "#0037DA"            # 4
-magenta = "#881798"         # 5
-cyan = "#3A96DD"            # 6
-white = "#CCCCCC"           # 7
-bright_black = "#767676"    # 8
-bright_red = "#E74856"      # 9
-bright_green = "#16C60C"    # 10
-bright_yellow = "#F9F1A5"   # 11
-bright_blue = "#3B78FF"     # 12
-bright_magenta = "#B4009E"  # 13
-bright_cyan = "#61D6D6"     # 14
-bright_white = "#F2F2F2"    # 15
+# black = "#000000"           # 0
+# red = "#FF615A"             # 1
+# green = "#B1E969"           # 2
+# yellow = "#EBD99C"          # 3
+# blue = "#5DA9F6"            # 4
+# magenta = "#E86AFF"         # 5
+# cyan = "#82FFF7"            # 6
+# white = "#DEDACF"           # 7
+# bright_black = "#313131"    # 8
+# bright_red = "#F58C80"      # 9
+# bright_green = "#DDF88F"    # 10
+# bright_yellow = "#EEE5B2"   # 11
+# bright_blue = "#A5C7FF"     # 12
+# bright_magenta = "#DDAAFF"  # 13
+# bright_cyan = "#B7FFF9"     # 14
+# bright_white = "#FFFFFF"    # 15
 
 # Key bindings.
 #
@@ -359,7 +388,7 @@ bright_white = "#F2F2F2"    # 15
 #   choose_profile duplicate_tab restart_pane
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
-#   command_palette
+#   command_palette choose_color_scheme open_settings
 #   quit
 #
 # command_palette lists them all, each with what it does and the keys it has
@@ -532,6 +561,22 @@ bright_white = "#F2F2F2"    # 15
 # new_window starts FerTerm again, with the config file this one was
 # started with, in a window of its own that does not depend on this one: it
 # goes on when this one is closed. It is on ctrl+shift+n in every mode.
+#
+# choose_color_scheme lists the colour schemes, with the one in use selected.
+# The whole window is shown in each scheme as the selection moves over it, or
+# as you type to narrow the list. Enter keeps the one that is selected, and
+# writes its name to scheme under [colors] in this file, leaving the rest of
+# the file as it is; Escape puts the window back as it was. It has no keys: it
+# is found with command_palette.
+#
+# open_settings opens this file in your editor, and makes it from this
+# example first, with its folder, if there is none. The editor is the
+# program that the system has set up for files called .toml, and Notepad
+# where there is none. It is on ctrl+, in every mode. FerTerm reads the
+# file again each time it is saved. The colours, the font, the window and
+# the key bindings are applied at once; the shell and the scrollback are
+# what the panes opened from then on start with. A file that is not valid
+# TOML is not applied at all, and the window says so until it is put right.
 #
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the

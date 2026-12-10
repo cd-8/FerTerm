@@ -65,6 +65,48 @@ pub fn apply(window: &Window, opacity: f32) {
 #[cfg(not(windows))]
 pub fn apply(_window: &Window, _opacity: f32) {}
 
+/// Has `window` show `opacity` of itself from now on, whatever it showed
+/// before: for a window that already shows part of itself and is asked to
+/// show another part, or all. Where `apply` leaves a window that is
+/// layered alone, this sets how much of it shows again.
+///
+/// A window that is solid and is asked to be solid is not changed at all.
+/// One that was layered is left layered and shows all of itself, which
+/// looks as a solid window does, and costs the system what a layered one
+/// does until it is closed.
+#[cfg(windows)]
+pub fn change(window: &Window, opacity: f32) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        WS_EX_LAYERED,
+    };
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = window.window_handle().map(|handle| handle.as_raw());
+    let Ok(RawWindowHandle::Win32(handle)) = handle else {
+        return;
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+    // SAFETY: the handle is that of a window that is alive for as long as
+    // `window` is borrowed. The calls only change how the system shows it.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let layered = WS_EX_LAYERED as isize;
+        if style & layered == 0 {
+            if opacity >= 1.0 {
+                return;
+            }
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | layered);
+        }
+        SetLayeredWindowAttributes(hwnd, 0, alpha(opacity), LWA_ALPHA);
+    }
+}
+
+/// Has `window` show `opacity` of itself from now on. Here nothing is done.
+#[cfg(not(windows))]
+pub fn change(_window: &Window, _opacity: f32) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

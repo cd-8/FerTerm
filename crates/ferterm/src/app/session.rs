@@ -23,6 +23,10 @@
 //!
 //! - `recording`: what the commands that record a pane and play a recording
 //!   do, and what a tab shows of a recording.
+//! - `scheme`: the colour scheme, which the window is shown in, and the
+//!   list of schemes that previews each as the selection moves.
+//! - `settings`: what a config file that was saved again changes in a
+//!   session that is running.
 //! - `window`: what the commands for the window leave to it to do, as
 //!   requests that it takes after each event.
 //!
@@ -89,6 +93,8 @@
 
 mod profiles;
 mod recording;
+mod scheme;
+mod settings;
 mod tabs;
 mod window;
 
@@ -109,7 +115,7 @@ use super::tabs::{Change, Tabs};
 use crate::clipboard;
 use crate::command::Direction as PaneDirection;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
-use crate::config;
+use crate::config::{self, Scheme, schemes};
 use crate::input::{KeyPress, Keymap, Outcome};
 use crate::profiles::Catalog;
 
@@ -190,6 +196,10 @@ pub struct Session {
     /// returns to, both in pixels per em on a display at 100% scale.
     font_px: f32,
     usual_font_px: f32,
+    /// The colour scheme in use, which the list of schemes opens at, and
+    /// the one the user has chosen from that list and not yet been taken.
+    scheme: &'static Scheme,
+    kept_scheme: Option<&'static Scheme>,
     /// What commands have asked of the window and not been taken yet.
     window_requests: Vec<WindowRequest>,
     /// The user asked to quit.
@@ -239,6 +249,8 @@ impl Session {
             titles_stale: true,
             font_px,
             usual_font_px: font_px,
+            scheme: schemes::DEFAULT,
+            kept_scheme: None,
             window_requests: Vec::new(),
             quit: false,
         };
@@ -422,6 +434,7 @@ impl Session {
 
             Command::Hint(action) => self.hint(action),
             Command::Palette => self.open_palette(),
+            Command::ChooseColorScheme => self.choose_color_scheme(),
 
             Command::ToggleRecording => self.toggle_recording(),
             Command::PlayRecording => self.choose_recording(),
@@ -472,6 +485,7 @@ impl Session {
             Command::ToggleAlwaysOnTop => self.ask_window(WindowRequest::ToggleAlwaysOnTop),
             Command::ToggleFullscreen => self.ask_window(WindowRequest::ToggleFullscreen),
             Command::NewWindow => self.ask_window(WindowRequest::NewWindow),
+            Command::OpenSettings => self.ask_window(WindowRequest::OpenSettings),
 
             Command::Quit => self.quit = true,
         }
@@ -1068,6 +1082,10 @@ impl Session {
                 self.modal = None;
                 self.color_active_tab(color);
             }
+            modal::Outcome::Scheme(scheme) => {
+                self.modal = None;
+                self.keep_scheme(scheme);
+            }
         }
         // Whatever it was, the modal may show something else now.
         self.overlay_stale = true;
@@ -1176,6 +1194,8 @@ mod tests {
     mod playing;
     mod profiles;
     mod recording;
+    mod scheme;
+    mod settings;
     mod tabs;
     mod window;
 
