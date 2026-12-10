@@ -34,6 +34,8 @@ struct Tile {
     terminal: Terminal,
     overlay: Overlay,
     focused: bool,
+    broadcast: bool,
+    zoomed: bool,
 }
 
 impl Tile {
@@ -48,6 +50,8 @@ impl Tile {
             terminal,
             overlay: Overlay::default(),
             focused: false,
+            broadcast: false,
+            zoomed: false,
         }
     }
 
@@ -57,6 +61,8 @@ impl Tile {
             area: self.area,
             overlay: &self.overlay,
             focused: self.focused,
+            broadcast: self.broadcast,
+            zoomed: self.zoomed,
         }
     }
 
@@ -67,6 +73,8 @@ impl Tile {
             area: self.area,
             overlay: &self.overlay,
             focused: self.focused,
+            broadcast: self.broadcast,
+            zoomed: self.zoomed,
         };
         (view, &mut self.terminal)
     }
@@ -195,6 +203,8 @@ fn alone_cells(tile: &mut Tile) -> Vec<u32> {
         area: Area::of(size),
         overlay: &tile.overlay,
         focused: tile.focused,
+        broadcast: tile.broadcast,
+        zoomed: tile.zoomed,
     };
     frame.draw([(view, &mut tile.terminal)], &[]);
     cells_of(&frame, Area::of(size))
@@ -1264,4 +1274,215 @@ fn two_three_and_four_panes_either_way_are_each_as_alone_with_lines_between() {
             assert_eq!(plain + marked, all + 1 - lines.len(), "{case}");
         }
     }
+}
+
+/// How many pixels the `rects` cover between them, each counted once.
+fn covered(rects: &[Rect]) -> usize {
+    let mut pixels = std::collections::BTreeSet::new();
+    for rect in rects {
+        for y in rect.top..rect.top + rect.height as i32 {
+            for x in rect.left..rect.left + rect.width as i32 {
+                pixels.insert((x, y));
+            }
+        }
+    }
+    pixels.len()
+}
+
+/// The pixels of the lines that are set apart in a picture of `lines`
+/// between panes, along the panes in `along`, and of the lines round the
+/// grid along those in `rimmed`.
+fn set_apart(frame: &Screen, lines: &[Area], along: &[Area], rimmed: &[Area]) -> usize {
+    let mut rects = Vec::new();
+    for &pane in along {
+        for &line in lines {
+            rects.extend(frame.layout.line_along(line, lines, pane));
+        }
+    }
+    for &pane in rimmed {
+        frame.layout.rim(pane, |part| rects.push(part));
+    }
+    covered(&rects)
+}
+
+#[test]
+fn a_zoomed_pane_has_a_line_in_the_accent_round_the_grid_and_it_goes_with_the_zoom() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = [Tile::new(1, Area::of(GRID))];
+    tiles[0].focused = true;
+    draw_scene(&mut frame, &mut tiles, &[]);
+    // A pane that has the keyboard and no line to show it by sets nothing
+    // apart.
+    assert!(all(&margins(&frame), background()));
+
+    tiles[0].zoomed = true;
+    assert!(scene_is_stale(&frame, &tiles, &[]));
+    draw_scene(&mut frame, &mut tiles, &[]);
+    assert!(!scene_is_stale(&frame, &tiles, &[]));
+    // The cells are 8 pixels from the left and 38 from the top, and end 377
+    // from the left and 209 from the top. The line is in the middle of
+    // the space on each side.
+    let (left, right, top, bottom) = (4, 380, 35, 210);
+    assert!(all(&area(&frame, left..right + 1, top..top + 1), accent()));
+    assert!(all(&area(&frame, left..right + 1, bottom..bottom + 1), accent()));
+    assert!(all(&area(&frame, left..left + 1, top..bottom + 1), accent()));
+    assert!(all(&area(&frame, right..right + 1, top..bottom + 1), accent()));
+    let (width, height) = ((right - left + 1) as usize, (bottom - top + 1) as usize);
+    let space = around(&frame, &[Area::of(GRID)]);
+    let line = 2 * width + 2 * (height - 2);
+    assert_eq!(count(&space, accent()), line);
+    assert_eq!(count(&space, background()), space.len() - line);
+    assert!(all(&cells_of(&frame, Area::of(GRID)), background()));
+    assert!(none(&strip(&frame), accent()));
+
+    // With the zoom gone, the space around the grid is as it was.
+    tiles[0].zoomed = false;
+    assert!(scene_is_stale(&frame, &tiles, &[]));
+    mark_everything(&mut frame);
+    draw_scene(&mut frame, &mut tiles, &[]);
+    let space = around(&frame, &[Area::of(GRID)]);
+    assert_eq!(count(&space, MARK), space.len() - line);
+    assert_eq!(count(&space, background()), line);
+    assert!(all(&cells_of(&frame, Area::of(GRID)), MARK));
+    assert!(all(&strip(&frame), MARK));
+}
+
+#[test]
+fn every_pane_that_takes_what_is_typed_is_set_apart_as_the_focused_pane_is() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let outside = around(&frame, &QUARTERS);
+    let focus_only = set_apart(&frame, &CROSS, &QUARTERS[..1], &[]);
+    assert_eq!(count(&outside, accent()), focus_only);
+
+    // The other panes are marked too, and the lines between them are all
+    // in the accent, with a line round the grid.
+    for tile in &mut tiles {
+        tile.broadcast = true;
+    }
+    assert!(scene_is_stale(&frame, &tiles, &CROSS));
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert!(!scene_is_stale(&frame, &tiles, &CROSS));
+    let outside = around(&frame, &QUARTERS);
+    assert_eq!(count(&outside, line_color()), 0);
+    let marked = set_apart(&frame, &CROSS, &QUARTERS, &QUARTERS);
+    assert_eq!(count(&outside, accent()), marked);
+    assert!(marked > cross_pixels(&frame));
+    let (x, y) = cross_at(&frame);
+    assert!(all(&area(&frame, 0..frame.width, y..y + 1), accent()));
+    assert!(all(&area(&frame, x..x + 1, frame.layout.strip_height()..frame.height), accent()));
+    // And the cells show what they did.
+    assert!(all(&cells_of(&frame, QUARTERS[3]), background()));
+}
+
+#[test]
+fn a_pane_that_takes_what_is_typed_has_a_line_round_the_grid_only_where_it_is_at_the_edge() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    // The keyboard in the upper left, which is the first, and the lower
+    // right one taking what is typed.
+    tiles[3].broadcast = true;
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let outside = around(&frame, &QUARTERS);
+    let marked = set_apart(&frame, &CROSS, &[QUARTERS[0], QUARTERS[3]], &[QUARTERS[3]]);
+    assert_eq!(count(&outside, accent()), marked);
+
+    // Its bottom and its right, and not its top or left side, which are the
+    // lines of the cross and not the edge of the grid.
+    let (x, y) = cross_at(&frame);
+    let (right, bottom) = (380, 210);
+    assert!(all(&area(&frame, x..right + 1, bottom..bottom + 1), accent()));
+    assert!(all(&area(&frame, right..right + 1, y..bottom + 1), accent()));
+    // Nothing on the sides of the grid that the pane is not at, apart from
+    // the lines that go through the space there to the window's edge.
+    assert!(none(&area(&frame, x + 1..right + 1, 35..36), accent()));
+    assert!(none(&area(&frame, 4..5, y + 1..bottom + 1), accent()));
+}
+
+#[test]
+fn setting_panes_apart_repaints_the_lines_and_the_space_around_the_grid_and_no_cell() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    for tile in &mut tiles {
+        tile.print("some\r\ntext");
+    }
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+
+    mark_everything(&mut frame);
+    tiles[1].broadcast = true;
+    tiles[2].zoomed = true;
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    for pane in QUARTERS {
+        assert!(all(&cells_of(&frame, pane), MARK));
+    }
+    assert!(all(&strip(&frame), MARK));
+    let outside = around(&frame, &QUARTERS);
+    assert!(count(&outside, accent()) > 0);
+
+    // Nothing at all if nothing is set apart otherwise.
+    mark_everything(&mut frame);
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert!(all(&frame.pixels, MARK));
+}
+
+#[test]
+fn what_is_set_apart_and_then_is_not_leaves_the_picture_as_it_was() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    let before = frame.pixels.clone();
+
+    // Some panes at the edges of the grid, and then all of them.
+    for set in [[false, true, false, false], [false, false, true, true], [true; 4]] {
+        for (tile, set) in tiles.iter_mut().zip(set) {
+            tile.broadcast = set;
+        }
+        draw_scene(&mut frame, &mut tiles, &CROSS);
+        assert!(frame.pixels != before, "{set:?}");
+        let marked = set_apart(&frame, &CROSS, &QUARTERS[..1], &[]);
+        assert!(count(&around(&frame, &QUARTERS), accent()) > marked, "{set:?}");
+    }
+    tiles[3].broadcast = true;
+    tiles[3].zoomed = true;
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    for tile in &mut tiles {
+        tile.broadcast = false;
+        tile.zoomed = false;
+    }
+    assert!(scene_is_stale(&frame, &tiles, &CROSS));
+    draw_scene(&mut frame, &mut tiles, &CROSS);
+    assert!(frame.pixels == before);
+}
+
+#[test]
+fn a_pane_that_is_set_apart_and_moves_takes_its_line_round_the_grid_with_it() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = [Tile::new(1, LEFT), Tile::new(2, RIGHT)];
+    tiles[0].focused = true;
+    tiles[1].broadcast = true;
+    draw_scene(&mut frame, &mut tiles, &[DOWN]);
+    // The right one: its top, its bottom and its right side.
+    let right_only = set_apart(&frame, &[DOWN], &[LEFT, RIGHT], &[RIGHT]);
+    assert_eq!(count(&around(&frame, &[LEFT, RIGHT]), accent()), right_only);
+
+    // Now it is the left one, and nothing of the right side is left.
+    tiles[1].broadcast = false;
+    tiles[0].broadcast = true;
+    draw_scene(&mut frame, &mut tiles, &[DOWN]);
+    let left_only = set_apart(&frame, &[DOWN], &[LEFT, RIGHT], &[LEFT]);
+    assert_eq!(count(&around(&frame, &[LEFT, RIGHT]), accent()), left_only);
+    assert!(none(&area(&frame, 380..381, 35..211), accent()));
 }

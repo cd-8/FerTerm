@@ -517,6 +517,8 @@ impl Session {
                 area,
                 overlay: if has_focus { overlay } else { &NO_OVERLAY },
                 focused: has_focus && active,
+                broadcast: false,
+                zoomed: false,
             };
             (view, pane.terminal_mut())
         });

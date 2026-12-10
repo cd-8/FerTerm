@@ -90,6 +90,10 @@ pub struct Shown {
     area: Area,
     size: Size,
     focused: bool,
+    /// Whether it was set apart as `PaneView::broadcast` and
+    /// `PaneView::zoomed` say, which the frame draws outside of the pane.
+    broadcast: bool,
+    zoomed: bool,
     /// The overlay that was drawn over it.
     overlay: Overlay,
     /// The cursor the pixels show on its terminal's rows, if they show one:
@@ -109,6 +113,8 @@ impl Shown {
             area: Area::default(),
             size: Size::new(0, 0),
             focused: false,
+            broadcast: false,
+            zoomed: false,
             overlay: Overlay::default(),
             cursor: None,
             marks: Marks::default(),
@@ -130,6 +136,8 @@ impl Shown {
         self.blank
             || view.area != self.area
             || view.focused != self.focused
+            || view.broadcast != self.broadcast
+            || view.zoomed != self.zoomed
             || *view.overlay != self.overlay
     }
 
@@ -232,6 +240,8 @@ impl Shown {
         self.area = view.area;
         self.size = size;
         self.focused = view.focused;
+        self.broadcast = view.broadcast;
+        self.zoomed = view.zoomed;
         moved
     }
 
