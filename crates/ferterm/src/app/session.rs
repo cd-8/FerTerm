@@ -1061,6 +1061,7 @@ mod tests {
     use std::time::Instant;
 
     mod modal;
+    mod panes;
     mod playing;
     mod recording;
     mod window;
