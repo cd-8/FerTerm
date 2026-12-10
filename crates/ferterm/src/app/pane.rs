@@ -471,6 +471,7 @@ pub(super) mod tests {
             program: program.into(),
             args: args.iter().map(OsString::from).collect(),
             cwd: None,
+            env: Vec::new(),
         }
     }
 

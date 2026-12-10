@@ -66,6 +66,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, UsageErro
                 program: args.next().ok_or(UsageError)?,
                 args: args.collect(),
                 cwd: None,
+                env: Vec::new(),
             });
             break;
         } else {

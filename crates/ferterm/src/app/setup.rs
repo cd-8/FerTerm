@@ -111,6 +111,7 @@ impl Setup {
             program: program.as_ref().map_or_else(usual, Into::into),
             args: args.iter().map(Into::into).collect(),
             cwd: None,
+            env: Vec::new(),
         }
     }
 
@@ -400,6 +401,7 @@ mod tests {
             program: program.into(),
             args: args.iter().map(OsString::from).collect(),
             cwd: None,
+            env: Vec::new(),
         }
     }
 
