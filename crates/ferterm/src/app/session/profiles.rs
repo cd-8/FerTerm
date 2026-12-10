@@ -32,6 +32,7 @@ use super::super::tabs::Tabs;
 use super::Session;
 use crate::command::Direction;
 use crate::profiles::{Catalog, Profile};
+use crate::render::Rgb;
 
 impl Session {
     /// Gives the session the profiles to list and to look up: those of the
@@ -54,8 +55,17 @@ impl Session {
 
     /// Opens a tab that runs `profile`, and shows it at once. If the program
     /// cannot be started, a notice says why, and nothing changes.
+    ///
+    /// A profile that has a colour for its tab gives it to the tab it opens.
     pub(super) fn launch(&mut self, profile: &Profile) {
+        let before = self.tabs.tab_count();
         self.change_with(Source::Profile(profile), Tabs::new_tab);
+        let opened = self.tabs.tab_count() > before;
+        if let (Some([red, green, blue]), Some(active), true) =
+            (profile.tab_color, self.tabs.active(), opened)
+        {
+            self.tabs.set_tab_color(active, Some(Rgb(red, green, blue)));
+        }
     }
 
     /// Divides the focused pane and starts, in the new half, what the pane

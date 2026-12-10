@@ -4,8 +4,11 @@
 //! Nothing here needs a shell, a terminal or a window. Panes are only named,
 //! by the [`PaneId`]s that whoever spawns them hands out. A [`Tabs`] changes
 //! nothing but itself, and what takes more than that it hands back for its
-//! owner to do: every operation returns a [`Change`], which says what shells
-//! there are to start and to end and what to look at again.
+//! owner to do: every operation that opens, closes or shows panes returns a
+//! [`Change`], which says what shells there are to start and to end and what
+//! to look at again. The few that only name, colour or reorder the tabs
+//! change no pane's shell or place, and say by a `bool` whether they changed
+//! anything.
 //!
 //! ```text
 //!    tab 0         tab 1, active        tab 2
@@ -52,12 +55,18 @@
 mod arrange;
 mod splits;
 
+#[cfg(test)]
+mod row_tests;
+
+use std::mem;
+
 use ferterm_core::Size;
 
 use self::splits::Splits;
 use super::area::Area;
 use super::pane::PaneId;
 use crate::command::Direction;
+use crate::render::Rgb;
 
 /// The tabs of a window, the panes in each of them, and where the focus is.
 ///
@@ -70,6 +79,12 @@ pub struct Tabs {
     /// The index of the active tab: always that of a tab while there is
     /// one, and 0 while there is none.
     active: usize,
+    /// The tab that was shown before the active one, by its [`Tab::id`], for
+    /// [`Tabs::toggle_last_tab`] to go back to. `None` while that tab is not
+    /// there any more, or none was shown before.
+    last: Option<u64>,
+    /// The [`Tab::id`] the next tab opened gets.
+    next_id: u64,
 }
 
 #[derive(Debug)]
@@ -77,15 +92,55 @@ struct Tab {
     splits: Splits,
     /// The pane with the focus, which is one of `splits`.
     focused: PaneId,
+    /// Tells this tab from every other that the model has held. An index
+    /// does not: it changes as tabs come and go and are moved.
+    id: u64,
+    /// What the user called the tab. `None` leaves it to be named after
+    /// the title of the shell in its focused pane.
+    name: Option<String>,
+    /// The colour the user gave the tab, if any.
+    color: Option<Rgb>,
+    /// Whether a pane of this tab printed something while another tab was
+    /// shown, and the tab has not been shown since.
+    activity: bool,
 }
 
 impl Tab {
-    fn new(pane: PaneId) -> Tab {
+    fn new(pane: PaneId, id: u64) -> Tab {
         Tab {
             splits: Splits::new(pane),
             focused: pane,
+            id,
+            name: None,
+            color: None,
+            activity: false,
         }
     }
+}
+
+/// The colours that a tab can be given, each by its name: those that Tabby
+/// has for its tabs. A tab can also have none.
+pub const TAB_COLORS: [(&str, Rgb); 6] = [
+    ("Blue", Rgb(0x02, 0x75, 0xd8)),
+    ("Green", Rgb(0x5c, 0xb8, 0x5c)),
+    ("Orange", Rgb(0xf0, 0xad, 0x4e)),
+    ("Purple", Rgb(0x61, 0x3d, 0x7c)),
+    ("Red", Rgb(0xd9, 0x53, 0x4f)),
+    ("Yellow", Rgb(0xff, 0xd5, 0x00)),
+];
+
+/// What a tab shows of itself besides the panes in it, for whoever draws the
+/// row of tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark<'a> {
+    /// What the user called the tab, or `None` for it to be named after its
+    /// shell.
+    pub name: Option<&'a str>,
+    /// The colour the user gave the tab.
+    pub color: Option<Rgb>,
+    /// A pane of the tab printed something since it was last shown. Never
+    /// true of the active tab.
+    pub activity: bool,
 }
 
 /// What an operation on a [`Tabs`] changed, for its owner to follow up on.
@@ -138,8 +193,10 @@ impl Tabs {
     /// One tab holding the one pane `first`, which has the focus.
     pub fn new(first: PaneId) -> Tabs {
         Tabs {
-            tabs: vec![Tab::new(first)],
+            tabs: vec![Tab::new(first, 0)],
             active: 0,
+            last: None,
+            next_id: 1,
         }
     }
 
@@ -292,8 +349,9 @@ impl Tabs {
             return Change::NONE;
         }
         let index = if self.is_empty() { 0 } else { self.active + 1 };
-        self.tabs.insert(index, Tab::new(pane));
-        self.active = index;
+        self.tabs.insert(index, Tab::new(pane, self.next_id));
+        self.next_id += 1;
+        self.show(index);
         Change {
             opened: Some(pane),
             ..Change::SHOWN
@@ -323,8 +381,150 @@ impl Tabs {
         if index == self.active || index >= self.tabs.len() {
             return Change::NONE;
         }
-        self.active = index;
+        self.show(index);
         Change::SHOWN
+    }
+
+    /// Makes the tab that was shown before the active one active again, as
+    /// `alt+tab` does between windows: so the same command goes back and
+    /// forth between two tabs. Does nothing if no other tab was shown
+    /// before, or the one that was is closed.
+    pub fn toggle_last_tab(&mut self) -> Change {
+        let index = self
+            .last
+            .and_then(|id| self.tabs.iter().position(|tab| tab.id == id));
+        index.map_or(Change::NONE, |index| self.select_tab(index))
+    }
+
+    /// Closes every tab but the active one, with all their panes, which the
+    /// change lists as closed in the order of the tabs. The active tab and
+    /// what is on show stay as they are.
+    pub fn close_other_tabs(&mut self) -> Change {
+        let mut closed = self.close_tabs(0, self.active);
+        closed.extend(self.close_tabs(1, self.tabs.len()));
+        Change {
+            closed,
+            ..Change::NONE
+        }
+    }
+
+    /// Closes every tab after the active one, with all their panes. The
+    /// active tab and what is on show stay as they are.
+    pub fn close_tabs_to_the_right(&mut self) -> Change {
+        let closed = self.close_tabs(self.active + 1, self.tabs.len());
+        Change {
+            closed,
+            ..Change::NONE
+        }
+    }
+
+    /// Closes every tab before the active one, with all their panes. The
+    /// active tab and what is on show stay as they are, and it is the first
+    /// tab now.
+    pub fn close_tabs_to_the_left(&mut self) -> Change {
+        let closed = self.close_tabs(0, self.active);
+        Change {
+            closed,
+            ..Change::NONE
+        }
+    }
+
+    /// Names the tab at `index` as the user wants it called. A name that is
+    /// blank is none: the tab is named after its shell again. Returns
+    /// whether the tab's name changed, which is not if there is no such tab
+    /// or it was called that already.
+    pub fn rename_tab(&mut self, index: usize, name: &str) -> bool {
+        let name = name.trim();
+        let name = (!name.is_empty()).then(|| name.to_owned());
+        match self.tabs.get_mut(index) {
+            Some(tab) if tab.name != name => {
+                tab.name = name;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Gives the tab at `index` a colour, or none with `None`. Returns
+    /// whether the colour changed, which is not if there is no such tab or
+    /// it had that colour already.
+    pub fn set_tab_color(&mut self, index: usize, color: Option<Rgb>) -> bool {
+        match self.tabs.get_mut(index) {
+            Some(tab) if tab.color != color => {
+                tab.color = color;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves the tab at `from` to `to`, and the tabs between them by one
+    /// place the other way. The tab that is active is still the active one,
+    /// wherever it has gone. Returns whether anything moved, which is not
+    /// if either place has no tab or they are the same.
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        let count = self.tabs.len();
+        if from == to || from >= count || to >= count {
+            return false;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        let active = self.active;
+        self.active = if active == from {
+            to
+        } else if from < active && active <= to {
+            active - 1
+        } else if to <= active && active < from {
+            active + 1
+        } else {
+            active
+        };
+        true
+    }
+
+    /// Moves the active tab one place towards the first. The first tab does
+    /// not go round to the end: nothing moves.
+    pub fn move_tab_left(&mut self) -> bool {
+        self.active
+            .checked_sub(1)
+            .is_some_and(|to| self.move_tab(self.active, to))
+    }
+
+    /// Moves the active tab one place towards the last. The last tab does
+    /// not go round to the start: nothing moves.
+    pub fn move_tab_right(&mut self) -> bool {
+        self.move_tab(self.active, self.active + 1)
+    }
+
+    /// Notes that `pane` printed something. If its tab is not the one on
+    /// show, the tab is marked as having activity until it is shown. Returns
+    /// whether that is a change to what the tab shows: it is not if the
+    /// pane's tab is on show, is already marked, or is not held.
+    pub fn note_output(&mut self, pane: PaneId) -> bool {
+        match self.tab_of(pane) {
+            Some(index) if index != self.active => {
+                !mem::replace(&mut self.tabs[index].activity, true)
+            }
+            _ => false,
+        }
+    }
+
+    /// Closes the tab at `index`, whether or not it is the active one, with
+    /// every pane in it, which the change lists as closed. If it is not the
+    /// active tab, that stays active and what is on show stays as it is.
+    /// Does nothing if there is no such tab.
+    pub fn close_tab_at(&mut self, index: usize) -> Change {
+        if index == self.active {
+            return self.close_tab();
+        }
+        if index >= self.tabs.len() {
+            return Change::NONE;
+        }
+        let tab = self.remove_tab(index);
+        Change {
+            closed: tab.splits.panes(),
+            ..Change::NONE
+        }
     }
 
     /// Closes the active tab with every pane in it, which the change lists
@@ -384,9 +584,48 @@ impl Tabs {
         self.tabs.iter().map(|tab| tab.focused)
     }
 
+    /// What every tab shows of itself besides its panes, in the order of the
+    /// tabs.
+    pub fn tab_marks(&self) -> impl ExactSizeIterator<Item = Mark<'_>> {
+        self.tabs.iter().map(|tab| Mark {
+            name: tab.name.as_deref(),
+            color: tab.color,
+            activity: tab.activity,
+        })
+    }
+
     /// True once the last pane has closed, and until a pane is added again.
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
+    }
+
+    /// Makes the tab at `index`, which must be there, the active one. The
+    /// tab that was active is the one that [`Tabs::toggle_last_tab`] goes
+    /// back to, and the one that is shown now has had all its activity seen.
+    fn show(&mut self, index: usize) {
+        if self.active != index
+            && let Some(shown) = self.tabs.get(self.active)
+        {
+            self.last = Some(shown.id);
+        }
+        self.active = index;
+        self.tabs[index].activity = false;
+    }
+
+    /// Takes the tabs from index `from` up to but not including `to` out of
+    /// the row, and returns the panes that went with them. None of them may
+    /// be the active tab, which stays the active one.
+    fn close_tabs(&mut self, from: usize, to: usize) -> Vec<PaneId> {
+        let to = to.min(self.tabs.len());
+        let from = from.min(to);
+        let gone: Vec<Tab> = self.tabs.drain(from..to).collect();
+        if from < self.active {
+            self.active -= gone.len();
+        }
+        if gone.iter().any(|tab| Some(tab.id) == self.last) {
+            self.last = None;
+        }
+        gone.iter().flat_map(|tab| tab.splits.panes()).collect()
     }
 
     /// Takes the tab at `index` out of the row. The active tab stays the
@@ -399,6 +638,18 @@ impl Tabs {
         }
         // Past the end only if the last tab of the row went while active.
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        // A tab that took the place of the one that went is shown now. And
+        // there is no going back to a tab that is closed, or to the one that
+        // is shown.
+        if let Some(shown) = self.tabs.get_mut(self.active) {
+            shown.activity = false;
+            if self.last == Some(shown.id) {
+                self.last = None;
+            }
+        }
+        if self.last == Some(tab.id) {
+            self.last = None;
+        }
         tab
     }
 }

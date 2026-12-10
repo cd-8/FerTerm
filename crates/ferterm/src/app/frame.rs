@@ -37,7 +37,7 @@ pub use self::patches::Patches;
 use self::shown::{Painter, Scratch, Shown};
 use super::area::Area;
 use super::pane::PaneId;
-use super::strip::{Button, Look, Strip};
+use super::strip::{Button, Look, Strip, TabLook};
 pub use crate::render::HighlightKind;
 use crate::render::{Canvas, Fonts, Renderer, Theme};
 
@@ -282,20 +282,26 @@ impl Frame {
         self.lay_out();
     }
 
-    /// Sets the title, which the strip shows while it has fewer than two
-    /// tabs to show.
-    pub fn set_title(&mut self, title: &str) {
-        self.strip.set_title(title);
-    }
-
-    /// Tells the strip its tabs: the label of each, from the left, and
-    /// which one is the active one, counted from 0. From two tabs on the
-    /// strip shows them in place of the title.
+    /// Tells the strip its tabs: what each shows, from the left, and which
+    /// one is the active one, counted from 0.
     ///
     /// Pass all of them every time: the strip finds out by itself whether
     /// anything it shows is different, and is painted again only then.
-    pub fn set_tabs<S: AsRef<str>>(&mut self, labels: impl IntoIterator<Item = S>, active: usize) {
-        self.strip.set_tabs(labels, active);
+    pub fn set_tabs<'a>(&mut self, looks: impl IntoIterator<Item = TabLook<'a>>, active: usize) {
+        self.strip.set_tabs(looks, active);
+    }
+
+    /// Says whether the tab under the pointer has a button to close it.
+    pub fn set_close_buttons(&mut self, shown: bool) {
+        self.strip.set_close_buttons(shown);
+    }
+
+    /// How far across the tab at `index` the pixel column `x` is, as a part
+    /// of its width from 0 at its left edge to 1 at its right one, or `None`
+    /// for a tab that is not there or has no width. `x` may be outside the
+    /// tab.
+    pub fn across_tab(&self, index: usize, x: f64) -> Option<f64> {
+        self.strip.across_tab(index, x)
     }
 
     /// Says which button of the strip the pointer has hold of and how, or
@@ -1080,7 +1086,7 @@ pub(super) mod tests {
         // What a frame shows of a title and of a line in a terminal.
         let drawn = |frame: &mut Screen| {
             frame.resize(600, 300);
-            frame.set_title("Sphinx");
+            frame.set_tabs(looks(["Sphinx"]), 0);
             let mut terminal = Terminal::new(frame.grid_size());
             terminal.advance(b"\x1b[?25lSphinx of black quartz");
             draw(frame, &mut terminal, &Overlay::default());
@@ -2300,34 +2306,40 @@ pub(super) mod tests {
         pixel(Theme::default().strip)
     }
 
+    /// Tabs with these titles and their numbers, as the strip is told of
+    /// them.
+    fn looks<const N: usize>(titles: [&str; N]) -> [TabLook<'_>; N] {
+        titles.map(TabLook::titled)
+    }
+
     #[test]
     fn the_strip_is_along_the_top_and_the_cells_start_below_it() {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(60, 6)) else {
             return;
         };
-        frame.set_title("FerTerm");
         // A first row of inverse blanks, which paints every pixel of its
         // cells in the foreground colour, and no cursor.
         let light = pixel(Theme::default().foreground);
         terminal.advance(format!("\x1b[?25l\x1b[7m{}", " ".repeat(60)).as_bytes());
         draw(&mut frame, &mut terminal, &Overlay::default());
 
-        // The strip is 32 pixels tall and as wide as the picture, and all
-        // but its title and its icons is its own colour.
+        // The strip is 38 pixels tall and as wide as the picture, and all
+        // but its buttons' icons is its own colour.
         let strip = strip(&frame);
-        assert_eq!(strip.len(), (frame.width * 32) as usize);
+        assert_eq!(strip.len(), (frame.width * 38) as usize);
         let plain = strip.iter().filter(|&&pixel| pixel == strip_color());
         assert!(plain.count() * 10 > strip.len() * 9);
         for x in [0, frame.width - 1] {
-            assert_eq!(area(&frame, x..x + 1, 0..32), [strip_color(); 32]);
-            assert_eq!(area(&frame, x..x + 1, 32..33), [background()]);
+            assert_eq!(area(&frame, x..x + 1, 0..38), [strip_color(); 38]);
+            assert_eq!(area(&frame, x..x + 1, 38..39), [background()]);
         }
 
-        // The cells start six pixels below it and eight from the left edge.
+        // The cells start fifteen pixels below it and fifteen from the left
+        // edge.
         assert!(all(&row(&frame, 0), light));
-        assert_eq!(area(&frame, 8..9, 38..39), [light]);
-        assert_eq!(area(&frame, 7..8, 38..39), [background()]);
-        assert_eq!(area(&frame, 8..9, 37..38), [background()]);
+        assert_eq!(area(&frame, 15..16, 53..54), [light]);
+        assert_eq!(area(&frame, 14..15, 53..54), [background()]);
+        assert_eq!(area(&frame, 15..16, 52..53), [background()]);
         assert!(all(&row(&frame, 1), background()));
         assert!(all(&margins(&frame), background()));
     }
@@ -2337,7 +2349,7 @@ pub(super) mod tests {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(60, 6)) else {
             return;
         };
-        frame.set_title("FerTerm");
+        frame.set_tabs(looks(["FerTerm"]), 0);
         draw(&mut frame, &mut terminal, &Overlay::default());
 
         mark_everything(&mut frame);
@@ -2357,10 +2369,10 @@ pub(super) mod tests {
         // Something of everything below the strip, to see that it stays.
         terminal.advance(b"text\r\nmore text");
         let overlay = full_overlay();
-        frame.set_title("FerTerm");
+        frame.set_tabs(looks(["FerTerm"]), 0);
 
         let changes: [fn(&mut Frame); 7] = [
-            |frame| frame.set_title("FerTerm [NORMAL]"),
+            |frame| frame.set_tabs(looks(["FerTerm [NORMAL]"]), 0),
             |frame| frame.mark_button(Some((Button::Maximize, Look::Hover))),
             |frame| frame.mark_button(Some((Button::Maximize, Look::Pressed))),
             |frame| frame.mark_button(Some((Button::Close, Look::Pressed))),
@@ -2394,7 +2406,7 @@ pub(super) mod tests {
         let Some((mut frame, mut terminal)) = frame_of(Size::new(60, 6)) else {
             return;
         };
-        frame.set_title("FerTerm");
+        frame.set_tabs(looks(["FerTerm"]), 0);
         draw(&mut frame, &mut terminal, &Overlay::default());
         let before = strip(&frame);
 
@@ -2404,7 +2416,7 @@ pub(super) mod tests {
             assert!(strip(&frame) == before, "at {font_px}");
             // And the cells start where they did.
             let origin = (frame.layout.col_left(0), frame.layout.row_top(0));
-            assert_eq!(origin, (8, 38), "at {font_px}");
+            assert_eq!(origin, (15, 53), "at {font_px}");
         }
     }
 
@@ -2414,7 +2426,7 @@ pub(super) mod tests {
             return;
         };
         let plain = Overlay::default();
-        frame.set_title("FerTerm");
+        frame.set_tabs(looks(["FerTerm"]), 0);
         draw(&mut frame, &mut terminal, &plain);
         let needed = frame.size_of(Size::new(60, 6));
 
@@ -2426,9 +2438,9 @@ pub(super) mod tests {
         assert!(is_stale(&frame, &plain));
         // In the same pixels there is a strip twice as tall, twice the
         // space, and room for fewer cells of twice the size.
-        assert_eq!(frame.layout.strip_height(), 64);
+        assert_eq!(frame.layout.strip_height(), 76);
         let origin = (frame.layout.col_left(0), frame.layout.row_top(0));
-        assert_eq!(origin, (16, 76));
+        assert_eq!(origin, (30, 106));
         let grid = frame.grid_size();
         assert!((25..=30).contains(&grid.cols) && grid.rows <= 2, "{grid:?}");
         let (width, height) = frame.size_of(Size::new(60, 6));
@@ -2437,7 +2449,7 @@ pub(super) mod tests {
         mark_everything(&mut frame);
         draw(&mut frame, &mut terminal, &plain);
         assert!(none(&frame.pixels, MARK));
-        assert_eq!(strip(&frame).len(), (frame.width * 64) as usize);
+        assert_eq!(strip(&frame).len(), (frame.width * 76) as usize);
         assert!(all(&margins(&frame), background()));
     }
 
@@ -2471,27 +2483,36 @@ pub(super) mod tests {
         assert_eq!(at(&frame, right - 20, 16), None);
         frame.set_scale(2.0).unwrap();
         assert_eq!(at(&frame, 380, 50), close);
-        assert_eq!(at(&frame, 110, 63), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(&frame, 110, 64), Some(Target::Between));
+        assert_eq!(at(&frame, 20, 75), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(&frame, 20, 76), Some(Target::Between));
 
         // What is in the strip is where the strip has it, from the moment
-        // it is told and before any of it is drawn: the button for a new
-        // tab after the title, and the tabs when there are two or more.
+        // it is told and before any of it is drawn: the buttons for a new
+        // tab and for the profiles, and the tabs before them.
         let button = |button| Some(Target::Strip(Part::Button(button)));
-        assert_eq!(at(&frame, 60, 63), button(Button::NewTab));
+        frame.resize(1000, 300);
+        assert_eq!(at(&frame, 60, 50), button(Button::NewTab));
+        assert_eq!(at(&frame, 100, 50), button(Button::Profiles));
         frame.set_scale(1.0).unwrap();
         frame.resize(916, 300);
         assert_eq!(at(&frame, 20, 16), button(Button::NewTab));
-        frame.set_tabs(["one", "two", "three"], 0);
+        assert_eq!(at(&frame, 50, 16), button(Button::Profiles));
+        frame.set_tabs(looks(["one", "two", "three"]), 0);
+        // Three tabs of 194 pixels share what the other buttons leave.
         assert_eq!(at(&frame, 20, 16), button(Button::Tab(0)));
-        assert_eq!(at(&frame, 479, 31), button(Button::Tab(2)));
-        assert_eq!(at(&frame, 480, 16), button(Button::NewTab));
-        assert_eq!(at(&frame, 512, 16), Some(Target::Strip(Part::Grip)));
-        assert_eq!(at(&frame, 479, 32), Some(Target::Between));
+        assert_eq!(at(&frame, 165, 10), button(Button::TabClose(0)));
+        assert_eq!(at(&frame, 581, 31), button(Button::Tab(2)));
+        assert_eq!(at(&frame, 582, 16), button(Button::NewTab));
+        assert_eq!(at(&frame, 620, 16), button(Button::Profiles));
+        assert_eq!(at(&frame, 658, 16), Some(Target::Strip(Part::Grip)));
+        assert_eq!(at(&frame, 740, 16), button(Button::Settings));
+        assert_eq!(at(&frame, 581, 38), Some(Target::Between));
         // An edge comes before a tab as before anything else.
         assert_eq!(at(&frame, 200, 2), Some(Target::Edge(Edge::Top)));
-        frame.set_tabs(["one"], 0);
-        assert_eq!(at(&frame, 200, 16), Some(Target::Strip(Part::Grip)));
+        frame.set_tabs(looks(["one"]), 0);
+        assert_eq!(at(&frame, 199, 16), button(Button::Tab(0)));
+        assert_eq!(at(&frame, 200, 16), button(Button::NewTab));
+        assert_eq!(at(&frame, 300, 16), Some(Target::Strip(Part::Grip)));
     }
 
     #[test]
@@ -2501,14 +2522,14 @@ pub(super) mod tests {
         };
         terminal.advance(b"text\r\nmore text");
         let overlay = full_overlay();
-        frame.set_title("FerTerm");
+        frame.set_tabs(looks(["one"]), 0);
         draw(&mut frame, &mut terminal, &overlay);
         let titled = strip(&frame);
 
         let changes: [fn(&mut Frame); 5] = [
-            |frame| frame.set_tabs(["one", "two"], 0),
-            |frame| frame.set_tabs(["one", "two"], 1),
-            |frame| frame.set_tabs(["one", "two", "three"], 1),
+            |frame| frame.set_tabs(looks(["one", "two"]), 0),
+            |frame| frame.set_tabs(looks(["one", "two"]), 1),
+            |frame| frame.set_tabs(looks(["one", "two", "three"]), 1),
             |frame| frame.mark_button(Some((Button::Tab(0), Look::Hover))),
             |frame| frame.mark_button(Some((Button::NewTab, Look::Pressed))),
         ];
@@ -2530,9 +2551,9 @@ pub(super) mod tests {
             assert!(all(&frame.pixels, MARK), "change {index}, made again");
         }
 
-        // With one tab again, the strip is as it was with its title.
+        // With one tab again, the strip is as it was with it.
         frame.mark_button(None);
-        frame.set_tabs(["one"], 0);
+        frame.set_tabs(looks(["one"]), 0);
         draw(&mut frame, &mut terminal, &overlay);
         assert!(strip(&frame) == titled);
     }
@@ -2602,7 +2623,7 @@ pub(super) mod tests {
         assert_eq!(frame.painted, [rows_rect(&frame, 5..6)]);
 
         // The strip, and nothing below it.
-        frame.set_title("another title");
+        frame.set_tabs(looks(["another title"]), 0);
         draw(&mut frame, &mut terminal, &plain);
         let strip = Rect {
             height: frame.layout.strip_height(),
@@ -2691,13 +2712,12 @@ pub(super) mod tests {
     #[test]
     fn a_frame_shorter_than_its_strip_shows_as_much_of_the_strip_as_fits() {
         let Some(mut frame) = frame() else { return };
-        frame.set_title("FerTerm");
         frame.resize(300, 10);
         let mut terminal = Terminal::new(frame.grid_size());
         terminal.advance(b"x");
         mark_everything(&mut frame);
         draw(&mut frame, &mut terminal, &full_overlay());
         assert!(none(&frame.pixels, MARK));
-        assert_eq!(area(&frame, 150..151, 0..10), [strip_color(); 10]);
+        assert_eq!(area(&frame, 100..101, 0..10), [strip_color(); 10]);
     }
 }

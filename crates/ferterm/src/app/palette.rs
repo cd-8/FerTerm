@@ -66,7 +66,9 @@ mod rank;
 
 use std::borrow::Cow;
 
-use crate::command::Command;
+use super::tabs::TAB_COLORS;
+use crate::command::{Command, Direction};
+use crate::render::Rgb;
 
 /// How many characters can be typed. No name or description is as long,
 /// and a search that looks through all of them for every key typed should
@@ -97,20 +99,77 @@ pub type Lead = fn(&str, usize) -> Option<Entry>;
 /// another: keys that are in it more than once for a command are given
 /// once.
 pub fn entries(bindings: &[(String, Command)]) -> Vec<Entry> {
-    let entry = |&command: &Command| {
-        let mut keys: Vec<String> = Vec::new();
-        for (bound, _) in bindings.iter().filter(|(_, to)| *to == command) {
-            if !keys.contains(bound) {
-                keys.push(bound.clone());
-            }
-        }
-        Entry {
-            name: command.name().into(),
-            description: command.description().into(),
-            keys,
-        }
+    let entry = |&command: &Command| Entry {
+        name: command.name().into(),
+        description: command.description().into(),
+        keys: keys_of(command, bindings),
     };
     Command::ALL.iter().map(entry).collect()
+}
+
+/// The keys that run `command` according to `bindings`, in the order they
+/// are in there, each once.
+fn keys_of(command: Command, bindings: &[(String, Command)]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for (bound, _) in bindings.iter().filter(|(_, to)| *to == command) {
+        if !keys.contains(bound) {
+            keys.push(bound.clone());
+        }
+    }
+    keys
+}
+
+/// What the menu of a tab lists, each by the name it is listed as, in the
+/// order of the list, and the command that choosing it runs. The commands
+/// act on the tab on show, which is the tab whose menu it is.
+pub const TAB_MENU: &[(&str, Command)] = &[
+    ("Rename tab", Command::RenameTab),
+    ("Colour\u{2026}", Command::SetTabColor),
+    ("Move left", Command::MoveTabLeft),
+    ("Move right", Command::MoveTabRight),
+    ("Duplicate tab", Command::DuplicateTab),
+    ("Split right", Command::Split(Direction::Right)),
+    ("Split down", Command::Split(Direction::Down)),
+    ("Split left", Command::Split(Direction::Left)),
+    ("Split up", Command::Split(Direction::Up)),
+    ("Close tab", Command::CloseTab),
+    ("Close other tabs", Command::CloseOtherTabs),
+    ("Close tabs to the right", Command::CloseTabsToTheRight),
+    ("Close tabs to the left", Command::CloseTabsToTheLeft),
+];
+
+/// The entries of the menu of a tab, in the order of [`TAB_MENU`], so that
+/// the entry at a place is of the command at that place there. Each has what
+/// its command does as its description, and the keys that run it according
+/// to `bindings`, as for [`entries`].
+pub fn tab_menu(bindings: &[(String, Command)]) -> Vec<Entry> {
+    let entry = |&(name, command): &(&'static str, Command)| Entry {
+        name: name.into(),
+        description: command.description().into(),
+        keys: keys_of(command, bindings),
+    };
+    TAB_MENU.iter().map(entry).collect()
+}
+
+/// The entries of the list of colours for a tab, none first and then each
+/// of [`TAB_COLORS`], with the colour each stands for in the order of the
+/// entries: `None` for the one that takes the colour away.
+pub fn tab_colors() -> Vec<(Entry, Option<Rgb>)> {
+    let none = Entry {
+        name: "No colour".into(),
+        description: "The tab is as the others are".into(),
+        keys: Vec::new(),
+    };
+    let colored = TAB_COLORS.iter().map(|&(name, color)| {
+        let Rgb(red, green, blue) = color;
+        let entry = Entry {
+            name: name.into(),
+            description: format!("#{red:02x}{green:02x}{blue:02x}").into(),
+            keys: Vec::new(),
+        };
+        (entry, Some(color))
+    });
+    std::iter::once((none, None)).chain(colored).collect()
 }
 
 /// A move of the selection through the list. None goes round from one end

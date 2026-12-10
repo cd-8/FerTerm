@@ -55,6 +55,7 @@ use self::pointer::{Action, Pointer};
 use super::area::Area;
 use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
 use super::pane::PaneId;
+use super::strip::TabLook;
 use crate::render::{Fonts, Theme};
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
@@ -114,6 +115,23 @@ pub enum Request {
     /// Give the keyboard to this pane, which is one of those the view last
     /// drew.
     FocusPane(PaneId),
+    /// Close the tab at this place among the tabs the view was last told
+    /// of, which may not be the one shown.
+    CloseTab(usize),
+    /// Ask for a new name for the tab at this place among the tabs the view
+    /// was last told of.
+    RenameTab(usize),
+    /// Show the menu of the tab at this place among the tabs the view was
+    /// last told of.
+    TabMenu(usize),
+    /// Move the tab at the first place among the tabs the view was last
+    /// told of to the second: the pointer has dragged it there. The tabs
+    /// the view shows are as they were until it is told of the new row.
+    MoveTab(usize, usize),
+    /// List the profiles that a tab can be opened with.
+    ChooseProfile,
+    /// Open the settings.
+    OpenSettings,
 }
 
 /// The program's window, showing the panes of a tab under a strip of its
@@ -359,38 +377,40 @@ impl View {
     /// Tells the view that the pointer is at `position`, in pixels from the
     /// window's top-left corner. That may be outside the window, which is
     /// where the pointer is followed to while a button is held down.
-    pub fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
+    ///
+    /// Returns the move of a tab if the pointer, with the left button down
+    /// on a tab, has dragged it past the middle of another.
+    #[must_use]
+    pub fn pointer_moved(&mut self, position: PhysicalPosition<f64>) -> Option<Request> {
         self.pointer_at = Some(position);
-        self.follow_pointer();
+        self.follow_pointer()
     }
 
     /// Tells the view that the pointer has left the window.
     pub fn pointer_left(&mut self) {
         self.pointer_at = None;
-        self.follow_pointer();
+        let _ = self.follow_pointer();
     }
 
-    /// Tells the view that a mouse button went down or came up. Only the
-    /// left one does anything: a button of the strip does its job, the rest
-    /// of the strip moves the window, an edge resizes it, and a press in a
-    /// pane asks for the keyboard to go there. None of it reaches a
-    /// terminal.
+    /// Tells the view that a mouse button went down or came up. The left
+    /// one makes a button of the strip do its job, and the rest of the strip
+    /// move the window, an edge resize it, and a press in a pane ask for the
+    /// keyboard to go there. The middle one closes a tab, and the right one
+    /// asks for the menu of a tab. None of it reaches a terminal.
     ///
     /// What the window can do to itself, it does. Returns what is left for
     /// the caller to do, if the click asks for any of that. On a button of
     /// the strip a click counts when the mouse button comes up on what it
-    /// went down on, and in a pane as it goes down.
+    /// went down on, and in a pane as it goes down. The menu of a tab is
+    /// asked for as the button goes down.
     #[must_use]
     pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> Option<Request> {
-        if button != MouseButton::Left {
-            return None;
-        }
-        let action = match state {
-            ElementState::Pressed => {
+        let action = match (button, state) {
+            (MouseButton::Left, ElementState::Pressed) => {
                 // What is under a pointer that has not moved can have
                 // changed with a draw since: the panes are where the last
                 // one put them.
-                self.follow_pointer();
+                let _ = self.follow_pointer();
                 // Two presses make a double click by how far apart they are
                 // to the hand, whatever the display's scale.
                 let scale = self.window().scale_factor();
@@ -398,7 +418,18 @@ impl View {
                 self.pointer
                     .pressed(Instant::now(), (at.x / scale, at.y / scale))
             }
-            ElementState::Released => self.pointer.released(),
+            (MouseButton::Left, ElementState::Released) => self.pointer.released(),
+            (MouseButton::Middle, ElementState::Pressed) => {
+                let _ = self.follow_pointer();
+                self.pointer.middle_pressed();
+                None
+            }
+            (MouseButton::Middle, ElementState::Released) => self.pointer.middle_released(),
+            (MouseButton::Right, ElementState::Pressed) => {
+                let _ = self.follow_pointer();
+                self.pointer.right_pressed()
+            }
+            _ => return None,
         };
         self.frame.mark_button(self.pointer.marked());
 
@@ -419,35 +450,43 @@ impl View {
             Some(Action::NewTab) => return Some(Request::NewTab),
             Some(Action::SelectTab(tab)) => return Some(Request::SelectTab(tab)),
             Some(Action::FocusPane(pane)) => return Some(Request::FocusPane(pane)),
+            Some(Action::CloseTab(tab)) => return Some(Request::CloseTab(tab)),
+            Some(Action::RenameTab(tab)) => return Some(Request::RenameTab(tab)),
+            Some(Action::TabMenu(tab)) => return Some(Request::TabMenu(tab)),
+            Some(Action::MoveTab(from, to)) => return Some(Request::MoveTab(from, to)),
+            Some(Action::ChooseProfile) => return Some(Request::ChooseProfile),
+            Some(Action::OpenSettings) => return Some(Request::OpenSettings),
             None => {}
         }
         None
     }
 
-    /// Sets the window's title: the one the system knows it by, and the one
-    /// its strip shows while there are fewer than two tabs.
+    /// Sets the window's title: the one the system knows it by, which is
+    /// what the taskbar shows. The strip does not show it.
     pub fn set_title(&mut self, title: &str) {
         if title != self.title {
             self.window().set_title(title);
-            self.frame.set_title(title);
             self.title = title.to_owned();
-            // The button after the title moves with where the title ends.
-            self.follow_pointer();
         }
     }
 
-    /// Tells the strip its tabs: the label of each, from the left, and
-    /// which one is the active one, counted from 0. From two tabs on the
-    /// strip shows them in place of the title, and a click on one comes
-    /// back from [`View::mouse_button`] as a request to select it.
+    /// Tells the strip its tabs: what each shows, from the left, and which
+    /// one is the active one, counted from 0. A click on one comes back from
+    /// [`View::mouse_button`] as a request to select it.
     ///
     /// Pass all of them after every event that may have changed one. The
     /// view compares them with those it has, and repaints the strip only if
     /// something it shows is different.
-    pub fn set_tabs<S: AsRef<str>>(&mut self, labels: impl IntoIterator<Item = S>, active: usize) {
-        self.frame.set_tabs(labels, active);
+    pub fn set_tabs<'a>(&mut self, looks: impl IntoIterator<Item = TabLook<'a>>, active: usize) {
+        self.frame.set_tabs(looks, active);
         // The tabs may have moved under a pointer that has not.
-        self.follow_pointer();
+        let _ = self.follow_pointer();
+    }
+
+    /// Says whether the tab under the pointer has a button to close it.
+    pub fn set_close_buttons(&mut self, shown: bool) {
+        self.frame.set_close_buttons(shown);
+        let _ = self.follow_pointer();
     }
 
     /// Says whether an input method may compose text in the window. While
@@ -607,11 +646,17 @@ impl View {
     /// pointer over an edge.
     ///
     /// Due when the pointer has moved, and also when the window has changed
-    /// under a pointer that has not.
-    fn follow_pointer(&mut self) {
+    /// under a pointer that has not. Returns the move of a tab that the
+    /// pointer has dragged, if it has.
+    fn follow_pointer(&mut self) -> Option<Request> {
         let at = self.pointer_at;
         let target = at.and_then(|at| self.frame.target_at(at.x, at.y));
         self.pointer.moved(target);
+        let frame = &self.frame;
+        let dragged = at.and_then(|at| {
+            let across = |tab| frame.across_tab(tab, at.x);
+            self.pointer.drag(across)
+        });
         self.frame.mark_button(self.pointer.marked());
 
         let cursor = match self.pointer.edge() {
@@ -621,6 +666,10 @@ impl View {
         if cursor != self.cursor {
             self.window().set_cursor(cursor);
             self.cursor = cursor;
+        }
+        match dragged {
+            Some(Action::MoveTab(from, to)) => Some(Request::MoveTab(from, to)),
+            _ => None,
         }
     }
 }

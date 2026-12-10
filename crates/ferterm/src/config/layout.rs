@@ -110,6 +110,7 @@ pub(super) const ROOT: Keys = &[
     ("profiles", Takes::Rows(PROFILE)),
     ("hints", Takes::Table(HINTS)),
     ("recordings", Takes::Table(RECORDINGS)),
+    ("tabs", Takes::Table(TABS)),
     ("colors", Takes::Table(COLORS)),
     (KEY_BINDINGS, Takes::Table(MODES)),
 ];
@@ -223,6 +224,17 @@ const RECORDINGS: Keys = &[(
         settings.recordings_dir = given(path).map(PathBuf::from);
     }),
 )];
+
+const TABS: Keys = &[
+    (
+        "show_index",
+        Takes::Flag(|settings, shown| settings.tabs.show_index = shown),
+    ),
+    (
+        "close_button",
+        Takes::Flag(|settings, shown| settings.tabs.close_button = shown),
+    ),
+];
 
 const COLORS: Keys = &[
     ("foreground", Takes::Color(|colors| &mut colors.foreground)),
@@ -376,6 +388,9 @@ pub(super) mod tests {
                 "hints.alphabet",
                 "recordings",
                 "recordings.directory",
+                "tabs",
+                "tabs.show_index",
+                "tabs.close_button",
                 "colors",
                 "colors.foreground",
                 "colors.background",
@@ -546,6 +561,7 @@ pub(super) mod tests {
             "a whole number from 0 to 100000"
         );
         assert_eq!(expected("colors.cursor"), "a colour written as \"#RRGGBB\"");
+        assert_eq!(expected("tabs.show_index"), "true or false");
         assert_eq!(expected("shell.profile"), "a string");
         assert_eq!(expected("shell.detect"), "true or false");
         assert_eq!(
