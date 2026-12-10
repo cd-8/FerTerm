@@ -6,6 +6,7 @@ use std::thread;
 
 use super::document::{self, Entry, Item, Lines, Table, Value};
 use super::layout::{self, Keys, Takes};
+use super::schemes;
 use super::settings::{Binding, Rgb, Settings};
 use super::warning::{Warning, key_path, quoted};
 use crate::command::{Command, Mode};
@@ -146,8 +147,15 @@ impl<'a> Reader<'a> {
                 set(&mut self.settings, *count);
             }
             (Takes::Color(place), Value::Text(text)) => {
-                *place(&mut self.settings.colors) = color(text).ok_or(item)?;
+                *place(&mut self.settings.colors) = Some(color(text).ok_or(item)?);
             }
+            (Takes::Scheme(set), Value::Text(name)) => match schemes::find(name) {
+                Some(scheme) => set(&mut self.settings, scheme),
+                None => {
+                    let message = self.unknown_scheme(name, item);
+                    self.warn(item.at.start, message);
+                }
+            },
             _ => return Err(item),
         }
         Ok(())
@@ -208,6 +216,28 @@ impl<'a> Reader<'a> {
                     );
                 }
                 Err(message)
+            }
+        }
+    }
+
+    /// What a warning says of a colour scheme that there is none of: that
+    /// the default is used, and which schemes the name may have been meant
+    /// for.
+    fn unknown_scheme(&self, name: &str, item: &Item) -> String {
+        let found = self.quote(item);
+        let fallback = schemes::DEFAULT.name;
+        let near = nearest_schemes(name);
+        match near.as_slice() {
+            [] => format!("unknown colour scheme {found}; \"{fallback}\" is used"),
+            [only] => format!(
+                "unknown colour scheme {found}; \"{fallback}\" is used; did you mean \"{only}\"?"
+            ),
+            [rest @ .., last] => {
+                let rest: Vec<String> = rest.iter().map(|name| format!("\"{name}\"")).collect();
+                format!(
+                    "unknown colour scheme {found}; \"{fallback}\" is used; did you mean {} or \"{last}\"?",
+                    rest.join(", ")
+                )
             }
         }
     }
@@ -342,6 +372,44 @@ fn nearest<'n>(word: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n s
         .filter(|(edits, name)| close(*edits, name))
         .min_by_key(|(edits, _)| *edits)
         .map(|(_, name)| name)
+}
+
+/// The most schemes a warning suggests for a name that is none's.
+const MOST_SUGGESTED: usize = 3;
+
+/// The names of the colour schemes that `word` may be a slip of or the
+/// start of, the nearest first, and at most [`MOST_SUGGESTED`] of them.
+/// Case does not count, and neither do the blanks that a name has between
+/// its words.
+pub(super) fn nearest_schemes(word: &str) -> Vec<&'static str> {
+    let simple = |name: &str| {
+        name.chars()
+            .filter(|letter| !letter.is_whitespace() && *letter != '-' && *letter != '_')
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let word = simple(word);
+    let mut found: Vec<(usize, &'static str)> = schemes::ALL
+        .iter()
+        .filter_map(|scheme| {
+            let name = simple(scheme.name);
+            let wrong = edits(&word, &name);
+            let slip = wrong * 3 <= name.len().max(word.len());
+            let start = !word.is_empty() && name.contains(&word);
+            // A name that holds the word is nearer than any slip of it.
+            match (start, slip) {
+                (true, _) => Some((0, scheme.name)),
+                (false, true) => Some((wrong + 1, scheme.name)),
+                (false, false) => None,
+            }
+        })
+        .collect();
+    found.sort_by_key(|(wrong, _)| *wrong);
+    found
+        .into_iter()
+        .take(MOST_SUGGESTED)
+        .map(|(_, name)| name)
+        .collect()
 }
 
 /// How many letters have to be added, dropped, replaced or swapped with

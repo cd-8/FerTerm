@@ -39,10 +39,12 @@
 //! - `path`: where each platform keeps the file, and the recordings.
 //! - `warning`: what a warning is and how it reads.
 
+mod chrome;
 mod document;
 mod layout;
 mod path;
 mod read;
+pub mod schemes;
 mod settings;
 mod warning;
 
@@ -51,7 +53,8 @@ use std::io::{self, Read};
 use std::path::Path;
 
 pub use path::{default_path, default_recordings_dir};
-pub use settings::{Binding, Colors, Font, Rgb, Settings, Shell};
+pub use schemes::Scheme;
+pub use settings::{Binding, Colors, Font, Resolved, Rgb, Settings, Shell};
 pub use warning::Warning;
 
 /// The largest file that is read. A config file with every key set and a

@@ -8,6 +8,7 @@
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
+use super::schemes::Scheme;
 use super::settings::{Colors, Font, Rgb, Settings};
 use crate::command::Mode;
 
@@ -32,8 +33,13 @@ pub(super) enum Takes {
     Number(RangeInclusive<f32>, fn(&mut Settings, f32)),
     /// A whole number between two limits.
     Count(RangeInclusive<i64>, fn(&mut Settings, i64)),
-    /// A colour. The function gives the place it is kept.
-    Color(fn(&mut Colors) -> &mut Rgb),
+    /// A colour. The function gives the place it is kept: a colour that
+    /// the file does not set is `None` there, and is the scheme's.
+    Color(fn(&mut Colors) -> &mut Option<Rgb>),
+    /// The name of a colour scheme, in either case. It becomes the scheme
+    /// that is meant, and a name that is no scheme's is a warning of its
+    /// own.
+    Scheme(fn(&mut Settings, &'static Scheme)),
 }
 
 impl Takes {
@@ -58,6 +64,7 @@ impl Takes {
                 format!("a whole number from {} to {}", limits.start(), limits.end())
             }
             Takes::Color(_) => "a colour written as \"#RRGGBB\"".to_owned(),
+            Takes::Scheme(_) => "the name of a colour scheme".to_owned(),
         }
     }
 }
@@ -148,6 +155,10 @@ const RECORDINGS: Keys = &[(
 )];
 
 const COLORS: Keys = &[
+    (
+        "scheme",
+        Takes::Scheme(|settings, scheme| settings.colors.scheme = scheme),
+    ),
     ("foreground", Takes::Color(|colors| &mut colors.foreground)),
     ("background", Takes::Color(|colors| &mut colors.background)),
     ("cursor", Takes::Color(|colors| &mut colors.cursor)),
@@ -286,6 +297,7 @@ pub(super) mod tests {
                 "recordings",
                 "recordings.directory",
                 "colors",
+                "colors.scheme",
                 "colors.foreground",
                 "colors.background",
                 "colors.cursor",
@@ -344,7 +356,7 @@ pub(super) mod tests {
         for (_, takes) in every_key(ROOT) {
             if let Takes::Color(place) = takes {
                 count += 1;
-                *place(&mut colors) = [count, 0, 0];
+                *place(&mut colors) = Some([count, 0, 0]);
             }
         }
         // Had two keys shared a place, the second would have overwritten
@@ -365,7 +377,7 @@ pub(super) mod tests {
         ];
         seen.extend(colors.ansi);
         seen.sort();
-        let expected: Vec<Rgb> = (1..=count).map(|number| [number, 0, 0]).collect();
+        let expected: Vec<Option<Rgb>> = (1..=count).map(|number| Some([number, 0, 0])).collect();
         assert_eq!(seen, expected);
         assert_eq!(count, 28);
     }
@@ -377,10 +389,10 @@ pub(super) mod tests {
             let Takes::Color(place) = takes else {
                 panic!("an ANSI colour that is not a colour");
             };
-            *place(&mut colors) = [index as u8, 1, 2];
+            *place(&mut colors) = Some([index as u8, 1, 2]);
         }
         for (index, color) in colors.ansi.iter().enumerate() {
-            assert_eq!(*color, [index as u8, 1, 2]);
+            assert_eq!(*color, Some([index as u8, 1, 2]));
         }
         let names: Vec<&str> = ANSI.iter().map(|(name, _)| *name).collect();
         assert_eq!(
@@ -447,6 +459,7 @@ pub(super) mod tests {
             "a whole number from 0 to 100000"
         );
         assert_eq!(expected("colors.cursor"), "a colour written as \"#RRGGBB\"");
+        assert_eq!(expected("colors.scheme"), "the name of a colour scheme");
     }
 
     /// The limits are of numbers that the settings can hold.

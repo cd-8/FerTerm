@@ -4,7 +4,7 @@ use crate::command::Command;
 use crate::config::document::{self, Entry, Table, Value};
 use crate::config::layout::tests::every_key;
 use crate::config::layout::{self, Takes};
-use crate::config::{Settings, read};
+use crate::config::{Settings, read, schemes};
 
 /// The file's reference, which users copy from.
 const EXAMPLE: &str = include_str!(concat!(
@@ -23,6 +23,28 @@ fn the_example_file_gives_the_defaults_without_a_warning() {
     assert_eq!(settings, Settings::default());
 }
 
+/// The example with the colours that it shows commented out set, which is
+/// to say with the `# ` taken off each line that is a colour key at its
+/// default: the whole of the example as a file that sets every key.
+///
+/// A line is one of those when what follows the `# ` is a lower-case key
+/// that is set to a colour. The bindings that the example shows are not, as
+/// their keys are in quotes.
+fn with_the_colours_set() -> String {
+    fn set(line: &str) -> Option<&str> {
+        let shown = line.strip_prefix("# ")?;
+        let (key, value) = shown.split_once(" = \"#")?;
+        let is_key = !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let is_colour = value.len() >= 7 && value.as_bytes()[..6].iter().all(u8::is_ascii_hexdigit);
+        (is_key && is_colour && value.as_bytes()[6] == b'"').then_some(shown)
+    }
+    let lines: Vec<&str> = EXAMPLE
+        .lines()
+        .map(|line| set(line).unwrap_or(line))
+        .collect();
+    lines.join("\n") + "\n"
+}
+
 /// The entry of the example at a path of keys.
 fn example_entry<'a>(root: &'a Table, path: &[&str]) -> Option<&'a Entry> {
     let (last, tables) = path.split_last()?;
@@ -36,10 +58,56 @@ fn example_entry<'a>(root: &'a Table, path: &[&str]) -> Option<&'a Entry> {
     table.0.iter().find(|entry| entry.key == *last)
 }
 
+/// The colours are in the example commented out, as a colour that the file
+/// does not set is the scheme's. With each taken off its comment they are
+/// the colours that the program has by default.
+#[test]
+fn the_colours_the_example_shows_are_the_ones_that_the_scheme_gives() {
+    let example = with_the_colours_set();
+    let (settings, warnings) = read::read(&example);
+    assert_eq!(warnings, []);
+    let set: Vec<&str> = example
+        .lines()
+        .filter(|line| line.contains(" = \"#"))
+        .collect();
+    // The twelve colours and the sixteen of the table.
+    assert_eq!(set.len(), 12 + 16);
+    assert_ne!(settings, Settings::default());
+    assert_eq!(
+        settings.colors.resolve(),
+        Settings::default().colors.resolve()
+    );
+    // Every one of them is set, and in a table that is not the scheme's.
+    assert_eq!(settings.colors.scheme.name, "Tabby Default");
+    assert!(settings.colors.foreground.is_some());
+    assert!(settings.colors.ansi.iter().all(Option::is_some));
+    // Nothing of the colours is set as the example is.
+    let (plain, _) = read::read(EXAMPLE);
+    assert_eq!(plain.colors.ansi, [None; 16]);
+    assert_eq!(plain.colors.accent, None);
+}
+
+/// The example lists every colour scheme there is, in the order of the
+/// list, so that nobody has to look in the code for the name of one.
+#[test]
+fn the_example_file_lists_every_colour_scheme() {
+    let listed: Vec<&str> = EXAMPLE
+        .lines()
+        .skip_while(|line| !line.ends_with("The schemes:"))
+        .skip(2)
+        .map_while(|line| line.strip_prefix("#   "))
+        .collect();
+    let listed = listed.join(" ");
+    let listed: Vec<&str> = listed.trim_end_matches('.').split(", ").collect();
+    let names: Vec<&str> = schemes::ALL.iter().map(|scheme| scheme.name).collect();
+    assert_eq!(listed, names);
+}
+
 /// A setting added to the code and not to the example fails here.
 #[test]
 fn the_example_file_sets_every_key() {
-    let root = document::parse(EXAMPLE).unwrap();
+    let example = with_the_colours_set();
+    let root = document::parse(&example).unwrap();
     for (path, takes) in every_key(layout::ROOT) {
         let entry = example_entry(&root, &path)
             .unwrap_or_else(|| panic!("the example does not set `{}`", path.join(".")));
@@ -102,9 +170,10 @@ fn the_comment_of_a_key_is_found_above_it_or_after_its_value() {
 /// the example fails here.
 #[test]
 fn the_example_file_says_what_every_key_takes() {
-    let root = document::parse(EXAMPLE).unwrap();
-    let lines: Vec<&str> = EXAMPLE.lines().collect();
-    let line_of = |at: usize| document::position(EXAMPLE, at).0 - 1;
+    let example = with_the_colours_set();
+    let root = document::parse(&example).unwrap();
+    let lines: Vec<&str> = example.lines().collect();
+    let line_of = |at: usize| document::position(&example, at).0 - 1;
     for (path, takes) in every_key(layout::ROOT) {
         let name = path.join(".");
         let entry = example_entry(&root, &path).unwrap();
@@ -120,7 +189,7 @@ fn the_example_file_says_what_every_key_takes() {
         }
         let above = comment_above(&lines, line);
         assert!(
-            !above.is_empty() || !comment_beside(EXAMPLE, entry).is_empty(),
+            !above.is_empty() || !comment_beside(&example, entry).is_empty(),
             "`{name}` has no comment"
         );
 

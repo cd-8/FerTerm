@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use ferterm_core::Size;
 
 use super::args::Args;
-use crate::config::{self, Binding, Colors, Settings, Warning};
+use crate::config::{self, Binding, Colors, Scheme, Settings, Warning};
 use crate::input::Keymap;
 use crate::pty::Shell;
 use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
@@ -167,9 +167,24 @@ impl Setup {
         named.or_else(config::default_recordings_dir)
     }
 
-    /// The colours everything is drawn in.
+    /// The colours everything is drawn in: those of the colour scheme the
+    /// settings name, and the ones the settings set in place of the
+    /// scheme's own.
     pub fn theme(&self) -> Theme {
-        theme(&self.settings.colors)
+        colors_theme(&self.settings.colors)
+    }
+
+    /// The colours of `scheme` in place of the settings' own scheme, with
+    /// the colours that the settings set still set. This is what choosing
+    /// `scheme` makes of the window, which is what is shown while it is
+    /// only looked at.
+    pub fn theme_for(&self, scheme: &'static Scheme) -> Theme {
+        colors_theme(&self.settings.colors.with_scheme(scheme))
+    }
+
+    /// The colour scheme the settings name.
+    pub fn scheme(&self) -> &'static Scheme {
+        self.settings.colors.scheme
     }
 
     /// The fonts all text is drawn in: those of the file the settings name.
@@ -277,23 +292,48 @@ fn warning(key: &str, message: String) -> Warning {
     }
 }
 
+/// The colours of a colour scheme as the theme that everything is drawn in,
+/// the colours of the window around the terminal included, which follow
+/// from the scheme as they do in Tabby.
+///
+/// This is the whole of what a scheme is to the program, for whatever has
+/// a scheme of its own: a profile that names one is drawn in this.
+pub fn scheme_theme(scheme: &'static Scheme) -> Theme {
+    colors_theme(&Colors::of(scheme))
+}
+
 /// The settings' colours as the theme that everything is drawn in.
-fn theme(colors: &Colors) -> Theme {
+fn colors_theme(colors: &Colors) -> Theme {
+    let config::Resolved {
+        foreground,
+        background,
+        cursor,
+        ansi,
+        selection,
+        search_match,
+        current_match,
+        hint,
+        strip,
+        strip_text,
+        close_hover,
+        separator,
+        accent,
+    } = colors.resolve();
     let rgb = |[red, green, blue]: config::Rgb| Rgb(red, green, blue);
     Theme {
-        foreground: rgb(colors.foreground),
-        background: rgb(colors.background),
-        cursor: rgb(colors.cursor),
-        ansi: colors.ansi.map(rgb),
-        selection: rgb(colors.selection),
-        search_match: rgb(colors.search_match),
-        current_match: rgb(colors.current_match),
-        hint: rgb(colors.hint),
-        strip: rgb(colors.strip),
-        strip_text: rgb(colors.strip_text),
-        close_hover: rgb(colors.close_hover),
-        separator: rgb(colors.separator),
-        accent: rgb(colors.accent),
+        foreground: rgb(foreground),
+        background: rgb(background),
+        cursor: rgb(cursor),
+        ansi: ansi.map(rgb),
+        selection: rgb(selection),
+        search_match: rgb(search_match),
+        current_match: rgb(current_match),
+        hint: rgb(hint),
+        strip: rgb(strip),
+        strip_text: rgb(strip_text),
+        close_hover: rgb(close_hover),
+        separator: rgb(separator),
+        accent: rgb(accent),
     }
 }
 
@@ -310,6 +350,7 @@ mod tests {
     use super::super::strip::tests::{font_file, usual_fonts};
     use super::*;
     use crate::command::{Command, Direction, Mode, Motion, ScrollAmount};
+    use crate::config::schemes;
     use crate::input::{KeyPress, Outcome};
     use crate::render::{Canvas, Renderer};
 
@@ -409,10 +450,10 @@ mod tests {
     fn without_a_config_file_the_program_is_as_it_was_before_it_read_one() {
         let mut setup = without_a_file();
         assert_eq!(setup.grid(), Size::new(100, 30));
-        assert_eq!(setup.font_px(), 16.0);
+        assert_eq!(setup.font_px(), 14.0);
         assert_eq!(setup.scrollback(), 10_000);
         assert_eq!(setup.shell(), Shell::platform_default());
-        assert_eq!(setup.theme(), Theme::default());
+        assert_eq!(setup.theme(), scheme_theme(schemes::DEFAULT));
         if let Some(usual) = usual_fonts() {
             assert!(look(&setup.fonts().unwrap()) == look(&usual));
         }
@@ -555,7 +596,7 @@ mod tests {
         );
         assert_eq!(setup.problems(), [about, none]);
         assert_eq!(setup.grid(), Size::new(100, 30));
-        assert_eq!(setup.theme(), Theme::default());
+        assert_eq!(setup.theme(), scheme_theme(schemes::DEFAULT));
     }
 
     // The example file.
@@ -570,7 +611,7 @@ mod tests {
         assert_eq!(setup.scrollback(), plain.scrollback());
         assert_eq!(setup.hint_alphabet(), plain.hint_alphabet());
         assert_eq!(setup.shell(), plain.shell());
-        assert_eq!(setup.theme(), Theme::default());
+        assert_eq!(setup.theme(), plain.theme());
         if let (Ok(fonts), Ok(plain)) = (setup.fonts(), plain.fonts()) {
             assert!(look(&fonts) == look(&plain));
         }
@@ -724,30 +765,40 @@ mod tests {
         assert_eq!(setup.problems(), [] as [&str; 0]);
     }
 
-    /// The two lists of default colours are in two modules that cannot see
-    /// each other.
+    /// The window of a program that has been given nothing is Tabby's: its
+    /// scheme, and what Tabby makes of it for the tab bar.
     #[test]
-    fn the_default_colours_are_the_default_theme() {
-        assert_eq!(theme(&Colors::default()), Theme::default());
+    fn the_default_theme_is_tabbys() {
+        let theme = scheme_theme(schemes::DEFAULT);
+        assert_eq!(colors_theme(&Colors::default()), theme);
+        assert_eq!(theme.foreground, Rgb(0xCA, 0xCA, 0xCA));
+        assert_eq!(theme.background, Rgb(0x17, 0x17, 0x17));
+        assert_eq!(theme.cursor, Rgb(0xBB, 0xBB, 0xBB));
+        assert_eq!(theme.ansi[1], Rgb(0xFF, 0x61, 0x5A));
+        assert_eq!(theme.ansi[15], Rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(theme.strip, Rgb(0x0D, 0x0D, 0x0D));
+        assert_eq!(theme.strip_text, Rgb(0x7A, 0x7A, 0x7A));
+        assert_eq!(theme.accent, theme.ansi[4]);
     }
 
     #[test]
     fn every_colour_reaches_its_place_in_the_theme() {
         // A colour for each, which says in its red which one it is.
         let colors = Colors {
-            foreground: [1, 0, 0xF0],
-            background: [2, 0, 0xF0],
-            cursor: [3, 0, 0xF0],
-            ansi: std::array::from_fn(|index| [100 + index as u8, 0, 0xF0]),
-            selection: [4, 0, 0xF0],
-            search_match: [5, 0, 0xF0],
-            current_match: [6, 0, 0xF0],
-            hint: [12, 0, 0xF0],
-            strip: [7, 0, 0xF0],
-            strip_text: [8, 0, 0xF0],
-            close_hover: [9, 0, 0xF0],
-            separator: [10, 0, 0xF0],
-            accent: [11, 0, 0xF0],
+            foreground: Some([1, 0, 0xF0]),
+            background: Some([2, 0, 0xF0]),
+            cursor: Some([3, 0, 0xF0]),
+            ansi: std::array::from_fn(|index| Some([100 + index as u8, 0, 0xF0])),
+            selection: Some([4, 0, 0xF0]),
+            search_match: Some([5, 0, 0xF0]),
+            current_match: Some([6, 0, 0xF0]),
+            hint: Some([12, 0, 0xF0]),
+            strip: Some([7, 0, 0xF0]),
+            strip_text: Some([8, 0, 0xF0]),
+            close_hover: Some([9, 0, 0xF0]),
+            separator: Some([10, 0, 0xF0]),
+            accent: Some([11, 0, 0xF0]),
+            ..Colors::default()
         };
         let expected = Theme {
             foreground: Rgb(1, 0, 0xF0),
@@ -764,29 +815,72 @@ mod tests {
             separator: Rgb(10, 0, 0xF0),
             accent: Rgb(11, 0, 0xF0),
         };
-        assert_eq!(theme(&colors), expected);
+        assert_eq!(colors_theme(&colors), expected);
         // All three parts of a colour, each in its place.
         let colors = Colors {
-            cursor: [0x12, 0x34, 0x56],
+            cursor: Some([0x12, 0x34, 0x56]),
             ..Colors::default()
         };
-        assert_eq!(theme(&colors).cursor, Rgb(0x12, 0x34, 0x56));
+        assert_eq!(colors_theme(&colors).cursor, Rgb(0x12, 0x34, 0x56));
     }
 
     #[test]
     fn the_colours_of_the_file_are_the_theme() {
-        let text = "[colors]\nbackground = \"#102030\"\naccent = \"#FF8000\"\n\
+        let text = "[colors]\ncursor = \"#102030\"\naccent = \"#FF8000\"\n\
                     [colors.ansi]\nbright_blue = \"#0000FF\"\n";
         let theme = from_text("colours", text).theme();
-        let mut ansi = Theme::default().ansi;
+        let tabby = scheme_theme(schemes::DEFAULT);
+        let mut ansi = tabby.ansi;
         ansi[12] = Rgb(0, 0, 0xFF);
         let expected = Theme {
-            background: Rgb(0x10, 0x20, 0x30),
+            cursor: Rgb(0x10, 0x20, 0x30),
             accent: Rgb(0xFF, 0x80, 0),
             ansi,
-            ..Theme::default()
+            ..tabby
         };
         assert_eq!(theme, expected);
+    }
+
+    #[test]
+    fn the_scheme_of_the_file_is_the_theme_and_the_colours_it_sets_are_still_its_own() {
+        let text = "[colors]\nscheme = \"dracula\"\ncursor = \"#102030\"\n";
+        let setup = from_text("scheme", text);
+        assert_eq!(setup.scheme().name, "Dracula");
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+        let dracula = schemes::find("Dracula").unwrap();
+        let theme = setup.theme();
+        assert_eq!(theme.background, Rgb(0x28, 0x2A, 0x36));
+        assert_eq!(theme.foreground, Rgb(0xF8, 0xF8, 0xF2));
+        assert_eq!(theme.cursor, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(
+            theme,
+            Theme {
+                cursor: Rgb(0x10, 0x20, 0x30),
+                ..scheme_theme(dracula)
+            }
+        );
+    }
+
+    #[test]
+    fn another_scheme_is_shown_with_what_the_file_sets_and_without_its_own_scheme() {
+        let setup = from_text(
+            "preview",
+            "[colors]\nscheme = \"nord\"\ncursor = \"#102030\"\n",
+        );
+        let gruvbox = schemes::find("Gruvbox Dark").unwrap();
+        let shown = setup.theme_for(gruvbox);
+        assert_eq!(shown.cursor, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(shown.background, scheme_theme(gruvbox).background);
+        assert_ne!(shown, setup.theme());
+        // What the scheme of the settings gives, it gives back.
+        assert_eq!(setup.theme_for(setup.scheme()), setup.theme());
+    }
+
+    #[test]
+    fn a_scheme_without_a_selection_colour_still_has_one_to_show() {
+        let theme = scheme_theme(schemes::DEFAULT);
+        assert_eq!(theme.selection, Rgb(0x8F, 0x8F, 0x8F));
+        assert_ne!(theme.selection, theme.background);
     }
 
     #[test]

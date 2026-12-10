@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use ferterm_core::Size;
 
+use super::chrome;
+use super::schemes::{self, Scheme};
 use crate::command::{Command, Mode};
 
 /// Everything a user can set.
@@ -85,7 +87,7 @@ impl Default for Font {
         Font {
             family: None,
             file: None,
-            size: 16.0,
+            size: 14.0,
         }
     }
 }
@@ -105,78 +107,145 @@ pub struct Shell {
 /// An opaque colour: red, green and blue.
 pub type Rgb = [u8; 3];
 
-/// The colours of the terminal and of the window around it.
+/// The colours of the terminal and of the window around it: the colour
+/// scheme they come from, and the colours that the file sets in place of
+/// that scheme's own.
+///
+/// A scheme gives the text, its background, the cursor, the selection and
+/// the sixteen colours that programs ask for by number. It gives the
+/// colours of the window too: those are worked out from the scheme as
+/// Tabby works them out (see `chrome`), so that every scheme has a window
+/// to go with it. A colour that the file sets is used in place of the
+/// scheme's own, and one that it does not set is the scheme's, which is
+/// why each is an `Option` here. [`Colors::resolve`] makes the colours
+/// that are drawn with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Colors {
+    /// The scheme the colours come from.
+    pub scheme: &'static Scheme,
     /// Text that asks for no colour of its own.
-    pub foreground: Rgb,
+    pub foreground: Option<Rgb>,
     /// What lies behind text that asks for no background of its own.
-    pub background: Rgb,
+    pub background: Option<Rgb>,
     /// The cursor.
-    pub cursor: Rgb,
+    pub cursor: Option<Rgb>,
     /// The sixteen colours that programs ask for by number: black, red,
     /// green, yellow, blue, magenta, cyan and white, then the bright
     /// variant of each in the same order.
-    pub ansi: [Rgb; 16],
+    pub ansi: [Option<Rgb>; 16],
     /// What selected text is tinted with.
-    pub selection: Rgb,
+    pub selection: Option<Rgb>,
     /// What lies behind text that a search found.
-    pub search_match: Rgb,
+    pub search_match: Option<Rgb>,
     /// The same for the one match the search is at.
-    pub current_match: Rgb,
+    pub current_match: Option<Rgb>,
     /// What lies behind the labels of hint mode, and what the text they
     /// label is tinted with.
-    pub hint: Rgb,
+    pub hint: Option<Rgb>,
     /// The strip along the top of the window: what lies behind its tabs
     /// and its buttons.
-    pub strip: Rgb,
+    pub strip: Option<Rgb>,
     /// The titles in the strip and the icons of its buttons.
-    pub strip_text: Rgb,
+    pub strip_text: Option<Rgb>,
     /// What lies behind the close button while the pointer is on it.
-    pub close_hover: Rgb,
+    pub close_hover: Option<Rgb>,
     /// The lines between the panes of a window and between the tabs in its
     /// strip.
-    pub separator: Rgb,
+    pub separator: Option<Rgb>,
     /// What marks the pane and the tab that the keyboard is in.
-    pub accent: Rgb,
+    pub accent: Option<Rgb>,
 }
 
 impl Default for Colors {
-    /// A dark theme: light grey text on near-black.
+    /// Tabby's own scheme, with nothing set in place of its colours.
     fn default() -> Self {
+        Colors::of(schemes::DEFAULT)
+    }
+}
+
+impl Colors {
+    /// The colours of `scheme` as they are, with none of them set by the
+    /// file.
+    pub fn of(scheme: &'static Scheme) -> Colors {
         Colors {
-            foreground: [0xCC, 0xCC, 0xCC],
-            background: [0x0C, 0x0C, 0x0C],
-            cursor: [0xFF, 0xFF, 0xFF],
-            ansi: [
-                [0x0C, 0x0C, 0x0C],
-                [0xC5, 0x0F, 0x1F],
-                [0x13, 0xA1, 0x0E],
-                [0xC1, 0x9C, 0x00],
-                [0x00, 0x37, 0xDA],
-                [0x88, 0x17, 0x98],
-                [0x3A, 0x96, 0xDD],
-                [0xCC, 0xCC, 0xCC],
-                [0x76, 0x76, 0x76],
-                [0xE7, 0x48, 0x56],
-                [0x16, 0xC6, 0x0C],
-                [0xF9, 0xF1, 0xA5],
-                [0x3B, 0x78, 0xFF],
-                [0xB4, 0x00, 0x9E],
-                [0x61, 0xD6, 0xD6],
-                [0xF2, 0xF2, 0xF2],
-            ],
-            selection: [0x2C, 0x54, 0xA4],
-            search_match: [0xC1, 0x9C, 0x00],
-            current_match: [0xFF, 0x9E, 0x3B],
-            hint: [0xE8, 0x79, 0xC5],
-            strip: [0x1A, 0x1A, 0x1A],
-            strip_text: [0xA6, 0xA6, 0xA6],
-            close_hover: [0xC4, 0x2B, 0x1C],
-            separator: [0x3A, 0x3A, 0x3A],
-            accent: [0x4C, 0x9A, 0xE8],
+            scheme,
+            foreground: None,
+            background: None,
+            cursor: None,
+            ansi: [None; 16],
+            selection: None,
+            search_match: None,
+            current_match: None,
+            hint: None,
+            strip: None,
+            strip_text: None,
+            close_hover: None,
+            separator: None,
+            accent: None,
         }
     }
+
+    /// These colours with `scheme` in place of the scheme they have, and
+    /// the colours the file sets as they are.
+    pub fn with_scheme(&self, scheme: &'static Scheme) -> Colors {
+        Colors {
+            scheme,
+            ..self.clone()
+        }
+    }
+
+    /// Every colour that is drawn with: what the file sets, and for each
+    /// colour it does not set, the scheme's own, or what the scheme's
+    /// colours make of it.
+    ///
+    /// What follows from the text, its background and the sixteen colours
+    /// follows from them as the file has set them. A file that gives
+    /// another background gets a strip, lines between panes and a
+    /// selection that go with that background.
+    pub fn resolve(&self) -> Resolved {
+        let scheme = self.scheme;
+        let foreground = self.foreground.unwrap_or(scheme.foreground);
+        let background = self.background.unwrap_or(scheme.background);
+        let ansi: [Rgb; 16] =
+            std::array::from_fn(|index| self.ansi[index].unwrap_or(scheme.ansi[index]));
+        let chrome = chrome::derive(foreground, background, &ansi);
+        Resolved {
+            foreground,
+            background,
+            cursor: self.cursor.unwrap_or(scheme.cursor),
+            ansi,
+            selection: self.selection.unwrap_or_else(|| {
+                chrome::selection_tint(scheme.selection, foreground, background)
+            }),
+            search_match: self.search_match.unwrap_or(chrome.search_match),
+            current_match: self.current_match.unwrap_or(chrome.current_match),
+            hint: self.hint.unwrap_or(chrome.hint),
+            strip: self.strip.unwrap_or(chrome.strip),
+            strip_text: self.strip_text.unwrap_or(chrome.strip_text),
+            close_hover: self.close_hover.unwrap_or(chrome.close_hover),
+            separator: self.separator.unwrap_or(chrome.separator),
+            accent: self.accent.unwrap_or(chrome.accent),
+        }
+    }
+}
+
+/// Every colour that is drawn with, each as red, green and blue: those of
+/// [`Colors`] with none left unset. See there for what each is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    pub ansi: [Rgb; 16],
+    pub selection: Rgb,
+    pub search_match: Rgb,
+    pub current_match: Rgb,
+    pub hint: Rgb,
+    pub strip: Rgb,
+    pub strip_text: Rgb,
+    pub close_hover: Rgb,
+    pub separator: Rgb,
+    pub accent: Rgb,
 }
 
 /// One change to the built-in key bindings.
@@ -211,14 +280,15 @@ impl Eq for Binding {}
 mod tests {
     use super::*;
 
-    /// What the program did before it read a config file. An empty or
+    /// What the program does before it has read a config file. An empty or
     /// missing file has to leave all of it as it was.
     #[test]
     fn the_defaults_are_the_program_without_a_config_file() {
         let settings = Settings::default();
         assert_eq!(settings.font.family, None);
         assert_eq!(settings.font.file, None);
-        assert_eq!(settings.font.size, 16.0);
+        // Tabby's.
+        assert_eq!(settings.font.size, 14.0);
         assert_eq!(settings.grid, Size::new(100, 30));
         assert_eq!(settings.scrollback, 10_000);
         assert_eq!(settings.shell.program, None);
@@ -227,27 +297,95 @@ mod tests {
         assert_eq!(settings.recordings_dir, None);
         assert!(settings.keys.is_empty());
 
+        // Tabby's own scheme, and not a colour set in place of it.
         let colors = settings.colors;
-        assert_eq!(colors.foreground, [0xCC, 0xCC, 0xCC]);
-        assert_eq!(colors.background, [0x0C, 0x0C, 0x0C]);
-        assert_eq!(colors.cursor, [0xFF, 0xFF, 0xFF]);
-        let ansi = [
-            0x0C0C0C, 0xC50F1F, 0x13A10E, 0xC19C00, 0x0037DA, 0x881798, 0x3A96DD, 0xCCCCCC,
-            0x767676, 0xE74856, 0x16C60C, 0xF9F1A5, 0x3B78FF, 0xB4009E, 0x61D6D6, 0xF2F2F2,
+        assert_eq!(colors.scheme.name, "Tabby Default");
+        assert_eq!(colors, Colors::of(schemes::DEFAULT));
+        let all = [
+            colors.foreground,
+            colors.background,
+            colors.cursor,
+            colors.selection,
+            colors.search_match,
+            colors.current_match,
+            colors.hint,
+            colors.strip,
+            colors.strip_text,
+            colors.close_hover,
+            colors.separator,
+            colors.accent,
         ];
-        for (index, rgb) in ansi.into_iter().enumerate() {
-            let [_, red, green, blue] = u32::to_be_bytes(rgb);
-            assert_eq!(colors.ansi[index], [red, green, blue], "colour {index}");
-        }
-        assert_eq!(colors.selection, [0x2C, 0x54, 0xA4]);
-        assert_eq!(colors.search_match, [0xC1, 0x9C, 0x00]);
-        assert_eq!(colors.current_match, [0xFF, 0x9E, 0x3B]);
-        assert_eq!(colors.hint, [0xE8, 0x79, 0xC5]);
-        assert_eq!(colors.strip, [0x1A, 0x1A, 0x1A]);
-        assert_eq!(colors.strip_text, [0xA6, 0xA6, 0xA6]);
-        assert_eq!(colors.close_hover, [0xC4, 0x2B, 0x1C]);
-        assert_eq!(colors.separator, [0x3A, 0x3A, 0x3A]);
-        assert_eq!(colors.accent, [0x4C, 0x9A, 0xE8]);
+        assert_eq!(all, [None; 12]);
+        assert_eq!(colors.ansi, [None; 16]);
+    }
+
+    #[test]
+    fn the_colours_with_nothing_set_are_those_of_tabbys_scheme_and_its_window() {
+        let colors = Colors::default().resolve();
+        assert_eq!(colors.foreground, [0xCA, 0xCA, 0xCA]);
+        assert_eq!(colors.background, [0x17, 0x17, 0x17]);
+        assert_eq!(colors.cursor, [0xBB, 0xBB, 0xBB]);
+        assert_eq!(colors.ansi, schemes::DEFAULT.ansi);
+        assert_eq!(colors.ansi[4], [0x5D, 0xA9, 0xF6]);
+        // What follows from the scheme, as Tabby has it.
+        assert_eq!(colors.strip, [0x0D, 0x0D, 0x0D]);
+        assert_eq!(colors.strip_text, [0x7A, 0x7A, 0x7A]);
+        assert_eq!(colors.accent, colors.ansi[4]);
+        assert_eq!(colors.selection, [0x8F, 0x8F, 0x8F]);
+    }
+
+    #[test]
+    fn a_colour_that_is_set_takes_the_place_of_the_schemes_and_the_others_stay() {
+        let plain = Colors::default().resolve();
+        let mut colors = Colors {
+            cursor: Some([1, 2, 3]),
+            strip: Some([7, 8, 9]),
+            ..Colors::default()
+        };
+        colors.ansi[4] = Some([4, 5, 6]);
+        let set = colors.resolve();
+        assert_eq!(set.cursor, [1, 2, 3]);
+        assert_eq!(set.ansi[4], [4, 5, 6]);
+        assert_eq!(set.strip, [7, 8, 9]);
+        // The accent follows ANSI blue as the scheme has it worked out, and
+        // so is the blue that is set.
+        assert_eq!(set.accent, [4, 5, 6]);
+        assert_eq!(set.foreground, plain.foreground);
+        assert_eq!(set.ansi[3], plain.ansi[3]);
+        assert_eq!(set.strip_text, plain.strip_text);
+    }
+
+    #[test]
+    fn the_window_follows_a_background_that_is_set() {
+        let mut colors = Colors {
+            background: Some([0x20, 0x30, 0x50]),
+            ..Colors::default()
+        };
+        let set = colors.resolve();
+        let plain = Colors::default().resolve();
+        assert_eq!(set.background, [0x20, 0x30, 0x50]);
+        assert_ne!(set.strip, plain.strip);
+        assert_ne!(set.separator, plain.separator);
+        // And a colour that is set for those is still what is used.
+        colors.strip = Some(plain.strip);
+        assert_eq!(colors.resolve().strip, plain.strip);
+    }
+
+    #[test]
+    fn another_scheme_keeps_what_the_file_sets() {
+        let nord = schemes::find("nord").unwrap();
+        let colors = Colors {
+            cursor: Some([9, 9, 9]),
+            ..Colors::default()
+        };
+        let in_nord = colors.with_scheme(nord);
+        assert_eq!(in_nord.scheme.name, "Nord");
+        assert_eq!(in_nord.cursor, Some([9, 9, 9]));
+        let resolved = in_nord.resolve();
+        assert_eq!(resolved.cursor, [9, 9, 9]);
+        assert_eq!(resolved.background, nord.background);
+        assert_eq!(resolved.ansi, nord.ansi);
+        assert_eq!(Colors::of(nord).resolve().cursor, nord.cursor);
     }
 
     #[test]
@@ -261,7 +399,7 @@ mod tests {
         let mut after = before.clone();
         assert_eq!(before, after);
 
-        after.colors.ansi[4] = [0, 0, 0xFF];
+        after.colors.ansi[4] = Some([0, 0, 0xFF]);
         after.keys.push(Binding {
             mode: Mode::Normal,
             keys: "g t".to_owned(),
