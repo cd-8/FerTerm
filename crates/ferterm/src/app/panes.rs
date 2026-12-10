@@ -338,7 +338,10 @@ pub(super) mod tests {
                 Source::Profile(profile) => {
                     started.borrow_mut().push(profile.clone());
                     let pane = Pane::launch(id, profile, size, SCROLLBACK, wake);
-                    pane.map_err(|error| format!("cannot start {}: {error}", profile.name))
+                    pane.map_err(|error| {
+                        let program = profile.run.invocation().program;
+                        format!("cannot start {}: {error}", program.to_string_lossy())
+                    })
                 }
                 Source::Recording(file) => Ok(Pane::replay(id, file, size, SCROLLBACK, wake)),
             }

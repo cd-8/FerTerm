@@ -796,3 +796,90 @@ fn whatever_is_typed_and_wherever_the_selection_goes_the_palette_is_sound() {
     // Lists with entries were gone through, and the empty one too.
     assert!(emptied > 0 && emptied < 6000, "{emptied}");
 }
+
+// A lead.
+
+/// Makes an entry of what is typed where that has an `@` in it, and of a
+/// word that is on its own where no entry is listed for it.
+fn lead(typed: &str, listed: usize) -> Option<Entry> {
+    let alone = typed == "alone";
+    if typed.contains('@') || (alone && listed == 0) {
+        let name = format!("Connect to {typed}");
+        return Some(Entry {
+            name: name.into(),
+            description: "Open a tab".into(),
+            keys: Vec::new(),
+        });
+    }
+    None
+}
+
+fn hosts() -> Palette {
+    let entries = vec![
+        entry("work", "ssh me@work"),
+        entry("home", "ssh me@home"),
+        entry("alone-profile", "bash"),
+    ];
+    Palette::with_lead(entries, ALL_ROWS, lead)
+}
+
+#[test]
+fn an_entry_made_of_what_is_typed_is_listed_first_and_selected() {
+    let mut palette = hosts();
+    // Nothing typed makes none.
+    assert_eq!(names(&palette), ["work", "home", "alone-profile"]);
+    assert_eq!(palette.chosen(), Some(0));
+
+    palette.type_text("me@w");
+    assert_eq!(names(&palette), ["Connect to me@w", "work"]);
+    // Its place is past the entries that were given.
+    assert_eq!(palette.chosen(), Some(3));
+    let rows: Vec<Row> = palette.rows().collect();
+    assert!(rows[0].selected && !rows[1].selected);
+    assert_eq!(rows[0].description, "Open a tab");
+    assert_eq!(rows[0].name_hits, [] as [usize; 0]);
+
+    // The others are the entries given, at their places.
+    palette.select(Step::Down);
+    assert_eq!(palette.chosen(), Some(0));
+    palette.select(Step::Up);
+    assert_eq!(palette.chosen(), Some(3));
+    palette.select(Step::Last);
+    assert_eq!(palette.chosen(), Some(0));
+}
+
+#[test]
+fn the_lead_is_told_how_many_entries_are_listed_for_what_is_typed() {
+    let mut palette = hosts();
+    palette.type_text("alone");
+    // `alone-profile` is listed for it: no entry is made.
+    assert_eq!(names(&palette), ["alone-profile"]);
+    // Past it, nothing is listed.
+    palette.type_text("x");
+    assert!(names(&palette).is_empty());
+    assert_eq!(palette.chosen(), None);
+
+    let mut palette = Palette::with_lead(vec![entry("work", "")], ALL_ROWS, lead);
+    palette.type_text("alone");
+    assert_eq!(names(&palette), ["Connect to alone"]);
+    assert_eq!(palette.chosen(), Some(1));
+}
+
+#[test]
+fn the_entry_that_is_made_goes_with_what_is_typed() {
+    let mut palette = hosts();
+    palette.type_text("a@b");
+    assert_eq!(names(&palette), ["Connect to a@b"]);
+    assert!(palette.backspace());
+    assert!(palette.backspace());
+    assert!(palette.backspace());
+    assert_eq!(names(&palette), ["work", "home", "alone-profile"]);
+    assert_eq!(palette.chosen(), Some(0));
+    // It is scrolled to like any other.
+    let mut palette = Palette::with_lead(vec![entry("a@x", ""), entry("a@y", "")], 1, lead);
+    palette.type_text("a@");
+    assert_eq!(names(&palette), ["Connect to a@"]);
+    palette.select(Step::Last);
+    assert_eq!(names(&palette), ["a@y"]);
+    assert_eq!(palette.chosen(), Some(1));
+}

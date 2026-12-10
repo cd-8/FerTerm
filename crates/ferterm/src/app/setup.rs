@@ -1640,4 +1640,370 @@ mod tests {
         // One line each, whatever is in them.
         assert!(problems.iter().all(|line| !line.contains('\n')));
     }
+
+    // Profiles.
+
+    /// The setup of a program started with `args` and a file that holds
+    /// `text`. The shells of the machine are not looked for, and so are not
+    /// among the profiles whatever the machine has.
+    fn with_profiles(name: &str, text: &str, args: Args) -> Setup {
+        let file = TempFile::holding(name, &format!("[shell]\ndetect = false\n{text}"));
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..args
+        };
+        Setup::read(args, no_default)
+    }
+
+    /// A `[[profiles]]` table for a program that is called `name`.
+    fn table(name: &str, program: &str) -> String {
+        format!("[[profiles]]\nname = \"{name}\"\nprogram = \"{program}\"\n")
+    }
+
+    fn named(setup: &mut Setup, name: &str) -> Option<Profile> {
+        setup.catalog.find(name)
+    }
+
+    #[test]
+    fn without_a_file_new_tabs_open_with_the_platforms_shell_and_nothing_is_said() {
+        let mut setup = without_a_file();
+        let usual = profile_of(Shell::platform_default(), profiles::OnExit::Auto);
+        assert_eq!(setup.profile(), usual);
+        assert_eq!(setup.first_profile(), usual);
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_profiles_of_the_file_are_what_the_catalog_lists_and_are_handed_over_once() {
+        let text = format!("{}{}", table("Work", "nu.exe"), table("Home", "zsh.exe"));
+        let mut setup = with_profiles("catalog", &text, Args::default());
+        let mut catalog = setup.catalog();
+        let names: Vec<String> = catalog.list().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Work", "Home"]);
+        // What is left has nothing in it.
+        assert!(setup.catalog().list().is_empty());
+        assert_eq!(told(&setup), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_profile_of_the_file_is_a_profile_a_pane_can_be_started_with() {
+        let text = r##"
+[[profiles]]
+name = "Dev"
+program = "nu.exe"
+args = ["-l", "-c", "a b"]
+directory = "C:\\src"
+env = { A = "1" }
+tab_color = "#112233"
+color_scheme = "Night"
+on_exit = "keep"
+
+[[profiles]]
+name = "Server"
+type = "ssh"
+host = "example.com"
+port = 2222
+user = "me"
+identity_file = "C:\\keys\\id"
+jump_host = "bastion"
+local_forwards = ["8080:localhost:80"]
+agent_forwarding = true
+keepalive = 30
+args = ["-v"]
+"##;
+        let mut setup = with_profiles("converted", text, Args::default());
+        assert_eq!(told(&setup), [] as [&str; 0]);
+
+        let dev = named(&mut setup, "dev").unwrap();
+        assert_eq!(dev.name, "Dev");
+        assert_eq!(
+            dev.run,
+            Run::Program {
+                program: "nu.exe".into(),
+                args: ["-l", "-c", "a b"].map(OsString::from).to_vec(),
+            }
+        );
+        assert_eq!(dev.directory, Some(PathBuf::from("C:\\src")));
+        assert_eq!(dev.env, [("A".into(), "1".into())]);
+        assert_eq!(dev.tab_color, Some([0x11, 0x22, 0x33]));
+        assert_eq!(dev.color_scheme.as_deref(), Some("Night"));
+        assert_eq!(dev.on_exit, profiles::OnExit::Keep);
+
+        let server = named(&mut setup, "Server").unwrap();
+        let Run::Ssh(ssh) = &server.run else {
+            panic!("{server:?}");
+        };
+        assert_eq!(
+            ssh.command_line(),
+            [
+                "-p",
+                "2222",
+                "-i",
+                "C:\\keys\\id",
+                "-J",
+                "bastion",
+                "-L",
+                "8080:localhost:80",
+                "-A",
+                "-o",
+                "ServerAliveInterval=30",
+                "-v",
+                "--",
+                "me@example.com"
+            ]
+        );
+        // What is not said is what the settings say for them all.
+        assert_eq!(server.on_exit, profiles::OnExit::Auto);
+    }
+
+    #[test]
+    fn the_exit_the_settings_have_is_the_one_of_a_profile_that_says_nothing_of_it() {
+        let text = format!(
+            "{}[[profiles]]\nname = \"Closes\"\nprogram = \"a.exe\"\non_exit = \"close\"\n",
+            table("Says nothing", "b.exe")
+        );
+        let mut setup = with_profiles(
+            "on-exit",
+            &format!("on_exit = \"reconnect\"\n{text}"),
+            Args::default(),
+        );
+        // `[shell]` came first in the text of the helper, and has `on_exit`
+        // twice there if the helper's table were closed: it is one table.
+        assert_eq!(told(&setup), [] as [&str; 0]);
+        assert_eq!(
+            named(&mut setup, "Says nothing").unwrap().on_exit,
+            profiles::OnExit::Reconnect
+        );
+        assert_eq!(
+            named(&mut setup, "Closes").unwrap().on_exit,
+            profiles::OnExit::Close
+        );
+        // And what new tabs open with, and a connection made of what is typed.
+        assert_eq!(setup.profile().on_exit, profiles::OnExit::Reconnect);
+        let ssh = Ssh::to("host");
+        assert_eq!(
+            setup.catalog.connect(ssh).on_exit,
+            profiles::OnExit::Reconnect
+        );
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_used_is_a_warning_with_its_line_and_is_left_out() {
+        let text = format!(
+            "{}[[profiles]]\nname = \"Bad\"\ntype = \"ssh\"\nhost = \"-oProxyCommand=x\"\n{}",
+            table("Good", "a.exe"),
+            table("Fine", "b.exe")
+        );
+        let mut setup = with_profiles("bad-host", &text, Args::default());
+        let said = told(&setup);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("line "), "{said:?}");
+        assert!(said[0].contains("profile \"Bad\""), "{said:?}");
+        assert!(said[0].ends_with("; the profile is ignored"), "{said:?}");
+        assert!(named(&mut setup, "Bad").is_none());
+        assert!(named(&mut setup, "Good").is_some() && named(&mut setup, "Fine").is_some());
+    }
+
+    #[test]
+    fn the_profile_the_settings_name_is_what_new_tabs_open_with() {
+        let text = format!("profile = \"WORK\"\n{}", table("Work", "nu.exe"));
+        let mut setup = with_profiles("shell-profile", &text, Args::default());
+        let profile = setup.profile();
+        assert_eq!(profile.name, "Work");
+        assert_eq!(
+            profile.run,
+            Run::Program {
+                program: "nu.exe".into(),
+                args: Vec::new()
+            }
+        );
+        assert_eq!(told(&setup), [] as [&str; 0]);
+        // The first tab too, if nothing else is asked for it.
+        assert_eq!(setup.first_profile(), profile);
+    }
+
+    #[test]
+    fn a_profile_that_is_named_and_not_there_is_a_warning_and_the_program_of_the_settings_runs() {
+        let mut setup = with_profiles(
+            "shell-profile-unknown",
+            "profile = \"Nope\"\nprogram = \"nu.exe\"\n",
+            Args::default(),
+        );
+        let profile = setup.profile();
+        assert_eq!(
+            profile.run,
+            Run::Program {
+                program: "nu.exe".into(),
+                args: Vec::new()
+            }
+        );
+        assert_eq!(
+            told(&setup),
+            ["shell.profile: no profile is called \"Nope\"; the program is run instead"]
+        );
+        // Said once, however many times it is asked.
+        setup.profile();
+        assert_eq!(told(&setup).len(), 1);
+    }
+
+    #[test]
+    fn the_program_of_the_command_line_is_what_every_tab_opens_with_before_any_profile() {
+        let args = Args {
+            shell: Some(program("cmd.exe", &["/k", "ver"])),
+            profile: Some("Work".to_owned()),
+            ..Args::default()
+        };
+        let text = format!("profile = \"Work\"\n{}", table("Work", "nu.exe"));
+        let mut setup = with_profiles("dash-e", &text, args);
+        let profile = setup.profile();
+        assert_eq!(
+            profile.run,
+            Run::Program {
+                program: "cmd.exe".into(),
+                args: ["/k", "ver"].map(OsString::from).to_vec()
+            }
+        );
+        // `--profile` is for the first tab, and a profile of that name is
+        // there.
+        assert_eq!(setup.first_profile().name, "Work");
+        assert_eq!(told(&setup), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn dash_dash_profile_is_the_profile_of_the_first_tab_alone() {
+        let args = Args {
+            profile: Some("home".to_owned()),
+            ..Args::default()
+        };
+        let text = format!("{}{}", table("Work", "a.exe"), table("Home", "b.exe"));
+        let mut setup = with_profiles("dash-profile", &text, args);
+        assert_eq!(setup.first_profile().name, "Home");
+        assert_eq!(setup.profile().name, "");
+        assert_eq!(told(&setup), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn dash_dash_profile_with_a_name_that_no_profile_has_is_a_notice_and_the_default() {
+        let args = Args {
+            profile: Some("Nope".to_owned()),
+            ..Args::default()
+        };
+        let mut setup = with_profiles("dash-profile-unknown", &table("Work", "a.exe"), args);
+        assert_eq!(setup.first_profile(), setup.profile());
+        // Not about the file, so no line says that it is.
+        assert_eq!(
+            setup.problems(),
+            ["--profile: no profile is called \"Nope\"; the default is used"]
+        );
+    }
+
+    #[test]
+    fn dash_dash_cwd_is_where_the_first_pane_starts_and_no_other() {
+        let dir = env::temp_dir();
+        let args = Args {
+            cwd: Some(dir.clone()),
+            ..Args::default()
+        };
+        let mut setup = with_profiles("dash-cwd", &table("Work", "a.exe"), args);
+        assert_eq!(setup.first_profile().directory, Some(dir.clone()));
+        assert_eq!(setup.profile().directory, None);
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+
+        // Over the directory the profile has.
+        let args = Args {
+            cwd: Some(dir.clone()),
+            profile: Some("Work".to_owned()),
+            ..Args::default()
+        };
+        let text = "[[profiles]]\nname = \"Work\"\nprogram = \"a.exe\"\ndirectory = \"C:\\\\x\"\n";
+        let mut setup = with_profiles("dash-cwd-over", text, args);
+        assert_eq!(setup.first_profile().directory, Some(dir));
+    }
+
+    #[test]
+    fn dash_dash_cwd_that_is_not_a_folder_is_a_notice_and_is_ignored() {
+        let file = TempFile::missing("not-a-folder");
+        let args = Args {
+            cwd: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let mut setup = with_profiles("dash-cwd-missing", "", args);
+        assert_eq!(setup.first_profile().directory, None);
+        let problems = setup.problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with("--cwd "), "{problems:?}");
+        assert!(
+            problems[0].ends_with("not a folder; it is ignored"),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_first_profile_that_cannot_be_started_gives_way_to_the_default_with_a_notice() {
+        let args = Args {
+            profile: Some("Work".to_owned()),
+            cwd: Some(env::temp_dir()),
+            ..Args::default()
+        };
+        let mut setup = with_profiles("fall-asked", &table("Work", "no-such.exe"), args);
+        let first = setup.first_profile();
+        assert_eq!(first.name, "Work");
+        let why = "cannot start no-such.exe: no such program";
+        let next = setup.start_failed(why.to_owned()).unwrap();
+        // The default, still in the directory that was asked for.
+        assert_eq!(next.name, "");
+        assert_eq!(next.directory, Some(env::temp_dir()));
+        assert_eq!(
+            setup.problems(),
+            [format!("{why}; the default profile is used instead")]
+        );
+        // And past that there is nothing: this is the platform's shell.
+        assert_eq!(
+            setup.start_failed("cannot start cmd.exe".to_owned()),
+            Err("cannot start cmd.exe".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_profile_of_the_settings_that_cannot_be_started_gives_way_to_the_platforms_shell() {
+        let text = format!("profile = \"Work\"\n{}", table("Work", "no-such.exe"));
+        let mut setup = with_profiles("fall-profile", &text, Args::default());
+        assert_eq!(setup.first_profile().name, "Work");
+        let why = "cannot start no-such.exe: no such program";
+        let next = setup.start_failed(why.to_owned()).unwrap();
+        assert_eq!(
+            next,
+            profile_of(Shell::platform_default(), profiles::OnExit::Auto)
+        );
+        assert_eq!(
+            told(&setup),
+            [format!(
+                "shell.profile: {why}; the platform's shell is run instead"
+            )]
+        );
+        // What new tabs open with from then on.
+        assert_eq!(setup.profile(), next);
+        assert_eq!(
+            setup.start_failed("again".to_owned()),
+            Err("again".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_program_of_the_settings_that_cannot_be_started_gives_way_to_the_platforms_shell() {
+        let mut setup = with_profiles("fall-program", "program = \"nu.exe\"\n", Args::default());
+        let why = "cannot start nu.exe: no such program";
+        let next = setup.start_failed(why.to_owned()).unwrap();
+        assert_eq!(
+            next.run,
+            profile_of(Shell::platform_default(), profiles::OnExit::Auto).run
+        );
+        assert_eq!(setup.profile().run, next.run);
+        assert_eq!(
+            told(&setup),
+            [format!(
+                "shell.program: {why}; the platform's shell is run instead"
+            )]
+        );
+    }
 }

@@ -1,0 +1,536 @@
+//! Tests of profiles as a session has them: the list that one is chosen
+//! from, what a tab and a split are opened with, and what becomes of a
+//! pane whose program has ended.
+
+use std::ffi::OsString;
+
+use super::modal::{nothing_is_up, patches};
+use super::*;
+use crate::profiles::{Catalog, OnExit, Profile, Run, Ssh};
+
+/// A profile for `cmd.exe` with these arguments.
+fn cmd(name: &str, args: &[&str]) -> Profile {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    Profile {
+        name: name.to_owned(),
+        ..Profile::program("cmd.exe", args)
+    }
+}
+
+/// The profiles of a config file, and one shell that the machine has.
+fn catalog() -> Catalog {
+    let own = vec![
+        cmd("Quiet", &["/d", "/k", "echo", "quiet-start"]),
+        cmd("Loud", &["/d", "/k", "echo", "loud-start"]),
+    ];
+    Catalog::new(own, Some(|| vec![cmd("Detected", &[])]), OnExit::Auto)
+}
+
+fn session_with_profiles() -> (Session, Shells) {
+    let (mut session, shells) = session();
+    session.set_profiles(catalog());
+    (session, shells)
+}
+
+fn started_from(shells: &Shells) -> Vec<String> {
+    let launched = shells.launched.borrow();
+    launched
+        .iter()
+        .map(|profile| profile.name.clone())
+        .collect()
+}
+
+fn tabs(session: &mut Session) -> usize {
+    session.tab_titles().len()
+}
+
+/// What `ssh` is asked of, as a profile that is made of what is typed.
+fn connection(user: &str, host: &str, port: Option<u16>) -> Profile {
+    let ssh = Ssh {
+        user: Some(user.to_owned()),
+        port,
+        ..Ssh::to(host)
+    };
+    Profile::connecting(ssh)
+}
+
+// The list.
+
+#[test]
+fn the_list_of_profiles_has_those_of_the_file_and_then_the_shells_of_the_machine() {
+    let (mut session, _shells) = session_with_profiles();
+    for mode in ["", "ctrl+shift+space "] {
+        press(&mut session, &format!("{mode}ctrl+shift+t"));
+        let rows = patches(&mut session);
+        assert_eq!(rows[0], "profile:");
+        let names = &rows[1..];
+        assert!(names[0].starts_with(" Quiet"), "{names:?}");
+        assert!(names[1].starts_with(" Loud"), "{names:?}");
+        assert!(names[2].starts_with(" Detected"), "{names:?}");
+        // What each runs is said beside it.
+        assert!(
+            names[0].ends_with("cmd.exe /d /k echo quiet-start"),
+            "{names:?}"
+        );
+        press(&mut session, "esc");
+        assert!(nothing_is_up(&mut session));
+    }
+    close(session);
+}
+
+#[test]
+fn both_chords_and_the_palette_list_the_profiles_in_every_mode() {
+    let (mut session, _shells) = session_with_profiles();
+    for keys in [
+        "ctrl+shift+e",
+        "ctrl+shift+space ctrl+shift+t",
+        "ctrl+shift+space v ctrl+shift+e",
+        "ctrl+shift+p c h o o s e _ p r o f i enter",
+    ] {
+        press(&mut session, keys);
+        assert_eq!(patches(&mut session)[0], "profile:", "{keys}");
+        press(&mut session, "esc");
+        // Back in the mode the keys were typed in.
+        press(&mut session, "ctrl+shift+space");
+        press(&mut session, "i");
+    }
+    close(session);
+}
+
+#[test]
+fn enter_opens_a_tab_with_the_profile_that_is_selected_and_shows_it() {
+    let (mut session, shells) = session_with_profiles();
+    assert_eq!(tabs(&mut session), 1);
+    press(&mut session, "ctrl+shift+t l o u d enter");
+    assert_eq!(tabs(&mut session), 2);
+    assert!(nothing_is_up(&mut session));
+    assert_eq!(started_from(&shells), ["Loud"]);
+    assert_eq!(session.tabs.active(), Some(1));
+    assert_eq!(session.mode(), Mode::Insert);
+
+    // What the tab runs is what the profile says.
+    wait_for_line(&mut session, &shells, "loud-start");
+    assert_eq!(
+        pane(&session).profile().map(|p| p.name.as_str()),
+        Some("Loud")
+    );
+    close(session);
+}
+
+#[test]
+fn a_shell_that_was_found_is_listed_and_opened_like_the_others() {
+    let (mut session, shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t d e t e c t e d enter");
+    assert_eq!(started_from(&shells), ["Detected"]);
+    assert_eq!(tabs(&mut session), 2);
+    close(session);
+}
+
+#[test]
+fn a_place_typed_opens_a_tab_that_connects_there() {
+    let (mut session, shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t m e @ b u i l d : 2 2 2 2");
+    // The list says what Enter does, first.
+    let rows = patches(&mut session);
+    assert!(rows[1].starts_with(" Connect to me@build:2222"), "{rows:?}");
+    press(&mut session, "enter");
+    assert_eq!(tabs(&mut session), 2);
+    assert!(nothing_is_up(&mut session));
+    // A connection is kept when it ends, whatever the code was.
+    let launched = shells.launched.borrow().clone();
+    assert_eq!(launched, [connection("me", "build", Some(2222))]);
+    assert_eq!(launched[0].on_exit, OnExit::Auto);
+    assert!(matches!(launched[0].run, Run::Ssh(_)));
+    drop(launched);
+    close(session);
+}
+
+#[test]
+fn a_connection_made_of_what_is_typed_has_what_a_profile_that_is_not_the_files_has_on_exit() {
+    let (mut session, shells) = session();
+    let own = Vec::new();
+    session.set_profiles(Catalog::new(own, None, OnExit::Reconnect));
+    press(&mut session, "ctrl+shift+t b u i l d");
+    // Only a host: offered, since no profile is listed for it.
+    press(&mut session, "enter");
+    let launched = shells.launched.borrow().clone();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].on_exit, OnExit::Reconnect);
+    drop(launched);
+    close(session);
+}
+
+#[test]
+fn a_session_that_was_given_no_profiles_lists_none_and_offers_a_place_to_connect_to() {
+    let (mut session, shells) = session();
+    press(&mut session, "ctrl+shift+t");
+    // Nothing is listed, and the list says so.
+    let rows = patches(&mut session);
+    assert_eq!((rows[0].as_str(), rows.len()), ("profile:", 2));
+    press(&mut session, "u @ h");
+    let rows = patches(&mut session);
+    assert!(rows[1].starts_with(" Connect to u@h"), "{rows:?}");
+    press(&mut session, "esc");
+    assert!(shells.launched.borrow().is_empty());
+    close(session);
+}
+
+#[test]
+fn a_profile_that_cannot_be_started_is_a_notice_and_nothing_else_changes() {
+    let (mut session, shells) = session();
+    let broken = Profile {
+        name: "Broken".to_owned(),
+        ..Profile::program("ferterm-no-such-program.exe", Vec::new())
+    };
+    session.set_profiles(Catalog::new(vec![broken], None, OnExit::Auto));
+    press(&mut session, "ctrl+shift+t enter");
+    assert_eq!(tabs(&mut session), 1);
+    assert_eq!(started_from(&shells), ["Broken"]);
+    let told = notice(&mut session).join(" ");
+    assert!(told.contains("ferterm-no-such-program.exe"), "{told}");
+    assert_eq!(focused(&mut session), Some(0));
+    assert_eq!(session.mode(), Mode::Insert);
+    close(session);
+}
+
+// What a new pane is started with.
+
+/// A session with one tab open from the profile `name`, which is the tab
+/// shown.
+fn opened(name: &str) -> (Session, Shells) {
+    let (mut session, shells) = session_with_profiles();
+    let own = Profile {
+        directory: Some(std::env::temp_dir()),
+        ..cmd(name, &["/d", "/k"])
+    };
+    session.launch(&own);
+    (session, shells)
+}
+
+#[test]
+fn a_tab_that_is_new_has_the_shell_that_new_tabs_have_and_not_the_profile_in_front() {
+    let (mut session, shells) = opened("Mine");
+    assert_eq!(started_from(&shells), ["Mine"]);
+    press(&mut session, "ctrl+t");
+    assert_eq!(tabs(&mut session), 3);
+    // Started as a shell, with no profile to start.
+    assert_eq!(started_from(&shells), ["Mine"]);
+    assert!(pane(&session).profile().is_none());
+    close(session);
+}
+
+#[test]
+fn a_split_starts_the_profile_of_the_pane_in_its_directory() {
+    let (mut session, shells) = opened("Mine");
+    session.execute(Command::Split(Right));
+    session.execute(Command::Split(Down));
+    let launched = shells.launched.borrow().clone();
+    assert_eq!(launched.len(), 3);
+    for profile in &launched {
+        assert_eq!(profile.name, "Mine");
+        assert_eq!(profile.directory, Some(std::env::temp_dir()));
+        assert_eq!(profile.run, launched[0].run);
+    }
+    drop(launched);
+    assert_eq!(
+        pane(&session).profile().map(|p| p.name.as_str()),
+        Some("Mine")
+    );
+    close(session);
+}
+
+#[test]
+fn a_split_of_a_pane_that_has_no_profile_starts_the_shell_new_tabs_have() {
+    let (mut session, shells) = session_with_profiles();
+    session.execute(Command::Split(Right));
+    assert!(shells.launched.borrow().is_empty());
+    assert!(pane(&session).profile().is_none());
+    assert_eq!(
+        drawn(&mut session)[0],
+        format!("{}|{}", "0".repeat(40), "1".repeat(39))
+    );
+    close(session);
+}
+
+#[test]
+fn a_split_that_cannot_be_started_says_why() {
+    let (mut session, _shells) = opened("Mine");
+    // Only the profile of the pane changes, which is what the split starts.
+    pane_mut(&mut session)
+        .set_profile_for_test(Profile::program("ferterm-no-such-program.exe", Vec::new()));
+    session.execute(Command::Split(Right));
+    // There is no new pane, and the one there was has the keyboard.
+    assert_eq!(focused(&mut session), Some(1));
+    assert_eq!(drawn(&mut session)[0], "1".repeat(80));
+    let told = notice(&mut session).join(" ");
+    assert!(told.contains("ferterm-no-such-program.exe"), "{told}");
+    close(session);
+}
+
+// duplicate_tab
+
+#[test]
+fn a_tab_is_duplicated_with_the_profile_and_the_directory_of_the_focused_pane() {
+    let (mut session, shells) = opened("Mine");
+    session.execute(Command::Split(Right));
+    press(&mut session, "ctrl+shift+d");
+    assert_eq!(tabs(&mut session), 3);
+    assert_eq!(session.tabs.active(), Some(2));
+    let launched = shells.launched.borrow().clone();
+    assert_eq!(launched.len(), 3);
+    assert_eq!(launched[2], launched[0]);
+    drop(launched);
+    // A tab of one pane, with the profile.
+    assert_eq!(drawn(&mut session)[0], "3".repeat(80));
+    assert_eq!(
+        pane(&session).profile().map(|p| p.name.as_str()),
+        Some("Mine")
+    );
+    close(session);
+}
+
+#[test]
+fn a_tab_whose_pane_has_no_profile_is_duplicated_as_a_tab_of_the_usual_shell() {
+    let (mut session, shells) = session_with_profiles();
+    for keys in ["ctrl+shift+d", "ctrl+shift+space ctrl+shift+d"] {
+        press(&mut session, keys);
+    }
+    assert_eq!(tabs(&mut session), 3);
+    assert!(shells.launched.borrow().is_empty());
+    close(session);
+}
+
+#[test]
+fn a_tab_is_duplicated_from_every_mode_and_by_the_palette() {
+    let (mut session, _shells) = opened("Mine");
+    press(&mut session, "ctrl+shift+space ctrl+shift+d");
+    assert_eq!(tabs(&mut session), 3);
+    press(&mut session, "ctrl+shift+p d u p l i c a t e enter");
+    assert_eq!(tabs(&mut session), 4);
+    close(session);
+}
+
+// restart_pane
+
+#[test]
+fn a_pane_is_started_again_in_place_and_keeps_what_it_showed() {
+    let (mut session, shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t q u i e t enter");
+    wait_for_line(&mut session, &shells, "quiet-start");
+    let tab = session.tabs.active();
+    let before = pane(&session).terminal().lines().end;
+
+    session.execute(Command::RestartPane);
+    // The same pane, in the same tab, with the same profile.
+    assert_eq!(session.tabs.active(), tab);
+    assert_eq!(tabs(&mut session), 2);
+    assert_eq!(
+        pane(&session).profile().map(|p| p.name.as_str()),
+        Some("Quiet")
+    );
+    assert_eq!(session.mode(), Mode::Insert);
+    pump_until(&mut session, &shells, "the second run", |session| {
+        let terminal = pane(session).terminal();
+        let said = terminal.lines().filter(|&line| {
+            let cells = terminal.line(line);
+            let text: String = cells.iter().map(|cell| cell.ch).collect();
+            text.trim_end() == "quiet-start"
+        });
+        said.count() == 2
+    });
+    assert!(pane(&session).terminal().lines().end > before);
+    // Nothing was started by the session: it is the pane that started its
+    // program again.
+    assert_eq!(started_from(&shells), ["Quiet"]);
+    close(session);
+}
+
+#[test]
+fn a_pane_without_a_profile_says_it_has_nothing_to_restart() {
+    let (mut session, _shells) = session();
+    session.execute(Command::RestartPane);
+    let told = notice(&mut session).join(" ");
+    assert!(told.contains("no program"), "{told}");
+    assert_eq!(tabs(&mut session), 1);
+    close(session);
+}
+
+// What becomes of a pane whose program has ended.
+
+/// A session with one more tab, started from a profile for a program that
+/// exits with `code` at once and is told to do `on_exit` then.
+fn ending(code: u32, on_exit: OnExit) -> (Session, Shells) {
+    let (mut session, shells) = session();
+    let profile = Profile {
+        on_exit,
+        ..cmd("Ends", &["/d", "/c", "exit", &code.to_string()])
+    };
+    session.launch(&profile);
+    assert_eq!(tabs(&mut session), 2);
+    (session, shells)
+}
+
+fn kept_line(code: u32) -> String {
+    format!("[Process exited with code {code}. Press Enter to restart.]")
+}
+
+fn says(session: &Session, line: &str) -> bool {
+    rows(pane(session)).iter().any(|row| row == line)
+}
+
+#[test]
+fn a_pane_whose_profile_says_close_closes_with_its_program() {
+    let (mut session, shells) = ending(3, OnExit::Close);
+    pump_until(&mut session, &shells, "the tab to close", |session| {
+        session.tab_titles().len() == 1
+    });
+    assert_eq!(focused(&mut session), Some(0));
+    close(session);
+}
+
+#[test]
+fn a_pane_whose_profile_says_keep_stays_with_a_line_and_enter_starts_it_again() {
+    let (mut session, shells) = ending(3, OnExit::Keep);
+    let line = kept_line(3);
+    pump_until(&mut session, &shells, "the line", |session| {
+        says(session, &line)
+    });
+    assert_eq!(tabs(&mut session), 2);
+    assert!(!session.is_over());
+
+    // Any other key does nothing, as in a pane that replays.
+    for keys in ["x", "space", "esc", "a"] {
+        press(&mut session, keys);
+    }
+    assert!(says(&session, &line));
+    assert_eq!(tabs(&mut session), 2);
+
+    // Enter starts it, and it ends in the same way: the line is above the
+    // new one.
+    press(&mut session, "enter");
+    pump_until(
+        &mut session,
+        &shells,
+        "the program to run again",
+        |session| {
+            let terminal = pane(session).terminal();
+            let lines = terminal.lines();
+            let held = lines.filter(|&number| {
+                let cells = terminal.line(number);
+                let text: String = cells.iter().map(|cell| cell.ch).collect();
+                text.trim_end() == line
+            });
+            held.count() == 2
+        },
+    );
+    assert_eq!(tabs(&mut session), 2);
+    close(session);
+}
+
+#[test]
+fn under_auto_a_program_that_ended_well_closes_the_pane_and_one_that_did_not_keeps_it() {
+    let (mut session, shells) = ending(0, OnExit::Auto);
+    pump_until(&mut session, &shells, "the tab to close", |session| {
+        session.tab_titles().len() == 1
+    });
+    close(session);
+
+    let (mut session, shells) = ending(5, OnExit::Auto);
+    let line = kept_line(5);
+    pump_until(&mut session, &shells, "the line", |session| {
+        says(session, &line)
+    });
+    assert_eq!(tabs(&mut session), 2);
+    close(session);
+}
+
+#[test]
+fn a_program_that_ends_at_once_is_kept_under_reconnect_and_not_started_in_a_loop() {
+    let (mut session, shells) = ending(1, OnExit::Reconnect);
+    let line = kept_line(1);
+    pump_until(&mut session, &shells, "the line", |session| {
+        says(session, &line)
+    });
+    // It stays at one: the program did not run for long enough to be
+    // started again by itself.
+    while session.pump(Duration::from_millis(50)) {}
+    assert_eq!(
+        rows(pane(&session))
+            .iter()
+            .filter(|row| **row == line)
+            .count(),
+        1
+    );
+    close(session);
+}
+
+#[test]
+fn a_connection_that_ended_is_kept_and_reconnected_by_any_key() {
+    // Nothing listens on port 1: `ssh` ends at once with the code it has
+    // for that. A machine without `ssh` has nothing to test.
+    let (mut session, shells) = session();
+    let ssh = Ssh {
+        port: Some(1),
+        args: vec!["-o".to_owned(), "BatchMode=yes".to_owned()],
+        ..Ssh::to("127.0.0.1")
+    };
+    session.launch(&Profile::connecting(ssh));
+    if tabs(&mut session) == 1 {
+        eprintln!("this machine has no ssh to start: nothing to test");
+        close(session);
+        return;
+    }
+    let reconnect = |session: &Session| -> usize {
+        let terminal = pane(session).terminal();
+        let said = terminal.lines().filter(|&number| {
+            let cells = terminal.line(number);
+            let text: String = cells.iter().map(|cell| cell.ch).collect();
+            text.contains("Press any key to reconnect.]")
+        });
+        said.count()
+    };
+    pump_until(&mut session, &shells, "the connection to fail", |session| {
+        reconnect(session) == 1
+    });
+    assert_eq!(tabs(&mut session), 2);
+    press(&mut session, "x");
+    pump_until(&mut session, &shells, "another try", |session| {
+        reconnect(session) == 2
+    });
+    close(session);
+}
+
+#[test]
+fn a_kept_pane_takes_no_text_and_tells_the_window_so() {
+    let (mut session, shells) = ending(3, OnExit::Keep);
+    let line = kept_line(3);
+    pump_until(&mut session, &shells, "the line", |session| {
+        says(session, &line)
+    });
+    assert!(!session.takes_text());
+    session.type_text("typed");
+    assert!(says(&session, &line));
+    // In normal mode it is a pane like another to look over.
+    press(&mut session, "ctrl+shift+space");
+    press(&mut session, "k");
+    assert_eq!(session.mode(), Mode::Normal);
+    close(session);
+}
+
+#[test]
+fn what_the_pane_has_to_say_about_a_start_that_failed_is_shown_as_a_notice() {
+    let (mut session, shells) = ending(3, OnExit::Keep);
+    let line = kept_line(3);
+    pump_until(&mut session, &shells, "the line", |session| {
+        says(session, &line)
+    });
+    // The program cannot be started again: its pane says so, and stays.
+    pane_mut(&mut session)
+        .set_profile_for_test(Profile::program("ferterm-no-such-program.exe", Vec::new()));
+    press(&mut session, "enter");
+    let told = notice(&mut session).join(" ");
+    assert!(told.contains("ferterm-no-such-program.exe"), "{told}");
+    assert!(says(&session, &line));
+    assert_eq!(tabs(&mut session), 2);
+    close(session);
+}

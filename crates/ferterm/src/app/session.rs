@@ -989,6 +989,7 @@ mod tests {
 
     mod modal;
     mod playing;
+    mod profiles;
     mod recording;
     mod window;
 

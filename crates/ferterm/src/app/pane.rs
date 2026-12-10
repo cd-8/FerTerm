@@ -203,6 +203,13 @@ impl Pane {
         self.profile.as_ref()
     }
 
+    /// Puts another profile where the one the pane was started from is, for
+    /// a test of what the pane does when that cannot be started.
+    #[cfg(test)]
+    pub fn set_profile_for_test(&mut self, profile: Profile) {
+        self.profile = Some(profile);
+    }
+
     /// The directory the pane was started in, if the profile it was started
     /// from has one. It is kept here and not read from the profile, as a
     /// pane that knows where its shell is will come to say another one.
