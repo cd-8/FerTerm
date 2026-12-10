@@ -184,3 +184,96 @@ fn the_bindings_the_example_shows_are_read_without_a_warning() {
         ]
     );
 }
+
+/// The keys that a `[[profiles]]` table has, by name.
+fn profile_keys() -> Vec<(&'static str, &'static Takes)> {
+    crate::config::profile::PROFILE
+        .iter()
+        .map(|(name, takes)| (*name, takes))
+        .collect()
+}
+
+/// Whether `line` shows a key of a profile as a comment: `# name = value`.
+fn shown_key(line: &str) -> Option<&str> {
+    let shown = line.strip_prefix("# ")?;
+    let (key, _) = shown.split_once(" = ")?;
+    profile_keys()
+        .iter()
+        .any(|(name, _)| *name == key)
+        .then_some(key)
+}
+
+/// The comment right above `lines[index]`, as one line of text, up to the
+/// line of the key before it or a line that is not a comment.
+fn comment_of_shown_key(lines: &[&str], index: usize) -> String {
+    let mut words = Vec::new();
+    for line in lines[..index].iter().rev() {
+        let comment = line.trim_start().strip_prefix('#');
+        let Some(comment) =
+            comment.filter(|_| shown_key(line).is_none() && *line != "# [[profiles]]")
+        else {
+            break;
+        };
+        words.splice(0..0, comment.split_whitespace());
+    }
+    words.join(" ")
+}
+
+/// A key added to a profile and not to the example, or a limit changed in
+/// the code and not there, fails here.
+#[test]
+fn the_example_file_says_what_every_key_of_a_profile_takes() {
+    let lines: Vec<&str> = EXAMPLE.lines().collect();
+    for (name, takes) in profile_keys() {
+        let index = lines
+            .iter()
+            .position(|line| shown_key(line) == Some(name))
+            .unwrap_or_else(|| panic!("the example does not show the profile key `{name}`"));
+        let comment = comment_of_shown_key(&lines, index);
+        let expected = takes.expected();
+        assert!(!comment.is_empty(), "`{name}` has no comment");
+        assert!(
+            comment.contains(&expected),
+            "`{name}` takes {expected}, which its comment does not say: {comment}"
+        );
+    }
+}
+
+/// The profiles that the example shows are valid ones, and between them
+/// they use every key.
+#[test]
+fn the_profiles_the_example_shows_are_read_without_a_warning() {
+    let uncommented: Vec<&str> = EXAMPLE
+        .lines()
+        .map(|line| match line {
+            "# [[profiles]]" => &line[2..],
+            _ if shown_key(line).is_some() => &line[2..],
+            _ => line,
+        })
+        .collect();
+    let text = uncommented.join("\n");
+    let (settings, warnings) = read::read(&text);
+    let said: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(said, [] as [&str; 0]);
+    let names: Vec<&str> = settings
+        .profiles
+        .iter()
+        .map(|profile| profile.name.as_str())
+        .collect();
+    assert_eq!(names, ["WSL Ubuntu", "Work"]);
+
+    // Every key is set in one of them: it is a table of the document with
+    // that key.
+    let root = document::parse(&text).unwrap();
+    let rows = match &example_entry(&root, &["profiles"]).unwrap().item.value {
+        Value::List(rows) => rows,
+        other => panic!("`profiles` is {other:?}"),
+    };
+    for (name, _) in profile_keys() {
+        let is_set = rows.iter().any(|row| match &row.value {
+            Value::Table(table) => table.0.iter().any(|entry| entry.key == name),
+            _ => false,
+        });
+        assert!(is_set, "no profile in the example sets `{name}`");
+    }
+}

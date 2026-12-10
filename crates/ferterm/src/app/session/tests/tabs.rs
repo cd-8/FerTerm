@@ -5,6 +5,7 @@
 use super::super::super::pane::tests::rows;
 use super::modal::{nothing_is_up, patches};
 use super::*;
+use crate::profiles::Profile;
 use crate::render::Rgb;
 
 /// What a tab is drawn as, as (title, colour, has had activity, progress).
@@ -253,12 +254,12 @@ fn the_menu_of_a_tab_lists_what_can_be_done_to_it_and_a_choice_has_it_done() {
             "Colour\u{2026}",
             "Move left",
             "Move right",
+            "Duplicate tab",
             "Split right",
             "Split down",
             "Split left",
             "Split up",
             "Close tab",
-            "Close other tabs",
         ]
     );
     press(&mut session, "end");
@@ -267,10 +268,6 @@ fn the_menu_of_a_tab_lists_what_can_be_done_to_it_and_a_choice_has_it_done() {
         names[names.len() - 2..],
         ["Close tabs to the right", "Close tabs to the left"]
     );
-    // What is on the list of a tab is not what duplicates it: that is the
-    // profiles' to give.
-    let rows = patches(&mut session);
-    assert!(rows.iter().all(|row| !row.contains("Duplicate")));
     press(&mut session, "home");
 
     session.type_text("move left");
@@ -335,6 +332,47 @@ fn a_right_click_shows_the_tab_and_opens_its_menu_for_it() {
     session.type_text("to the left");
     press(&mut session, "enter");
     assert_eq!(tabs(&mut session), named(["b"], 0));
+    close(session);
+}
+
+#[test]
+fn a_tab_is_duplicated_from_its_menu() {
+    let (mut session, _shells) = named_tabs_in(GRID, &["a", "b"]);
+    session.select_tab(0);
+    session.execute(Command::TabMenu);
+    session.type_text("duplicate");
+    assert_eq!(listed(&mut session).1[0], "Duplicate tab");
+    press(&mut session, "enter");
+    // A tab of the usual shell follows the one it was made from, as no
+    // profile started the pane of that one, and it is the one shown.
+    assert!(nothing_is_up(&mut session));
+    assert_eq!(tabs(&mut session).0.len(), 3);
+    assert_eq!(session.active_tab(), 1);
+    close(session);
+}
+
+#[test]
+fn a_tab_opened_with_a_profile_that_has_a_colour_has_it() {
+    let (mut session, _shells) = named_tabs(&["a"]);
+    let plain = Profile::program("cmd.exe", Vec::new());
+    let coloured = Profile {
+        tab_color: Some([0xe9, 0x54, 0x20]),
+        ..plain.clone()
+    };
+    session.launch(&plain);
+    session.launch(&coloured);
+    let orange = Some(Rgb(0xe9, 0x54, 0x20));
+    assert_eq!(colors(&mut session), [None, None, orange]);
+    assert_eq!(session.active_tab(), 2);
+
+    // A tab that could not be opened gives its colour to none, and the
+    // one on show keeps what it had.
+    let missing = Profile {
+        tab_color: Some([1, 2, 3]),
+        ..Profile::program("ferterm-no-such-program.exe", Vec::new())
+    };
+    session.launch(&missing);
+    assert_eq!(colors(&mut session), [None, None, orange]);
     close(session);
 }
 

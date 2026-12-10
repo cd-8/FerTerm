@@ -215,6 +215,7 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
         "pane",
         &[
             "close_pane",
+            "restart_pane",
             "focus_pane_up",
             "resize_pane_up",
             "equalize_panes",
@@ -309,9 +310,9 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
-    // `tab` is a word of twenty-three names. Its letters are also, in their
-    // order, in what eleven other commands do: as a word in the first five
-    // of them, the one with the shorter name first, and further and further
+    // `tab` is a word of twenty-four names. Its letters are also, in their
+    // order, in what twelve other commands do: as a word in the first six of
+    // them, the one with the shorter name first, and further and further
     // apart in the rest, down to the `t` of `List`, the `a` of `command`
     // and the `b` of `by`.
     assert_eq!(
@@ -335,6 +336,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "go_to_tab_10",
             "set_tab_color",
             "move_tab_left",
+            "duplicate_tab",
             "move_tab_right",
             "toggle_last_tab",
             "close_other_tabs",
@@ -343,6 +345,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "quit",
             "play_recording",
             "equalize_panes",
+            "choose_profile",
             "toggle_pane_zoom",
             "toggle_broadcast",
             "split_up",
@@ -869,13 +872,96 @@ fn the_menu_of_a_tab_has_every_command_that_can_be_done_to_a_tab_once() {
     let commands: Vec<Command> = TAB_MENU.iter().map(|&(_, command)| command).collect();
     let unique: HashSet<_> = commands.iter().map(|command| command.name()).collect();
     assert_eq!(unique.len(), commands.len());
-    for command in commands {
-        assert!(Command::ALL.contains(&command), "{}", command.name());
+    for command in &commands {
+        assert!(Command::ALL.contains(command), "{}", command.name());
     }
-    // Duplicating a tab is the profiles' to put in it, not this list's.
-    assert!(
-        TAB_MENU
-            .iter()
-            .all(|&(name, _)| !name.contains("Duplicate"))
-    );
+    // A tab is duplicated from its menu too.
+    assert!(commands.contains(&Command::DuplicateTab));
+}
+
+// A lead.
+
+/// Makes an entry of what is typed where that has an `@` in it, and of a
+/// word that is on its own where no entry is listed for it.
+fn lead(typed: &str, listed: usize) -> Option<Entry> {
+    let alone = typed == "alone";
+    if typed.contains('@') || (alone && listed == 0) {
+        let name = format!("Connect to {typed}");
+        return Some(Entry {
+            name: name.into(),
+            description: "Open a tab".into(),
+            keys: Vec::new(),
+        });
+    }
+    None
+}
+
+fn hosts() -> Palette {
+    let entries = vec![
+        entry("work", "ssh me@work"),
+        entry("home", "ssh me@home"),
+        entry("alone-profile", "bash"),
+    ];
+    Palette::with_lead(entries, ALL_ROWS, lead)
+}
+
+#[test]
+fn an_entry_made_of_what_is_typed_is_listed_first_and_selected() {
+    let mut palette = hosts();
+    // Nothing typed makes none.
+    assert_eq!(names(&palette), ["work", "home", "alone-profile"]);
+    assert_eq!(palette.chosen(), Some(0));
+
+    palette.type_text("me@w");
+    assert_eq!(names(&palette), ["Connect to me@w", "work"]);
+    // Its place is past the entries that were given.
+    assert_eq!(palette.chosen(), Some(3));
+    let rows: Vec<Row> = palette.rows().collect();
+    assert!(rows[0].selected && !rows[1].selected);
+    assert_eq!(rows[0].description, "Open a tab");
+    assert_eq!(rows[0].name_hits, [] as [usize; 0]);
+
+    // The others are the entries given, at their places.
+    palette.select(Step::Down);
+    assert_eq!(palette.chosen(), Some(0));
+    palette.select(Step::Up);
+    assert_eq!(palette.chosen(), Some(3));
+    palette.select(Step::Last);
+    assert_eq!(palette.chosen(), Some(0));
+}
+
+#[test]
+fn the_lead_is_told_how_many_entries_are_listed_for_what_is_typed() {
+    let mut palette = hosts();
+    palette.type_text("alone");
+    // `alone-profile` is listed for it: no entry is made.
+    assert_eq!(names(&palette), ["alone-profile"]);
+    // Past it, nothing is listed.
+    palette.type_text("x");
+    assert!(names(&palette).is_empty());
+    assert_eq!(palette.chosen(), None);
+
+    let mut palette = Palette::with_lead(vec![entry("work", "")], ALL_ROWS, lead);
+    palette.type_text("alone");
+    assert_eq!(names(&palette), ["Connect to alone"]);
+    assert_eq!(palette.chosen(), Some(1));
+}
+
+#[test]
+fn the_entry_that_is_made_goes_with_what_is_typed() {
+    let mut palette = hosts();
+    palette.type_text("a@b");
+    assert_eq!(names(&palette), ["Connect to a@b"]);
+    assert!(palette.backspace());
+    assert!(palette.backspace());
+    assert!(palette.backspace());
+    assert_eq!(names(&palette), ["work", "home", "alone-profile"]);
+    assert_eq!(palette.chosen(), Some(0));
+    // It is scrolled to like any other.
+    let mut palette = Palette::with_lead(vec![entry("a@x", ""), entry("a@y", "")], 1, lead);
+    palette.type_text("a@");
+    assert_eq!(names(&palette), ["Connect to a@"]);
+    palette.select(Step::Last);
+    assert_eq!(names(&palette), ["a@y"]);
+    assert_eq!(palette.chosen(), Some(1));
 }

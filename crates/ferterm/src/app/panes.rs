@@ -36,12 +36,16 @@ use ferterm_core::Size;
 
 use super::area::Area;
 use super::pane::{Ending, Pane, PaneId};
+use crate::profiles::Profile;
 
 /// What feeds the terminal of a new pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source<'a> {
-    /// A shell that is started for it.
+    /// The shell that new tabs have: the profile that the settings name,
+    /// or the platform's shell.
     Shell,
+    /// What this profile runs, started as the profile says.
+    Profile(&'a Profile),
     /// The recording in this file, played from its start.
     Recording(&'a Path),
 }
@@ -295,6 +299,9 @@ pub(super) mod tests {
         pub program: Rc<RefCell<Shell>>,
         /// The wakes of every pane that was started.
         pub wakes: Receiver<PaneId>,
+        /// The profiles that panes were started from, in the order they
+        /// were started.
+        pub launched: Rc<RefCell<Vec<Profile>>>,
     }
 
     impl Shells {
@@ -315,6 +322,8 @@ pub(super) mod tests {
         let (sender, wakes) = mpsc::channel();
         let program = Rc::new(RefCell::new(shell("cmd.exe", &[])));
         let next = Rc::clone(&program);
+        let launched = Rc::new(RefCell::new(Vec::new()));
+        let started = Rc::clone(&launched);
         let spawn = move |id, size, source: Source<'_>| {
             let sender = sender.clone();
             let wake = move |pane| {
@@ -326,10 +335,23 @@ pub(super) mod tests {
                     let pane = Pane::spawn(id, &next.borrow(), size, SCROLLBACK, wake);
                     pane.map_err(|error| format!("cannot start a shell: {error}"))
                 }
+                Source::Profile(profile) => {
+                    started.borrow_mut().push(profile.clone());
+                    let pane = Pane::launch(id, profile, size, SCROLLBACK, wake);
+                    pane.map_err(|error| {
+                        let program = profile.run.invocation().program;
+                        format!("cannot start {}: {error}", program.to_string_lossy())
+                    })
+                }
                 Source::Recording(file) => Ok(Pane::replay(id, file, size, SCROLLBACK, wake)),
             }
         };
-        (Box::new(spawn), Shells { program, wakes })
+        let shells = Shells {
+            program,
+            wakes,
+            launched,
+        };
+        (Box::new(spawn), shells)
     }
 
     fn panes() -> (Panes, Shells) {

@@ -3,8 +3,9 @@
 //! [`Pty::spawn`] starts the child and returns the two halves of the session:
 //!
 //! - [`Pty`] stays with the thread that owns the terminal. It writes the child's
-//!   input and resizes the terminal. A write never blocks and never fails:
-//!   input the child is slow to consume waits in memory, however much it is.
+//!   input and resizes the terminal, and tells the exit code of the child
+//!   once that has exited. A write never blocks and never fails: input the
+//!   child is slow to consume waits in memory, however much it is.
 //!   Dropping the `Pty` ends the session, without blocking.
 //! - [`PtyReader`] is the child's output. Reading blocks, so it is meant to be
 //!   moved to a thread of its own. A read of zero bytes means the child has
@@ -61,4 +62,9 @@ pub struct Shell {
     pub args: Vec<OsString>,
     /// The child's working directory. `None` means the parent's.
     pub cwd: Option<PathBuf>,
+    /// Variables the child has on top of those it inherits, as name and
+    /// value. One that the parent has too takes the value given here; on
+    /// Windows names are matched without regard to case. Empty means the
+    /// child has the parent's environment as it is.
+    pub env: Vec<(OsString, OsString)>,
 }

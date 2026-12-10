@@ -196,6 +196,17 @@ pub enum Command {
     /// List what can be done to the current tab, to choose one and have it
     /// done.
     TabMenu,
+    /// List the profiles there are, those of the config file and the
+    /// shells of the machine, to choose one by typing and open a tab with
+    /// it. What is typed as `[user@]host[:port]` is offered as a
+    /// connection too.
+    ChooseProfile,
+    /// Open a tab with the profile of the focused pane, in the directory
+    /// that pane was started in.
+    DuplicateTab,
+    /// Start the program of the focused pane again in that pane, with
+    /// what the pane shows kept above it.
+    RestartPane,
 
     IncreaseFontSize,
     DecreaseFontSize,
@@ -329,6 +340,9 @@ command_names! {
     "close_tabs_to_the_right" => CloseTabsToTheRight,
     "close_tabs_to_the_left"  => CloseTabsToTheLeft,
     "tab_menu"              => TabMenu,
+    "choose_profile"        => ChooseProfile,
+    "duplicate_tab"         => DuplicateTab,
+    "restart_pane"          => RestartPane,
 
     "increase_font_size"    => IncreaseFontSize,
     "decrease_font_size"    => DecreaseFontSize,
@@ -453,6 +467,9 @@ impl Command {
             CloseTabsToTheRight => "Close the tabs to the right of this one",
             CloseTabsToTheLeft => "Close the tabs to the left of this one",
             TabMenu => "List what can be done to the tab, to choose one",
+            ChooseProfile => "Open a tab with a profile chosen from a list",
+            DuplicateTab => "Open a tab like this one",
+            RestartPane => "Start the pane's program again, keeping its text",
 
             IncreaseFontSize => "Make the text bigger",
             DecreaseFontSize => "Make the text smaller",
@@ -623,6 +640,9 @@ mod tests {
                 "close_tabs_to_the_right",
                 "close_tabs_to_the_left",
                 "tab_menu",
+                "choose_profile",
+                "duplicate_tab",
+                "restart_pane",
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size",

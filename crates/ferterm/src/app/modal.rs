@@ -1,7 +1,8 @@
 //! What takes the keyboard away from the key bindings for a while: hint
-//! mode, the command palette, the lists of recordings to play, of colours
-//! for a tab and of what can be done to one, which are the palette with
-//! other entries, and the line that asks for the name of a tab.
+//! mode, the command palette, the lists of recordings to play, of profiles
+//! to open a tab with, of colours for a tab and of what can be done to one,
+//! which are the palette with other entries, and the line that asks for the
+//! name of a tab.
 //!
 //! Each is put up over the pane with the focus by a command, takes every
 //! key for itself while it is up, and is gone again after a few presses,
@@ -18,8 +19,9 @@
 //! comes to, which a modal says as an [`Outcome`]. Whatever a modal wants
 //! done to the session it asks for that way. In particular a command chosen
 //! from the palette is handed back to be run where every command is run,
-//! and a recording chosen from the list of them is handed back to be
-//! played.
+//! a recording chosen from the list of them is handed back to be played, and
+//! a profile chosen from its list, or a connection typed in it, is handed
+//! back to be started in a tab.
 //!
 //! Its parts, by what each one knows:
 //!
@@ -45,6 +47,7 @@ pub use self::choosing::Choosing;
 pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
+use crate::profiles::{Profile, Ssh};
 use crate::render::Rgb;
 
 /// Something that has the keyboard to itself, over the pane with the focus.
@@ -93,6 +96,11 @@ pub enum Outcome {
     /// Take the modal down and then play the recording in this file, in a
     /// pane of its own.
     Play(PathBuf),
+    /// Take the modal down and then open a tab that runs this profile.
+    Launch(Box<Profile>),
+    /// Take the modal down and then open a tab that connects here, with the
+    /// profile that connections made of what is typed have.
+    Connect(Ssh),
     /// Take the modal down and then give the tab on show this name, or the
     /// title of its shell again if the name is empty.
     RenameTab(String),

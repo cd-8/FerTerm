@@ -73,6 +73,13 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // A tab at one press is worth them, and they are unbound the same way.
     (ANY,    "ctrl+t",           "new_tab"),
     (ANY,    "ctrl+w",           "close_tab"),
+    // A tab with a profile of the user's choice, on the chord that the
+    // other terminals with profiles have for it, and on the one beside it
+    // that some of them have; a tab like the one in front, on the letter
+    // of "duplicate".
+    (ANY,    "ctrl+shift+t",     "choose_profile"),
+    (ANY,    "ctrl+shift+e",     "choose_profile"),
+    (ANY,    "ctrl+shift+d",     "duplicate_tab"),
     // A pane is closed on the same letter, with the Shift of the chords
     // that make one.
     (ANY,    "ctrl+shift+w",     "close_pane"),
@@ -188,6 +195,7 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
 pub(super) const PALETTE_ONLY: &[&str] = &[
     "toggle_always_on_top",
     "equalize_panes",
+    "restart_pane",
     "set_tab_color",
     "toggle_last_tab",
     "close_other_tabs",
@@ -319,6 +327,14 @@ mod tests {
         ("alt+8", Command::GoToTab(8)),
         ("alt+9", Command::GoToTab(9)),
         ("alt+0", Command::GoToTab(10)),
+    ];
+
+    /// The chords that choose a profile for a tab, and open a tab like the
+    /// one in front, in every mode as well.
+    const PROFILES: &[(&str, Command)] = &[
+        ("ctrl+shift+t", Command::ChooseProfile),
+        ("ctrl+shift+e", Command::ChooseProfile),
+        ("ctrl+shift+d", Command::DuplicateTab),
     ];
 
     /// The chords of the window, in every mode as well.
@@ -523,7 +539,7 @@ mod tests {
         );
     }
 
-    /// Every key under every set of modifiers: only the thirty-one chords
+    /// Every key under every set of modifiers: only the thirty-four chords
     /// are taken.
     #[test]
     fn insert_mode_binds_nothing_else() {
@@ -542,11 +558,12 @@ mod tests {
         .chain(FOCUS)
         .chain(ARRANGING)
         .chain(TABS_AND_CLOSING)
+        .chain(PROFILES)
         .chain(TAB_ROW)
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 45);
+        assert_eq!(taken.len(), 48);
 
         let named = [
             Key::Enter,
@@ -587,7 +604,7 @@ mod tests {
         // (the letters, the brackets, `=`, `-`, the digits) and once where it
         // is kept (space and Enter, F11 which Shift does not change, and the
         // Tab and page keys of the tabs).
-        assert_eq!(commands, 38 * 2 + 3 + 4);
+        assert_eq!(commands, 41 * 2 + 3 + 4);
     }
 
     #[test]
@@ -824,9 +841,31 @@ mod tests {
         for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
             assert_bound(mode, TABS_AND_CLOSING);
         }
-        // With Shift, `t` is not taken, and the two letters are the
-        // shell's under any other modifier.
-        let others = ["ctrl+shift+t", "alt+t", "alt+w", "ctrl+alt+w", "t", "w"];
+        // The two letters are the shell's under any other modifier.
+        let others = ["alt+t", "alt+w", "ctrl+alt+w", "t", "w"];
+        assert_unbound(Mode::Insert, &others);
+    }
+
+    /// A profile is chosen for a tab by either of two chords, and a tab is
+    /// opened like the one in front by a third, from wherever the keyboard
+    /// is.
+    #[test]
+    fn a_profile_is_chosen_and_a_tab_duplicated_by_the_same_chords_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, PROFILES);
+        }
+        // The letters are the shell's, as they are with Control alone and
+        // with Alt, and with Shift on the other chords of a tab.
+        let others = [
+            "ctrl+e",
+            "ctrl+d",
+            "alt+e",
+            "alt+d",
+            "ctrl+alt+e",
+            "ctrl+shift+alt+d",
+            "e",
+            "d",
+        ];
         assert_unbound(Mode::Insert, &others);
     }
 

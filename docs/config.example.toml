@@ -96,6 +96,134 @@ program = ""
 # What is passed to the program: an array of strings, one for each
 # argument, as in ["-NoLogo", "-NoProfile"].
 args = []
+# The profile that the first tab and every tab that new_tab opens runs, by
+# its name: a string, which is the name of a [[profiles]] table below or of
+# a shell that FerTerm found (see detect). The case of the name does not
+# matter. Empty means the program and arguments above. A name that nothing
+# has gets a warning, and the program above is run instead.
+profile = ""
+# Whether FerTerm looks for the shells that are installed on this machine,
+# and lists them after the profiles in choose_profile, where `profile` and
+# `--profile` can name them: true or false. On Windows they are Windows
+# PowerShell, PowerShell 7, the command prompt, each distribution of WSL,
+# Git Bash, the environments of MSYS2 and Cygwin. They are looked for the
+# first time they are wanted, when the list is opened, and never before.
+detect = true
+# What becomes of a pane when its program has ended, for each profile that
+# does not say it for itself: one of "close", "keep", "auto" or
+# "reconnect". on_exit under [[profiles]] says what each does.
+on_exit = "auto"
+
+# Profiles.
+#
+# A profile is what a tab can be opened with: a program, or a connection
+# made through SSH, with the folder it starts in, the variables it has and
+# what becomes of its pane when its program has ended. choose_profile lists
+# the profiles, and the shells that FerTerm found on this machine after
+# them, to choose one by typing. A split and duplicate_tab start the profile
+# that the pane has, and restart_pane starts it again. Typed text that looks
+# like user@host:port, or an address that starts with ssh://, is offered at
+# the top of the list as a connection to open.
+#
+# A connection is made by the ssh program of the system, which Windows has as
+# OpenSSH. Its keys, its agent and its known_hosts file are those it has at
+# any prompt, and FerTerm keeps no password.
+#
+# On the command line, `--profile <name>` opens the first tab with the
+# profile of that name in place of `profile` above, and `--cwd <folder>`
+# starts the first pane in that folder, whatever the profile says. A name
+# that nothing has, or a folder that is not one, is told in a notice and
+# ignored. `--cwd` is what the "Open in FerTerm" entry of the folder menu of
+# Explorer gives the folder it was used on.
+#
+# Each profile is a [[profiles]] table. There are none by default, so the
+# keys are shown here as comments, in two profiles that use every key
+# between them: one that runs a program, and one that makes a connection. A
+# profile needs a name, and either a program or, with type = "ssh", a host.
+# A profile that is not valid gets a warning and is left out, and the others
+# are read all the same. A profile whose name another has, ignoring case, is
+# left out.
+#
+# [[profiles]]
+# What the profile is called, in the list and for `profile` above and
+# `--profile`: a string.
+# name = "WSL Ubuntu"
+# Whether the profile runs a program or makes a connection: one of "local"
+# or "ssh". Without this key it is "local".
+# type = "local"
+# The program to run: a string, either a path or a file name to look for on
+# the PATH. A profile that is not "ssh" needs one.
+# program = 'C:\Windows\System32\wsl.exe'
+# What is passed to the program: an array of strings, one for each
+# argument. In a profile that is "ssh" these are more arguments for ssh
+# itself, put before the host, as in ["-v"].
+# args = ["-d", "Ubuntu"]
+# The folder the program starts in: a string, a path. Without it, the
+# folder that FerTerm was started in. A split and duplicate_tab start in
+# the folder that the pane they are made from was started in.
+# directory = '\\wsl$\Ubuntu\home\me'
+# Variables that the program has on top of those it inherits: a table of
+# strings. A variable with the name of an inherited one, ignoring case,
+# replaces it. A name that is empty or has an = in it, and a value that has
+# a NUL character in it, are left out with a warning.
+# env = { EDITOR = "nvim" }
+# The colour of the tab of this profile: a colour written as "#RRGGBB".
+# tab_color = "#E95420"
+# The name of the colour scheme that the panes of this profile are drawn
+# in: a string. Without it, the colours of [colors].
+# color_scheme = "Solarized"
+# What becomes of the pane when its program has ended: one of "close",
+# "keep", "auto" or "reconnect". "close" closes the pane. "keep" leaves the
+# pane with what it showed and a line that says that the program ended, and
+# with what code, and Enter starts the program again (any key does, in a
+# profile that is "ssh"). "auto" closes the pane when the code was 0 and
+# keeps it when it was not, and keeps the pane of a profile that is "ssh"
+# whatever the code. "reconnect" starts the program again at once, unless it
+# ended within five seconds of being started, which keeps the pane instead:
+# a program that cannot get going is not started without end. Without this
+# key it is the on_exit of [shell].
+# on_exit = "reconnect"
+#
+# [[profiles]]
+# name = "Work"
+# type = "ssh"
+# The host to connect to: a string, a name or an address. An IPv6 address is
+# written without brackets. A profile that is "ssh" needs one.
+# host = "build.example.com"
+# The port, where it is not the one that ssh has for the host: a whole
+# number from 1 to 65535.
+# port = 22
+# The user to log in as, where it is not the one that ssh has for the host:
+# a string.
+# user = "me"
+# A private key to log in with, as ssh -i takes it: a string, the path of a
+# file.
+# identity_file = '~\.ssh\work'
+# The host to go through to reach this one, as ssh -J takes it: a string,
+# written as user@host:port, with commas between several.
+# jump_host = "me@bastion.example.com:2200"
+# Ports of this machine that lead to ports behind the host, as ssh -L takes
+# them: an array of strings, each written as
+# [bind_address:]port:host:hostport.
+# local_forwards = ["8080:localhost:80"]
+# Ports of the host that lead back to ports on this side, as ssh -R takes
+# them: an array of strings, each written as
+# [bind_address:]port:host:hostport.
+# remote_forwards = ["9000:localhost:9000"]
+# Ports of this machine that are SOCKS proxies through the host, as ssh -D
+# takes them: an array of strings, each written as [bind_address:]port.
+# dynamic_forwards = ["1080"]
+# Whether the host may use the keys of the ssh agent of this machine, as ssh
+# -A has it: true or false.
+# agent_forwarding = true
+# Whether the host may open windows on the X display of this machine, as ssh
+# -X has it: true or false.
+# x11 = false
+# How often, in seconds, ssh asks the host whether it is still there, which
+# keeps a connection that is idle from being dropped on the way, as ssh -o
+# ServerAliveInterval has it: a whole number from 1 to 3600. Without it, the
+# settings of ssh.
+# keepalive = 30
 
 [hints]
 # The keys that the labels of hint_copy and hint_open are made of: a string
@@ -228,6 +356,7 @@ bright_white = "#F2F2F2"    # 15
 #   go_to_tab_6 go_to_tab_7 go_to_tab_8 go_to_tab_9 go_to_tab_10
 #   toggle_last_tab close_other_tabs
 #   close_tabs_to_the_right close_tabs_to_the_left tab_menu
+#   choose_profile duplicate_tab restart_pane
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
 #   command_palette
@@ -240,9 +369,13 @@ bright_white = "#F2F2F2"    # 15
 #
 # split_left, split_down, split_up and split_right divide the pane the
 # keyboard is in and start a shell in the new half, which is the one on
-# that side. They are on ctrl+shift+h, j, k and l in every mode. A file
-# that says split_horizontal or split_vertical, as split_down and
-# split_right were called before, is read as it was meant.
+# that side. They are on ctrl+shift+h, j, k and l in every mode. The new
+# half starts what the pane runs, which is its profile, in the directory
+# that pane is in: the one its shell says it is in (a shell that writes
+# OSC 7 or OSC 9;9 in its prompt does, as PowerShell can be set up to), and
+# else the one the pane was started in. A file that says split_horizontal or
+# split_vertical, as split_down and split_right were called before, is read
+# as it was meant.
 #
 # focus_pane_left, focus_pane_down, focus_pane_up and focus_pane_right take
 # the keyboard to the pane on that side. They are on alt+h, j, k and l in
@@ -346,19 +479,43 @@ bright_white = "#F2F2F2"    # 15
 # set_tab_color lists the colours a tab can have, No colour, Blue, Green,
 # Orange, Purple, Red and Yellow, to choose one for the tab that is shown.
 # The tab gets a bar of the colour along its bottom, and while it is shown
-# a fifth of the colour is mixed into its background. It has no key.
+# a fifth of the colour is mixed into its background. It has no key. A tab
+# that is opened with a profile that has a tab_color starts with that
+# colour.
 #
 # close_other_tabs, close_tabs_to_the_right and close_tabs_to_the_left
 # close the tabs that are not the one shown, or those on that side of it,
 # with every pane in them. The one shown stays shown. They have no keys.
 #
 # tab_menu lists what can be done to the tab that is shown: rename it,
-# colour it, move it left or right, split its pane on any side, close it,
-# close the other tabs, those to the right of it or those to the left of
-# it. Choosing an entry runs its command, as in command_palette. It has no
-# key, and a click with the right button on a tab opens it, after showing
-# that tab. A click with the middle button on a tab closes it, and so does
-# a click on the cross that is on the tab under the pointer.
+# colour it, move it left or right, duplicate it, split its pane on any
+# side, close it, close the other tabs, those to the right of it or those to
+# the left of it. Choosing an entry runs its command, as in
+# command_palette. It has no key, and a click with the right button on a
+# tab opens it, after showing that tab. A click with the middle button on a
+# tab closes it, and so does a click on the cross that is on the tab under
+# the pointer.
+#
+# choose_profile lists the profiles there are, to choose one by typing and
+# open a tab with it, as a command is chosen from command_palette: those of
+# [[profiles]] first, and then the shells that FerTerm finds on this
+# machine (unless [shell] detect is false), each with what it runs. What is
+# typed that reads as [user@]host[:port] or as ssh://user@host:port is
+# offered as well, first, as "Connect to user@host:port", and Enter on it
+# opens a tab that runs ssh to there. A host that is a word alone, build or
+# example.com, is offered that way only while no profile is listed for it.
+# choose_profile is on ctrl+shift+t and on ctrl+shift+e in every mode.
+#
+# duplicate_tab opens a tab with the profile of the pane the keyboard is
+# in, in the directory that pane is in, as a split has it. It is on
+# ctrl+shift+d in every mode. A pane that plays a recording has no profile, and its
+# duplicate has the shell that new tabs have.
+#
+# restart_pane starts the program of the pane the keyboard is in again, in
+# that pane, whether the program has ended or not. What the pane shows stays
+# above it, and so does its scrollback. It has no keys: the palette has it.
+# A pane whose program has ended and is kept (see on_exit below) is started
+# again by Enter, or by any key for an ssh profile, as it says.
 #
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the

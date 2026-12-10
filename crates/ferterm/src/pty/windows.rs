@@ -72,10 +72,11 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    INFINITE, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
+    CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::core::HRESULT;
 
@@ -172,15 +173,17 @@ pub struct PtyReader {
 impl Pty {
     /// Starts `shell` in a new pseudo-terminal of the given size.
     ///
-    /// The child inherits this process's environment. A size of zero columns or
-    /// rows is treated as one.
+    /// The child inherits this process's environment, with the variables of
+    /// `shell.env` added to it or set anew. A size of zero columns or rows is
+    /// treated as one.
     ///
     /// # Errors
     ///
     /// Fails if the terminal cannot be created or the program cannot be
     /// started, for example because it does not exist. `InvalidInput` means
     /// `shell` cannot be expressed as a command: an empty program name, a quote
-    /// in it, or a NUL character anywhere.
+    /// in it, a NUL character anywhere, or a variable whose name is empty or
+    /// has an equals sign in it.
     pub fn spawn(shell: &Shell, size: Size) -> io::Result<(Pty, PtyReader)> {
         let (input_read, input_write) = pipe()?;
         let (output_read, output_write) = pipe()?;
@@ -246,6 +249,16 @@ impl Pty {
             Some(console) => console.resize(size),
             None => Ok(()),
         }
+    }
+
+    /// The code the child exited with, or `None` while it is running.
+    ///
+    /// A child that had to be stopped by force, because it did not leave when
+    /// its console was closed, has the code 1. One that was closed with its
+    /// console has the code of a console program that is interrupted
+    /// (0xC000013A).
+    pub fn exit_code(&self) -> Option<u32> {
+        self.session.process.exit_code()
     }
 }
 
@@ -564,6 +577,21 @@ impl Handle {
         self.wait(Duration::ZERO)
     }
 
+    /// The code a process exited with, or `None` while it is running.
+    fn exit_code(&self) -> Option<u32> {
+        // A process that has not exited has the code of `STILL_ACTIVE`, which
+        // one that has can have as well. Looking at the handle first tells the
+        // two apart.
+        if !self.has_exited() {
+            return None;
+        }
+        let mut code = 0;
+        // SAFETY: the handle is a valid process for as long as `self` lives,
+        // and `code` is valid for writes.
+        let ok = unsafe { GetExitCodeProcess(self.0, &mut code) };
+        (ok != 0).then_some(code)
+    }
+
     /// Stops a process at once. Does nothing if it has already exited.
     fn terminate(&self) {
         // SAFETY: the handle is a valid process for as long as `self` lives.
@@ -823,6 +851,7 @@ fn spawn_process(
         .as_ref()
         .map(|dir| wide(dir.as_os_str()))
         .transpose()?;
+    let environment = environment_block(shell)?;
     let mut attributes = AttributeList::for_console(console)?;
 
     let mut startup = STARTUPINFOEXW::default();
@@ -834,11 +863,16 @@ fn spawn_process(
     startup.lpAttributeList = attributes.as_mut_ptr();
 
     let mut process = PROCESS_INFORMATION::default();
+    let (block, unicode): (*const c_void, _) = match &environment {
+        Some(block) => (block.as_ptr().cast(), CREATE_UNICODE_ENVIRONMENT),
+        None => (ptr::null(), 0),
+    };
     // SAFETY: every pointer is either null or points to a live value of the type
     // the API expects: the command line is a mutable NUL-terminated buffer, `cwd`
-    // is NUL-terminated, and the startup information is the whole extended
-    // structure, as the creation flag announces. A null environment means
-    // "inherit ours", and no handles are inherited.
+    // is NUL-terminated, the environment is a block of wide strings that ends in
+    // two NULs, as the creation flag announces, or null, which means "inherit
+    // ours", and the startup information is the whole extended structure, as its
+    // creation flag announces. No handles are inherited.
     let ok = unsafe {
         CreateProcessW(
             ptr::null(),
@@ -846,8 +880,8 @@ fn spawn_process(
             ptr::null(),
             ptr::null(),
             0,
-            EXTENDED_STARTUPINFO_PRESENT | flags,
-            ptr::null(),
+            EXTENDED_STARTUPINFO_PRESENT | unicode | flags,
+            block,
             cwd.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
             ptr::from_ref(&startup).cast(),
             &mut process,
@@ -874,6 +908,7 @@ impl Shell {
             program: default_program(&path, env::var_os("COMSPEC")),
             args: Vec::new(),
             cwd: None,
+            env: Vec::new(),
         }
     }
 }
@@ -968,11 +1003,91 @@ fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
 fn nul_terminated(mut text: Vec<u16>) -> io::Result<Vec<u16>> {
     if text.contains(&0) {
         return Err(invalid_input(
-            "a NUL character in the program, an argument or the working directory",
+            "a NUL character in the program, an argument, the working directory or a variable",
         ));
     }
     text.push(0);
     Ok(text)
+}
+
+/// The environment the child is given: `None` where it is to have this
+/// process's as it is, which is where `shell` adds nothing to it.
+fn environment_block(shell: &Shell) -> io::Result<Option<Vec<u16>>> {
+    if shell.env.is_empty() {
+        return Ok(None);
+    }
+    environment_of(env::vars_os(), &shell.env).map(Some)
+}
+
+/// The block of wide strings that `CreateProcessW` takes as an environment,
+/// of the variables `inherited` plus those of `added`, one of which takes
+/// the place of an inherited variable of the same name.
+///
+/// Each variable is `NAME=value` and ends in a NUL, and the block in one
+/// more. The strings are in the order of their names without regard to case,
+/// as the documentation of `CreateProcessW` asks for: programs that look
+/// through the block by name rely on it.
+fn environment_of(
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+    added: &[(OsString, OsString)],
+) -> io::Result<Vec<u16>> {
+    let mut variables: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
+    for (name, value) in added {
+        let name: Vec<u16> = name.encode_wide().collect();
+        // A name with an equals sign in it would be read as a shorter name
+        // and a value; the names of the hidden variables that start with
+        // one are the system's.
+        if name.is_empty() || name.contains(&EQUALS) {
+            return Err(invalid_input(
+                "the name of an environment variable is empty or has an equals sign in it",
+            ));
+        }
+        variables.push((name, value.encode_wide().collect()));
+    }
+    let named = |variables: &[(Vec<u16>, Vec<u16>)], name: &[u16]| {
+        variables
+            .iter()
+            .any(|(other, _)| compare_names(other, name).is_eq())
+    };
+    let own = variables.len();
+    for (name, value) in inherited {
+        let name: Vec<u16> = name.encode_wide().collect();
+        if !named(&variables[..own], &name) {
+            variables.push((name, value.encode_wide().collect()));
+        }
+    }
+    variables.sort_by(|(one, _), (other, _)| compare_names(one, other));
+
+    let mut block = Vec::new();
+    for (name, value) in variables {
+        let mut entry = name;
+        entry.push(EQUALS);
+        entry.extend(value);
+        block.extend(nul_terminated(entry)?);
+    }
+    // An empty environment is two NULs, not one.
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+const EQUALS: u16 = b'=' as u16;
+
+/// How the names of two variables are ordered, and when they are the same
+/// name: by their upper-case letters, a code unit at a time.
+fn compare_names(one: &[u16], other: &[u16]) -> std::cmp::Ordering {
+    let upper = |unit: &u16| {
+        char::from_u32(u32::from(*unit)).map_or(*unit, |letter| {
+            let mut upper = letter.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(only), None) if u32::from(only) <= u32::from(u16::MAX) => only as u16,
+                _ => *unit,
+            }
+        })
+    };
+    one.iter().map(upper).cmp(other.iter().map(upper))
 }
 
 fn invalid_input(message: &'static str) -> io::Error {
@@ -1009,6 +1124,7 @@ mod tests {
             program: program.into(),
             args: args.iter().map(OsString::from).collect(),
             cwd: None,
+            env: Vec::new(),
         }
     }
 
@@ -1798,6 +1914,125 @@ mod tests {
         unsafe { env::set_var("FERTERM_PTY_TEST", "inherited-value") };
         let (_pty, reader) = spawn(&shell("cmd.exe", &["/c", "echo", "%FERTERM_PTY_TEST%"]));
         assert!(read_to_end(reader).contains("inherited-value"));
+    }
+
+    /// A shell that has `variables` on top of what it inherits.
+    fn with_env(mut shell: Shell, variables: &[(&str, &str)]) -> Shell {
+        shell.env = variables
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+            .collect();
+        shell
+    }
+
+    #[test]
+    fn child_has_the_variables_it_is_given_and_those_it_inherits() {
+        let echo = shell(
+            "cmd.exe",
+            &["/c", "echo", "%FERTERM_PTY_ADDED%/%SystemRoot%"],
+        );
+        let given = [("FERTERM_PTY_ADDED", "added-value")];
+        let (_pty, reader) = spawn(&with_env(echo, &given));
+        let output = read_to_end(reader);
+        let system_root = env::var("SystemRoot").unwrap();
+        assert!(
+            output.contains(&format!("added-value/{system_root}")),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn a_variable_that_is_given_replaces_the_inherited_one_whatever_its_case() {
+        // SAFETY: on Windows the environment is changed through a thread-safe
+        // system call, and no other test uses this variable.
+        unsafe { env::set_var("FERTERM_PTY_REPLACED", "inherited-value") };
+        let echo = shell("cmd.exe", &["/c", "echo", "%FERTERM_PTY_REPLACED%"]);
+        let given = [("ferterm_pty_replaced", "given-value")];
+        let (_pty, reader) = spawn(&with_env(echo, &given));
+        let output = read_to_end(reader);
+        assert!(output.contains("given-value"), "{output:?}");
+        assert!(!output.contains("inherited-value"), "{output:?}");
+    }
+
+    #[test]
+    fn a_variable_with_an_unusable_name_or_value_is_an_error() {
+        for (name, value) in [("", "x"), ("A=B", "x"), ("A\0B", "x"), ("A", "x\0y")] {
+            let given = [(name, value)];
+            let result = Pty::spawn(&with_env(shell("cmd.exe", &[]), &given), Size::new(80, 24));
+            let kind = result.err().map(|error| error.kind());
+            assert_eq!(
+                kind,
+                Some(io::ErrorKind::InvalidInput),
+                "{name:?}={value:?}"
+            );
+        }
+    }
+
+    /// The strings of an environment block, without the NULs that end them.
+    fn variables_of(block: &[u16]) -> Vec<String> {
+        let all = String::from_utf16(block).unwrap();
+        let mut strings: Vec<&str> = all.split('\0').collect();
+        // Each string ends in a NUL, and the block in one more.
+        assert_eq!(strings.split_off(strings.len() - 2), ["", ""], "{all:?}");
+        strings.into_iter().map(str::to_owned).collect()
+    }
+
+    fn pairs(variables: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        let owned = variables.iter();
+        owned
+            .map(|(name, value)| ((*name).into(), (*value).into()))
+            .collect()
+    }
+
+    #[test]
+    fn an_environment_has_the_inherited_variables_and_the_added_ones_in_order_of_name() {
+        let inherited = pairs(&[("Path", "C:\\bin"), ("=C:", "C:\\work"), ("zeta", "1")]);
+        let added = pairs(&[("Alpha", "a"), ("PATH", "D:\\tools")]);
+        let block = environment_of(inherited.into_iter(), &added).unwrap();
+        // A name is the same name in any case, the added one's spelling and
+        // value are those that stay, and the order is that of the names
+        // with their case set aside.
+        assert_eq!(
+            variables_of(&block),
+            ["=C:=C:\\work", "Alpha=a", "PATH=D:\\tools", "zeta=1"]
+        );
+    }
+
+    #[test]
+    fn an_environment_of_nothing_is_two_nuls() {
+        let block = environment_of(iter::empty(), &[]).unwrap();
+        assert_eq!(block, [0, 0]);
+        assert_eq!(
+            environment_of(iter::empty(), &pairs(&[("A", "")])).unwrap(),
+            [65, 61, 0, 0]
+        );
+    }
+
+    #[test]
+    fn a_shell_that_adds_nothing_inherits_the_environment_as_it_is() {
+        assert_eq!(environment_block(&shell("cmd.exe", &[])).unwrap(), None);
+        let given = [("A", "b")];
+        let block = environment_block(&with_env(shell("cmd.exe", &[]), &given));
+        assert!(block.unwrap().is_some());
+    }
+
+    #[test]
+    fn the_exit_code_is_known_once_the_child_has_exited() {
+        let (pty, reader) = spawn(&shell("cmd.exe", &["/c", "exit 7"]));
+        read_to_end(reader);
+        assert_eq!(pty.exit_code(), Some(7));
+        let (pty, reader) = spawn(&shell("cmd.exe", &["/c", "exit 0"]));
+        read_to_end(reader);
+        assert_eq!(pty.exit_code(), Some(0));
+    }
+
+    #[test]
+    fn the_exit_code_is_none_while_the_child_runs() {
+        let (mut pty, reader) = spawn(&shell("cmd.exe", &[]));
+        assert_eq!(pty.exit_code(), None);
+        pty.write_all(b"exit 3\r").unwrap();
+        read_to_end(reader);
+        assert_eq!(pty.exit_code(), Some(3));
     }
 
     #[test]
