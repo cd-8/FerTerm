@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-use ferterm_core::Size;
+use ferterm_core::{CursorShape, Size};
 
 use super::chrome;
 use super::profile::{OnExit, Profile};
@@ -29,6 +29,12 @@ pub struct Settings {
     /// How many lines that have scrolled off the top of the screen each
     /// pane keeps. With zero, none are kept.
     pub scrollback: usize,
+    /// What a pane's bell does.
+    pub bell: Bell,
+    /// How the cursor looks when a program has not asked for a look.
+    pub cursor: CursorStyle,
+    /// What is done with text that is pasted.
+    pub paste: Paste,
     pub shell: Shell,
     /// The profiles that a tab can be opened with, in the order the file
     /// has them. No two have the same name, ignoring case.
@@ -59,6 +65,9 @@ impl Default for Settings {
             grid: Size::new(100, 30),
             window: Window::default(),
             scrollback: 10_000,
+            bell: Bell::default(),
+            cursor: CursorStyle::default(),
+            paste: Paste::default(),
             shell: Shell::default(),
             profiles: Vec::new(),
             // The home row, then the row above it, then the row below.
@@ -224,6 +233,101 @@ impl Default for Tabs {
         Tabs {
             show_index: true,
             close_button: true,
+        }
+    }
+}
+
+/// What happens when a program in a pane rings the bell, and what is done
+/// about a tab that is not shown, whichever way the bell is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bell {
+    /// How the bell is told in the pane that rang it.
+    pub mode: BellMode,
+    /// Whether the taskbar button flashes when a bell, or the activity of
+    /// a tab that asked to be told of it, comes while the window does not
+    /// have the keyboard.
+    pub flash_taskbar: bool,
+}
+
+impl Default for Bell {
+    /// Tabby's: the bell is not told in the pane, and a window that is
+    /// behind others has its taskbar button flashed.
+    fn default() -> Self {
+        Bell {
+            mode: BellMode::Off,
+            flash_taskbar: true,
+        }
+    }
+}
+
+/// How the bell is told in the pane that rang it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BellMode {
+    /// Not at all.
+    #[default]
+    Off,
+    /// The pane flashes once.
+    Visual,
+    /// The system's default sound is played.
+    Audible,
+}
+
+impl BellMode {
+    /// Every choice, in the order of [`BellMode::NAMES`].
+    pub const ALL: [BellMode; 3] = [BellMode::Off, BellMode::Visual, BellMode::Audible];
+
+    /// What each choice is called in the config file.
+    pub const NAMES: [&'static str; 3] = ["off", "visual", "audible"];
+}
+
+/// How the cursor of a shell is drawn when the shell does not ask for a
+/// look of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorStyle {
+    pub shape: CursorShape,
+    /// Whether the cursor blinks while the window has the keyboard.
+    pub blink: bool,
+}
+
+impl CursorStyle {
+    /// Every choice of shape, in the order of [`CursorStyle::SHAPE_NAMES`].
+    pub const SHAPES: [CursorShape; 3] =
+        [CursorShape::Block, CursorShape::Bar, CursorShape::Underline];
+
+    /// What each shape is called in the config file: a beam is the bar that
+    /// stands at the left edge of its cell.
+    pub const SHAPE_NAMES: [&'static str; 3] = ["block", "beam", "underline"];
+}
+
+impl Default for CursorStyle {
+    /// Tabby's: a block that blinks.
+    fn default() -> Self {
+        CursorStyle {
+            shape: CursorShape::Block,
+            blink: true,
+        }
+    }
+}
+
+/// What is done with text before it is pasted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paste {
+    /// Whether a paste of more than one line asks first, where the program
+    /// has not asked for pastes to be marked as such: each line would be
+    /// run as a command.
+    pub warn_on_multiline: bool,
+    /// Whether the blanks and line breaks at the end of the text are left
+    /// off, so that a command that was copied with its line break does not
+    /// run by itself.
+    pub trim_trailing_whitespace: bool,
+}
+
+impl Default for Paste {
+    /// Tabby's: both on.
+    fn default() -> Self {
+        Paste {
+            warn_on_multiline: true,
+            trim_trailing_whitespace: true,
         }
     }
 }
@@ -541,6 +645,41 @@ mod tests {
         assert_eq!(Dock::ALL[0], Dock::default());
     }
 
+    /// Tabby's defaults: no bell in the pane but the taskbar flashed, a
+    /// blinking block, and a paste that is trimmed and warned about.
+    #[test]
+    fn the_signals_are_tabbys_by_default() {
+        let settings = Settings::default();
+        assert_eq!(settings.bell.mode, BellMode::Off);
+        assert!(settings.bell.flash_taskbar);
+        assert_eq!(settings.cursor.shape, CursorShape::Block);
+        assert!(settings.cursor.blink);
+        assert!(settings.paste.warn_on_multiline);
+        assert!(settings.paste.trim_trailing_whitespace);
+    }
+
+    #[test]
+    fn every_bell_mode_and_cursor_shape_has_a_name_of_its_own() {
+        let bells: HashSet<&str> = BellMode::NAMES.into_iter().collect();
+        assert_eq!(bells.len(), BellMode::ALL.len());
+        assert_eq!(BellMode::ALL[0], BellMode::default());
+        assert_eq!(BellMode::NAMES, ["off", "visual", "audible"]);
+
+        let shapes: HashSet<&str> = CursorStyle::SHAPE_NAMES.into_iter().collect();
+        assert_eq!(shapes.len(), CursorStyle::SHAPES.len());
+        let distinct: HashSet<CursorShape> = CursorStyle::SHAPES.into_iter().collect();
+        assert_eq!(distinct.len(), CursorStyle::SHAPES.len());
+        assert_eq!(CursorStyle::SHAPES[0], CursorStyle::default().shape);
+        // A beam is the core's bar.
+        let beam = CursorStyle::SHAPE_NAMES
+            .iter()
+            .position(|name| *name == "beam");
+        assert_eq!(
+            beam.map(|place| CursorStyle::SHAPES[place]),
+            Some(CursorShape::Bar)
+        );
+    }
+
     #[test]
     fn the_default_font_size_is_one_text_can_have() {
         assert!(Font::SIZES.contains(&Font::default().size));
@@ -564,6 +703,9 @@ mod tests {
         assert_eq!(before.grid, after.grid);
         assert_eq!(before.window, after.window);
         assert_eq!(before.scrollback, after.scrollback);
+        assert_eq!(before.bell, after.bell);
+        assert_eq!(before.cursor, after.cursor);
+        assert_eq!(before.paste, after.paste);
         assert_eq!(before.shell, after.shell);
         assert_eq!(before.profiles, after.profiles);
         assert_eq!(before.hint_alphabet, after.hint_alphabet);
