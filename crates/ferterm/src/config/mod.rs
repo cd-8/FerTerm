@@ -58,7 +58,7 @@ pub use path::{default_path, default_recordings_dir};
 // there are none of yet.
 #[allow(unused_imports)]
 pub use path::state_dir;
-pub use settings::{Binding, Colors, Font, Rgb, Settings, Shell};
+pub use settings::{Binding, Colors, Dock, Font, Rgb, Settings, Shell};
 pub use warning::Warning;
 
 /// The largest file that is read. A config file with every key set and a
