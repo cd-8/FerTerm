@@ -1,0 +1,45 @@
+//! What the commands for the window ask of it.
+//!
+//! A session has no window, and the window is no part of what it keeps
+//! state for: the tabs, the panes and the keyboard. A command that is about
+//! the window, such as keeping it above the others, cannot be done here. It
+//! is left to be asked for instead. Whoever shows the session takes what was
+//! asked after each event, in [`Session::take_window_requests`], and does it
+//! to the window, which is how the font size gets there too, read back from
+//! the session after each event.
+
+use std::mem;
+
+use super::Session;
+
+/// Something that a command asks of the window, to be done by whoever has
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// Keep the window above all others, or let others cover it again.
+    ToggleAlwaysOnTop,
+    /// Have the window fill the screen it is on, or put it back.
+    ToggleFullscreen,
+    /// Start the program again, to have a window of its own: the window is
+    /// no more a part of the session than the window that is asked for is.
+    NewWindow,
+}
+
+impl Session {
+    /// The requests that commands have made of the window since the last
+    /// call, oldest first. Each is returned once, and it is the caller's to
+    /// do: the session does not look at whether it was.
+    ///
+    /// Ask after every event that can have run a command: a key press, a
+    /// click on the strip or something chosen from a list. Nothing that is
+    /// asked for is lost meanwhile, and nothing is done twice if it is
+    /// asked for twice.
+    pub fn take_window_requests(&mut self) -> Vec<WindowRequest> {
+        mem::take(&mut self.window_requests)
+    }
+
+    /// Notes that the window is asked for `request`.
+    pub(super) fn ask_window(&mut self, request: WindowRequest) {
+        self.window_requests.push(request);
+    }
+}

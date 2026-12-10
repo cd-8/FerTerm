@@ -16,6 +16,7 @@ mod app;
 mod clipboard;
 mod command;
 mod config;
+mod hotkey;
 mod input;
 mod open;
 mod pty;

@@ -1092,6 +1092,9 @@ mod tests {
         assert_eq!(keys_of(Mode::Insert, QUIT), [] as [&str; 0]);
         // Every command can be found in the list of some mode.
         for &command in Command::ALL {
+            if crate::input::defaults::PALETTE_ONLY.contains(&command.name()) {
+                continue;
+            }
             let bound = MODES.iter().any(|&mode| !keys_of(mode, command).is_empty());
             assert!(bound, "`{}` is in no list", command.name());
         }
