@@ -44,6 +44,7 @@
 
 mod chrome;
 mod document;
+pub mod edit;
 mod layout;
 mod path;
 mod read;
