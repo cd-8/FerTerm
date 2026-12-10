@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use super::layout;
+use super::profile::Profile;
 use super::settings::Binding;
 
 /// Something in the config file that was not applied, in words for the
@@ -38,6 +39,22 @@ impl Warning {
             line: binding.line,
             key: key_path(&[keys, mode, &binding.keys]),
             message: problem.to_string(),
+        }
+    }
+}
+
+impl Warning {
+    /// A warning about a profile that turned out not to be usable only when
+    /// the app made it into one a pane can be started with: its host is
+    /// one that cannot be asked of `ssh`, say. `problem` becomes the message.
+    ///
+    /// It names the profile and the line it starts on.
+    pub fn profile(profile: &Profile, problem: impl fmt::Display) -> Warning {
+        let name = quoted(&profile.name);
+        Warning {
+            line: profile.place.0,
+            key: "profiles".to_owned(),
+            message: format!("profile {:?}: {problem}", &*name),
         }
     }
 }

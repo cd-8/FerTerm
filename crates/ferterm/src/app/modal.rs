@@ -1,6 +1,7 @@
 //! What takes the keyboard away from the key bindings for a while: hint
-//! mode, the command palette, and the list of recordings to play, which is
-//! the palette with other entries.
+//! mode, the command palette, the list of recordings to play and the list
+//! of profiles to open a tab with, which are the palette with other
+//! entries.
 //!
 //! Each is put up over the pane with the focus by a command, takes every
 //! key for itself while it is up, and is gone again after a few presses,
@@ -17,8 +18,10 @@
 //! comes to, which a modal says as an [`Outcome`]. Whatever a modal wants
 //! done to the session it asks for that way. In particular a command chosen
 //! from the palette is handed back to be run where every command is run,
-//! and a recording chosen from the list of them is handed back to be
-//! played, and so is a colour scheme chosen from the list of those.
+//! a recording chosen from the list of them is handed back to be played, a
+//! profile chosen from its list, or a connection typed in it, is handed back to
+//! be started in a tab, and a colour scheme chosen from its list is handed back
+//! to be kept.
 //!
 //! Its parts, by what each one knows:
 //!
@@ -42,6 +45,7 @@ pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
 use crate::config::Scheme;
+use crate::profiles::{Profile, Ssh};
 
 /// Something that has the keyboard to itself, over the pane with the focus.
 ///
@@ -100,4 +104,9 @@ pub enum Outcome {
     /// Take the modal down and keep this colour scheme: it is the one in
     /// use from now on, and the one the config file is to name.
     Scheme(&'static Scheme),
+    /// Take the modal down and then open a tab that runs this profile.
+    Launch(Box<Profile>),
+    /// Take the modal down and then open a tab that connects here, with the
+    /// profile that connections made of what is typed have.
+    Connect(Ssh),
 }

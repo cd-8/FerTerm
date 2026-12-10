@@ -141,6 +141,24 @@ pub enum Command {
     Split(Direction),
     /// Move the focus to the neighbouring pane in the given direction.
     FocusPane(Direction),
+    /// Move the focus to the pane after the focused one in reading order,
+    /// from the left to the right and from the top to the bottom, wrapping
+    /// around.
+    FocusNextPane,
+    /// Move the focus to the pane before the focused one in reading order,
+    /// wrapping around.
+    FocusPreviousPane,
+    /// Give the focused pane all the cells of its tab, or give the cells
+    /// back to the other panes if it has them.
+    TogglePaneZoom,
+    /// Move the line that the focused pane has on the given side, by a
+    /// few cells in that direction.
+    ResizePane(Direction),
+    /// Give every split of the tab equal shares.
+    EqualizePanes,
+    /// Send what is typed to every pane of the tab, or to the focused pane
+    /// only.
+    ToggleBroadcast,
     /// Close the focused pane and end its shell.
     ClosePane,
 
@@ -152,6 +170,17 @@ pub enum Command {
     PreviousTab,
     /// Close the current tab and every pane in it.
     CloseTab,
+    /// List the profiles there are, those of the config file and the
+    /// shells of the machine, to choose one by typing and open a tab with
+    /// it. What is typed as `[user@]host[:port]` is offered as a
+    /// connection too.
+    ChooseProfile,
+    /// Open a tab with the profile of the focused pane, in the directory
+    /// that pane was started in.
+    DuplicateTab,
+    /// Start the program of the focused pane again in that pane, with
+    /// what the pane shows kept above it.
+    RestartPane,
 
     IncreaseFontSize,
     DecreaseFontSize,
@@ -255,12 +284,24 @@ command_names! {
     "focus_pane_down"       => FocusPane(Direction::Down),
     "focus_pane_up"         => FocusPane(Direction::Up),
     "focus_pane_right"      => FocusPane(Direction::Right),
+    "focus_next_pane"       => FocusNextPane,
+    "focus_previous_pane"   => FocusPreviousPane,
+    "toggle_pane_zoom"      => TogglePaneZoom,
+    "resize_pane_left"      => ResizePane(Direction::Left),
+    "resize_pane_down"      => ResizePane(Direction::Down),
+    "resize_pane_up"        => ResizePane(Direction::Up),
+    "resize_pane_right"     => ResizePane(Direction::Right),
+    "equalize_panes"        => EqualizePanes,
+    "toggle_broadcast"      => ToggleBroadcast,
     "close_pane"            => ClosePane,
 
     "new_tab"               => NewTab,
     "next_tab"              => NextTab,
     "previous_tab"          => PreviousTab,
     "close_tab"             => CloseTab,
+    "choose_profile"        => ChooseProfile,
+    "duplicate_tab"         => DuplicateTab,
+    "restart_pane"          => RestartPane,
 
     "increase_font_size"    => IncreaseFontSize,
     "decrease_font_size"    => DecreaseFontSize,
@@ -348,12 +389,24 @@ impl Command {
             FocusPane(Direction::Down) => "Move the focus to the pane below",
             FocusPane(Direction::Up) => "Move the focus to the pane above",
             FocusPane(Direction::Right) => "Move the focus to the pane on the right",
+            FocusNextPane => "Move the focus to the next pane in reading order",
+            FocusPreviousPane => "Move the focus to the previous pane in reading order",
+            TogglePaneZoom => "Zoom the pane to all of the tab, or back",
+            ResizePane(Direction::Left) => "Move the pane's line to the left",
+            ResizePane(Direction::Down) => "Move the pane's line down",
+            ResizePane(Direction::Up) => "Move the pane's line up",
+            ResizePane(Direction::Right) => "Move the pane's line to the right",
+            EqualizePanes => "Give each pane of the tab the same room",
+            ToggleBroadcast => "Type in every pane of the tab at once, or in one",
             ClosePane => "Close the focused pane and end its shell",
 
             NewTab => "Open a new tab",
             NextTab => "Switch to the next tab",
             PreviousTab => "Switch to the previous tab",
             CloseTab => "Close the tab and every pane in it",
+            ChooseProfile => "Open a tab with a profile chosen from a list",
+            DuplicateTab => "Open a tab like this one",
+            RestartPane => "Start the pane's program again, keeping its text",
 
             IncreaseFontSize => "Make the text bigger",
             DecreaseFontSize => "Make the text smaller",
@@ -490,11 +543,23 @@ mod tests {
                 "focus_pane_down",
                 "focus_pane_up",
                 "focus_pane_right",
+                "focus_next_pane",
+                "focus_previous_pane",
+                "toggle_pane_zoom",
+                "resize_pane_left",
+                "resize_pane_down",
+                "resize_pane_up",
+                "resize_pane_right",
+                "equalize_panes",
+                "toggle_broadcast",
                 "close_pane",
                 "new_tab",
                 "next_tab",
                 "previous_tab",
                 "close_tab",
+                "choose_profile",
+                "duplicate_tab",
+                "restart_pane",
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size",
@@ -595,6 +660,14 @@ mod tests {
         assert_eq!("enter_visual".parse(), Ok(Command::EnterMode(Mode::Visual)));
         assert_eq!("split_left".parse(), Ok(Command::Split(Direction::Left)));
         assert_eq!(Command::Split(Direction::Down).name(), "split_down");
+        assert_eq!(
+            "resize_pane_up".parse(),
+            Ok(Command::ResizePane(Direction::Up))
+        );
+        assert_eq!(
+            Command::ResizePane(Direction::Right).name(),
+            "resize_pane_right"
+        );
         assert_eq!("move_word_end".parse(), Ok(Command::Move(Motion::WordEnd)));
         assert_eq!("hint_open".parse(), Ok(Command::Hint(HintAction::Open)));
         assert_eq!(Command::Hint(HintAction::Copy).name(), "hint_copy");

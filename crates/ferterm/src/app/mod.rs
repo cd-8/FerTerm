@@ -148,7 +148,7 @@ use self::window::{Request, View};
 use crate::command::Command;
 use crate::config::Scheme;
 use crate::hotkey;
-use crate::pty::Shell;
+use crate::profiles::Profile;
 use crate::watch;
 
 /// How long shell output is applied before other events get their turn.
@@ -200,9 +200,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let args = args::parse(args).map_err(|error| error.to_string())?;
     // What another window is started with, if this one was started with it.
     let config = args.config.clone();
-    let setup = Setup::load(args);
+    let mut setup = Setup::load(args);
     let starter = Starter {
-        shell: setup.shell(),
+        profile: setup.profile(),
         scrollback: setup.scrollback(),
         waker: Waker::default(),
     };
@@ -211,7 +211,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     // Not where the first pane plays a recording, which has no shell.
     let first = match setup.recording() {
         Some(_) => None,
-        None => FirstShell::start(starter.clone(), setup.grid()),
+        None => FirstShell::start(starter.clone(), setup.first_profile(), setup.grid()),
     };
     let mut app = App {
         setup,
@@ -311,8 +311,9 @@ impl Waker {
 /// What every pane is started with.
 #[derive(Clone)]
 struct Starter {
-    /// The program that runs in every pane that has a shell.
-    shell: Shell,
+    /// What a pane is started with when nothing else is asked for: what a
+    /// new tab opens with.
+    profile: Profile,
     /// How many lines of what scrolls off its top a pane's terminal keeps.
     scrollback: usize,
     /// How the threads of a pane wake the event loop.
@@ -321,17 +322,15 @@ struct Starter {
 
 impl Starter {
     /// Starts a new pane with the given id and `size` cells, with what
-    /// `source` says feeds its terminal: the shell, or a recording that is
-    /// played.
+    /// `source` says feeds its terminal: the profile that new tabs open
+    /// with, the profile that is given, or a recording that is played.
     ///
-    /// Every shell starts in the directory the program was started in. A
-    /// split does not start where the shell beside it is: a terminal learns
-    /// of that directory only from a shell that reports it, and nothing
-    /// here reads such reports yet.
+    /// A profile starts in its own directory, or else in the one the
+    /// program was started in.
     ///
     /// # Errors
     ///
-    /// Returns a message for the user if the shell cannot be started.
+    /// Returns a message for the user if the program cannot be started.
     /// Nothing is left running then. A pane that plays a recording is
     /// always started: what is wrong with its file is the pane's to tell.
     fn pane(&self, id: PaneId, size: Size, source: Source<'_>) -> Result<Pane, String> {
@@ -339,15 +338,25 @@ impl Starter {
         let wake = move |pane| waker.wake(pane);
         let scrollback = self.scrollback;
         match source {
-            Source::Shell => {
-                let started = Pane::spawn(id, &self.shell, size, scrollback, wake);
-                started.map_err(|error| {
-                    let program = self.shell.program.to_string_lossy();
-                    format!("cannot start {program}: {error}")
-                })
-            }
+            Source::Shell => self.launch(id, size, &self.profile, wake),
+            Source::Profile(profile) => self.launch(id, size, profile, wake),
             Source::Recording(file) => Ok(Pane::replay(id, file, size, scrollback, wake)),
         }
+    }
+
+    /// Starts what `profile` says in a new pane.
+    fn launch(
+        &self,
+        id: PaneId,
+        size: Size,
+        profile: &Profile,
+        wake: impl Fn(PaneId) + Send + Sync + 'static,
+    ) -> Result<Pane, String> {
+        let started = Pane::launch(id, profile, size, self.scrollback, wake);
+        started.map_err(|error| {
+            let program = profile.run.invocation().program;
+            format!("cannot start {}: {error}", program.to_string_lossy())
+        })
     }
 }
 
@@ -362,12 +371,12 @@ impl Starter {
 struct FirstShell(JoinHandle<Result<Pane, String>>);
 
 impl FirstShell {
-    /// Has `starter` start the shell of the pane that [`FIRST_PANE`] names,
+    /// Has `starter` start `profile` in the pane that [`FIRST_PANE`] names,
     /// in a terminal of `grid` cells. `None` if there is no thread to be
     /// had for it: the shell is then to be started when the window is
     /// there, like any other.
-    fn start(starter: Starter, grid: Size) -> Option<FirstShell> {
-        let start = move || starter.pane(FIRST_PANE, grid, Source::Shell);
+    fn start(starter: Starter, profile: Profile, grid: Size) -> Option<FirstShell> {
+        let start = move || starter.pane(FIRST_PANE, grid, Source::Profile(&profile));
         let thread = thread::Builder::new().name("first-shell".into());
         thread.spawn(start).ok().map(FirstShell)
     }
@@ -608,17 +617,27 @@ impl Ui {
         let started = match (setup.recording(), first.take()) {
             (Some(file), _) => starter.pane(FIRST_PANE, grid, Source::Recording(file)),
             (None, Some(first)) => first.take(),
-            (None, None) => starter.pane(FIRST_PANE, grid, Source::Shell),
+            (None, None) => {
+                let profile = setup.first_profile();
+                starter.pane(FIRST_PANE, grid, Source::Profile(&profile))
+            }
         };
         let pane = match started {
             Ok(pane) => pane,
-            // A mistake in the config file does not keep the program from
-            // starting. This one is found out late, so the shell that
-            // stands in is started here, with the window waiting for it.
-            Err(why) => {
-                starter.shell = setup.fall_back(why)?;
-                starter.pane(FIRST_PANE, grid, Source::Shell)?
-            }
+            // A mistake in the config file or on the command line does not
+            // keep the program from starting. This one is found out late,
+            // so what stands in is started here, with the window waiting
+            // for it, and so is what stands in for that if it comes to it.
+            Err(mut why) => loop {
+                let profile = setup.start_failed(why)?;
+                match starter.pane(FIRST_PANE, grid, Source::Profile(&profile)) {
+                    Ok(pane) => {
+                        starter.profile = setup.profile();
+                        break pane;
+                    }
+                    Err(next) => why = next,
+                }
+            },
         };
         let spawn = spawner(starter.clone(), pane);
         let keymap = setup.keymap();
@@ -626,6 +645,7 @@ impl Ui {
         let alphabet = setup.hint_alphabet();
         let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
         session.set_color_scheme(setup.scheme());
+        session.set_profiles(setup.catalog());
         let hotkey = launch
             .proxy
             .as_ref()
@@ -857,7 +877,10 @@ impl Ui {
         }
         if changes.shell || changes.scrollback {
             if changes.shell {
-                starter.shell = setup.shell();
+                // The profile first, which is worked out from the catalog
+                // that the session is then given.
+                starter.profile = setup.profile();
+                self.session.set_profiles(setup.catalog());
             }
             if changes.scrollback {
                 starter.scrollback = setup.scrollback();
@@ -996,6 +1019,8 @@ mod tests {
     };
     use super::recordings::tests::TempDir;
     use super::*;
+    use crate::profiles;
+    use crate::pty::Shell;
 
     /// The grid the first shells of these tests are started for.
     const GRID: Size = Size::new(100, 30);
@@ -1010,11 +1035,16 @@ mod tests {
     fn starter(shell: Shell) -> (Starter, Waker) {
         let waker = Waker::default();
         let starter = Starter {
-            shell,
+            profile: setup::profile_of(shell, profiles::OnExit::Auto),
             scrollback: SCROLLBACK,
             waker: waker.clone(),
         };
         (starter, waker)
+    }
+
+    /// The first shell of `starter`, started for a window of `grid` cells.
+    fn first_of(starter: &Starter, grid: Size) -> Option<FirstShell> {
+        FirstShell::start(starter.clone(), starter.profile.clone(), grid)
     }
 
     #[test]
@@ -1037,7 +1067,7 @@ mod tests {
     #[test]
     fn the_first_shell_is_under_way_before_anything_can_be_woken_for_it() {
         let (starter, waker) = starter(shell("cmd.exe", &["/d", "/k", "echo early"]));
-        let first = FirstShell::start(starter, GRID).unwrap();
+        let first = first_of(&starter, GRID).unwrap();
         let mut pane = first.take().unwrap();
         assert_eq!(pane.id(), FIRST_PANE);
         assert_eq!(pane.terminal().size(), GRID);
@@ -1065,18 +1095,18 @@ mod tests {
     #[test]
     fn a_first_shell_that_cannot_be_started_says_why_and_leaves_nothing() {
         let (missing, _) = starter(shell("no-such-program-for-ferterm.exe", &[]));
-        let first = FirstShell::start(missing.clone(), GRID).unwrap();
+        let first = first_of(&missing, GRID).unwrap();
         let why = first.take().err().unwrap();
         assert!(why.contains("no-such-program-for-ferterm.exe"), "{why}");
 
-        let first = FirstShell::start(missing, GRID).unwrap();
+        let first = first_of(&missing, GRID).unwrap();
         assert!(first.abandon(TIMEOUT));
     }
 
     #[test]
     fn a_first_shell_that_gets_no_pane_is_ended() {
         let (starter, _) = starter(shell("cmd.exe", &[]));
-        let first = FirstShell::start(starter, GRID).unwrap();
+        let first = first_of(&starter, GRID).unwrap();
         assert!(first.abandon(TIMEOUT), "the shell outlived the start");
     }
 
@@ -1085,7 +1115,7 @@ mod tests {
         let (mut starter, _) = starter(shell("cmd.exe", &[]));
         starter.scrollback = 3;
         let size = Size::new(40, 4);
-        let first = FirstShell::start(starter.clone(), size).unwrap();
+        let first = first_of(&starter, size).unwrap();
         let mut spawn = spawner(starter, first.take().unwrap());
         for id in [FIRST_PANE, PaneId(1)] {
             let mut pane = spawn(id, size, Source::Shell).unwrap();
@@ -1116,7 +1146,10 @@ mod tests {
         close(pane);
 
         // And a shell that cannot be started is told, for the user.
-        starter.shell = shell("ferterm-no-such-program.exe", &[]);
+        starter.profile = setup::profile_of(
+            shell("ferterm-no-such-program.exe", &[]),
+            profiles::OnExit::Auto,
+        );
         let mut spawn = plain_spawner(starter);
         let said = spawn(PaneId(7), size, Source::Shell).err().unwrap();
         assert!(
@@ -1128,7 +1161,7 @@ mod tests {
     #[test]
     fn the_first_pane_gets_the_shell_started_ahead_and_the_next_one_its_own() {
         let (starter, _) = starter(shell("cmd.exe", &[]));
-        let first = FirstShell::start(starter.clone(), GRID).unwrap();
+        let first = first_of(&starter, GRID).unwrap();
         let mut spawn = spawner(starter, first.take().unwrap());
 
         // Started for one grid, it is given the size that is asked for.

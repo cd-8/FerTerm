@@ -23,21 +23,24 @@
 //! recording that was opened, news of a recording that was made.
 
 mod live;
+#[cfg(test)]
+mod profile_tests;
 mod replay;
 mod tap;
 
 use std::io;
 use std::mem;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferterm_core::{Key, Mods, Size, Terminal};
 
 pub use self::live::Ending;
-use self::live::Live;
+use self::live::{Exit, Live};
 use self::replay::Replay;
 use super::recordings::Recordings;
+use crate::profiles::{Invocation, Profile, Then};
 use crate::pty::Shell;
 
 /// What a pane is called until its shell sets a title.
@@ -71,6 +74,22 @@ pub struct Pane {
     scrolled_back: bool,
     /// The picture may differ from when `take_changed` was last called.
     changed: bool,
+    /// What the pane was started with, and starts again with. `None` for a
+    /// pane that was not started from a profile: a recording that is
+    /// played, and a shell that was started from nothing but a program.
+    /// Such a shell closes the pane when it has exited.
+    profile: Option<Profile>,
+    /// The directory the pane was started in, where a profile starts it in
+    /// one: the one that a pane started from this one starts in.
+    directory: Option<PathBuf>,
+    /// The program has ended, and the pane stays as it was with a line that
+    /// says so, until a key starts the program again.
+    kept: bool,
+    /// What the end of the program has led to has been seen to. Cleared
+    /// when the program is started again.
+    settled: bool,
+    /// What there is to tell the user besides what a recording has to say.
+    news: Vec<String>,
 }
 
 /// What feeds the terminal of a pane, and takes its keys.
@@ -113,6 +132,35 @@ impl Pane {
         Ok(Pane::of(id, Kind::Live(Box::new(live)), wake))
     }
 
+    /// Starts what `profile` says in a terminal of `size` cells that keeps
+    /// `scrollback` lines of what scrolls off its top: its program, in its
+    /// directory, with its variables. `wake` is as [`Pane::spawn`] has it.
+    ///
+    /// The pane remembers the profile, to start it again where it is
+    /// ([`Pane::restart`]) and for a pane that is made from this one
+    /// ([`Pane::profile_here`]), and does with its end what the profile
+    /// says: closes, stays with a line that says so, or starts again.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the program cannot be started (see `Pty::spawn`) or the
+    /// reader thread cannot be created. Nothing is left running then.
+    pub fn launch(
+        id: PaneId,
+        profile: &Profile,
+        size: Size,
+        scrollback: usize,
+        wake: impl Fn(PaneId) + Send + Sync + 'static,
+    ) -> io::Result<Pane> {
+        let wake = waking(id, wake);
+        let shell = shell_of(profile, profile.directory.as_deref());
+        let live = Live::spawn(&shell, size, scrollback, thread_name(id), &wake)?;
+        let mut pane = Pane::of(id, Kind::Live(Box::new(live)), wake);
+        pane.directory.clone_from(&profile.directory);
+        pane.profile = Some(profile.clone());
+        Ok(pane)
+    }
+
     /// A pane that plays the recording in `file`, from its start, in a
     /// terminal that keeps `scrollback` lines. `size` is how many cells the
     /// pane has to show that terminal in, whose own size is the recording's.
@@ -142,7 +190,74 @@ impl Pane {
             wake,
             scrolled_back: false,
             changed: true,
+            profile: None,
+            directory: None,
+            kept: false,
+            settled: false,
+            news: Vec::new(),
         }
+    }
+
+    /// The profile the pane was started from, if it was started from one.
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.as_ref()
+    }
+
+    /// Puts another profile where the one the pane was started from is, for
+    /// a test of what the pane does when that cannot be started.
+    #[cfg(test)]
+    pub fn set_profile_for_test(&mut self, profile: Profile) {
+        self.profile = Some(profile);
+    }
+
+    /// The directory that the program of the pane is in, as far as is
+    /// known: the one it said it is in, by OSC 7 or OSC 9;9, if that is a
+    /// folder of this machine; otherwise the one the pane was started in, if
+    /// the profile it was started from has one.
+    ///
+    /// What a program says is not trusted: a path that is not a folder is
+    /// not a place to start another program in, and a shell in WSL says a
+    /// path that is its own and not this machine's.
+    pub fn working_directory(&self) -> Option<PathBuf> {
+        let said = self.terminal().working_directory();
+        let said = said.and_then(local_path).filter(|path| path.is_dir());
+        said.or_else(|| self.directory.clone())
+    }
+
+    /// The profile the pane was started from, as a pane that is made from
+    /// this one is to be started: in the directory this one is in. `None`
+    /// for a pane that was not started from a profile.
+    pub fn profile_here(&self) -> Option<Profile> {
+        let profile = self.profile.as_ref()?;
+        Some(Profile {
+            directory: self.working_directory(),
+            ..profile.clone()
+        })
+    }
+
+    /// Ends the program of the pane, if it is still there, and starts the
+    /// profile it was started from again, in the same pane: the screen and
+    /// the scrollback stay, and so does a recording that is being made.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if the pane was not started from a
+    /// profile, plays a recording, or the program cannot be started. The
+    /// pane is as it was then.
+    pub fn restart(&mut self) -> Result<(), String> {
+        let (Some(profile), Kind::Live(live)) = (&self.profile, &mut self.kind) else {
+            return Err("this pane has no program to start again".to_owned());
+        };
+        let shell = shell_of(profile, self.directory.as_deref());
+        live.restart(&shell, thread_name(self.id), &self.wake)
+            .map_err(|error| {
+                let program = shell.program.to_string_lossy();
+                format!("cannot start {program}: {error}")
+            })?;
+        self.kept = false;
+        self.settled = false;
+        self.changed = true;
+        Ok(())
     }
 
     pub fn id(&self) -> PaneId {
@@ -191,6 +306,10 @@ impl Pane {
             Kind::Live(live) => {
                 let (more, fed) = live.pump(budget);
                 self.changed |= fed;
+                let exit = live.exit().filter(|_| !self.settled);
+                if let Some(exit) = exit {
+                    self.settle(exit);
+                }
                 more
             }
             Kind::Replay(replay) => {
@@ -215,11 +334,12 @@ impl Pane {
     }
 
     /// True once the pane has nothing more to show: its shell has exited
-    /// and all of its output has been applied, or the user has closed the
-    /// recording it plays.
+    /// and all of its output has been applied, and the profile it was
+    /// started from does not keep the pane or start the shell again; or the
+    /// user has closed the recording it plays.
     pub fn has_ended(&self) -> bool {
         match &self.kind {
-            Kind::Live(live) => live.has_exited(),
+            Kind::Live(live) => live.has_exited() && !self.kept,
             Kind::Replay(replay) => replay.is_closed(),
         }
     }
@@ -240,6 +360,19 @@ impl Pane {
     /// close the pane, and the others that `replay` lists.
     pub fn send_key(&mut self, key: Key, mods: Mods) {
         match &mut self.kind {
+            Kind::Live(_) if self.kept => {
+                // The program has ended: Enter starts it again, and for a
+                // connection any key does. The others do nothing.
+                let connection = self
+                    .profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.run.is_connection());
+                if (connection || key == Key::Enter)
+                    && let Err(why) = self.restart()
+                {
+                    self.news.push(why);
+                }
+            }
             Kind::Live(live) => {
                 let bytes = live.terminal().encode_key(key, mods);
                 self.send(&bytes);
@@ -262,7 +395,7 @@ impl Pane {
     /// not keys, as it is for the player of a recording. An input method
     /// has something to compose only where it is text.
     pub fn takes_text(&self) -> bool {
-        matches!(self.kind, Kind::Live(_))
+        matches!(self.kind, Kind::Live(_)) && !self.kept
     }
 
     /// Sends `text` to the shell as a paste and returns the viewport to the
@@ -323,7 +456,13 @@ impl Pane {
     /// with every key the pane takes and with every pump.
     pub fn title(&self, title: &mut String) {
         match &self.kind {
-            Kind::Live(live) => live.title(title),
+            Kind::Live(live) => {
+                let named = self.profile.as_ref().map(|profile| profile.name.as_str());
+                live.title(
+                    title,
+                    named.filter(|name| !name.is_empty()).unwrap_or(UNTITLED),
+                );
+            }
             Kind::Replay(replay) => replay.title(title),
         }
     }
@@ -377,6 +516,7 @@ impl Pane {
     /// Ask whenever the pane was pumped: it is woken for all of it. Asking
     /// costs next to nothing.
     pub fn take_news(&mut self, news: &mut Vec<String>) {
+        news.append(&mut self.news);
         match &mut self.kind {
             Kind::Live(live) => live.take_news(news),
             Kind::Replay(replay) => replay.take_news(news),
@@ -398,6 +538,44 @@ impl Pane {
             Kind::Live(live) => live.end(),
             Kind::Replay(_) => Ending::of_nothing(),
         }
+    }
+
+    /// Sees to what the end of the program leads to, as the profile the pane
+    /// was started from says: nothing, for the pane to be closed; a line
+    /// and a pane that stays; or the program started again.
+    fn settle(&mut self, exit: Exit) {
+        self.settled = true;
+        let Some(profile) = &self.profile else {
+            return;
+        };
+        match profile.on_exit.then(&profile.run, exit.code, exit.ran) {
+            Then::Close => {}
+            Then::Keep => self.keep(exit),
+            Then::Restart => {
+                if let Err(why) = self.restart() {
+                    self.news.push(why);
+                    self.keep(exit);
+                }
+            }
+        }
+    }
+
+    /// Leaves the pane as it is, with a line under what it shows that says
+    /// that the program ended and how to start it again. The pane takes no
+    /// keys but that one until then.
+    fn keep(&mut self, exit: Exit) {
+        let (Some(profile), Kind::Live(live)) = (&self.profile, &mut self.kind) else {
+            return;
+        };
+        let line = ended(profile.run.is_connection(), exit.code);
+        live.reset();
+        if live.terminal().cursor().col != 0 {
+            live.say(b"\r\n");
+        }
+        // Grey, and on a line of its own, with the cursor out of the way.
+        live.say(format!("\x1b[90m{line}\x1b[0m\r\n\x1b[?25l").as_bytes());
+        self.kept = true;
+        self.changed = true;
     }
 
     /// Writes `bytes` to the shell's input, if there is a shell and
@@ -425,6 +603,47 @@ impl Pane {
         let wake = waking(id, wake);
         let live = Live::around(pty, reader, terminal, thread_name(id), &wake)?;
         Ok(Pane::of(id, Kind::Live(Box::new(live)), wake))
+    }
+}
+
+/// The path of this machine that a directory that a program said it is in
+/// is, if it is one.
+///
+/// What OSC 7 gives of `file:///C:/Users/me` is `/C:/Users/me`, which is
+/// `C:/Users/me`; what OSC 9;9 gives is the path as it is written. A path
+/// that has no drive, or is not a whole path, as `/home/me` of a shell in
+/// WSL, is none that this machine has.
+fn local_path(said: &str) -> Option<PathBuf> {
+    let bytes = said.as_bytes();
+    let drive = matches!(bytes, [b'/', letter, b':', ..] if letter.is_ascii_alphabetic());
+    let path = PathBuf::from(if drive { &said[1..] } else { said });
+    path.is_absolute().then_some(path)
+}
+
+/// What a pane that is kept says: that the program ended, with what code
+/// where that is known, and what starts it again.
+fn ended(connection: bool, code: Option<u32>) -> String {
+    let (what, key) = match connection {
+        true => ("Connection closed", "any key to reconnect"),
+        false => ("Process exited", "Enter to restart"),
+    };
+    match code {
+        // Codes that Windows gives are numbers of 32 bits, which are read
+        // as such: 0xC000013A is Ctrl+C.
+        Some(code) if code > 0xFFFF => format!("[{what} with code {code:#010X}. Press {key}.]"),
+        Some(code) => format!("[{what} with code {code}. Press {key}.]"),
+        None => format!("[{what}. Press {key}.]"),
+    }
+}
+
+/// What `profile` is started as, in the directory `directory`.
+fn shell_of(profile: &Profile, directory: Option<&Path>) -> Shell {
+    let Invocation { program, args } = profile.run.invocation();
+    Shell {
+        program,
+        args,
+        cwd: directory.map(Path::to_path_buf),
+        env: profile.env.clone(),
     }
 }
 
@@ -471,6 +690,7 @@ pub(super) mod tests {
             program: program.into(),
             args: args.iter().map(OsString::from).collect(),
             cwd: None,
+            env: Vec::new(),
         }
     }
 
@@ -560,7 +780,7 @@ pub(super) mod tests {
     /// nothing else, so that what a recording of it holds is known to the
     /// byte: a shell is there, as a pane has one, but what it prints goes
     /// nowhere. With it comes what [`feed`] needs.
-    fn scripted(size: Size) -> (Pane, Sender<Vec<u8>>, Receiver<PaneId>) {
+    pub(super) fn scripted(size: Size) -> (Pane, Sender<Vec<u8>>, Receiver<PaneId>) {
         let (pty, mut printed) = Pty::spawn(&shell("cmd.exe", &[]), size).unwrap();
         // Read to its end, as a reader thread would: a console that nobody
         // reads from blocks in the end.
@@ -574,7 +794,12 @@ pub(super) mod tests {
 
     /// Has `pane` take `output` as what its shell printed, and waits until
     /// its terminal has been fed that.
-    fn feed(pane: &mut Pane, script: &Sender<Vec<u8>>, wakes: &Receiver<PaneId>, output: &[u8]) {
+    pub(super) fn feed(
+        pane: &mut Pane,
+        script: &Sender<Vec<u8>>,
+        wakes: &Receiver<PaneId>,
+        output: &[u8],
+    ) {
         script.send(output.to_vec()).unwrap();
         let woken = wakes.recv_timeout(TIMEOUT);
         assert_eq!(woken, Ok(pane.id()), "no wake for output");

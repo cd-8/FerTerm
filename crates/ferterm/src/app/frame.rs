@@ -26,6 +26,7 @@ mod restyle;
 mod shown;
 
 use std::io;
+use std::mem;
 use std::ops::RangeInclusive;
 
 use ferterm_core::{Size, Terminal};
@@ -64,6 +65,17 @@ pub struct PaneView<'a> {
     /// and that of any other pane as an outline, and the lines between the
     /// panes are in the theme's accent where they run along this one.
     pub focused: bool,
+    /// What is typed goes to this pane along with the others that have this
+    /// set: it is set apart as the focused pane is, by the lines between the
+    /// panes where they run along it, and by a line in the space around
+    /// the grid along the sides where it reaches the edge of the grid. Its
+    /// cursor is that of a pane the keyboard is not in, unless `focused`.
+    pub broadcast: bool,
+    /// This pane has all the cells of its tab, the others being out of
+    /// sight: a line is drawn round the grid in the theme's accent, as it is
+    /// along the sides of a pane that `broadcast` sets apart, which here
+    /// is all four.
+    pub zoomed: bool,
 }
 
 /// What is shown over a terminal's own picture. Positions are viewport
@@ -178,6 +190,11 @@ pub struct Frame {
     /// was in.
     separators: Vec<Area>,
     focus: Option<Area>,
+    /// The areas of the panes that the pixels show set apart as `broadcast`
+    /// or `zoomed` do, and, as working memory, the same for the draw that is
+    /// being made.
+    flagged: Vec<Area>,
+    flagging: Vec<Area>,
     /// Working memory of a draw.
     scratch: Scratch,
     /// Which pixels the last draw painted.
@@ -215,6 +232,8 @@ impl Frame {
             panes: Vec::new(),
             separators: Vec::new(),
             focus: None,
+            flagged: Vec::new(),
+            flagging: Vec::new(),
             scratch: Scratch::new(),
             painted: Painted::new(),
         })
@@ -389,9 +408,12 @@ impl Frame {
     /// is drawn through the middle of it, down it if it is one column wide
     /// and along it otherwise, and lines that meet are joined. The parts of
     /// the lines that run along the pane with the keyboard are drawn in the
-    /// theme's accent. The lines are painted again when the separators are
-    /// not those of the draw before or the keyboard is in a pane somewhere
-    /// else, and not otherwise.
+    /// theme's accent, and along the panes that are `broadcast` or `zoomed`
+    /// too, where they also get a line in the space around the grid along
+    /// each side that reaches its edge. The lines are painted again when the
+    /// separators are not those of the draw before, the keyboard is in a
+    /// pane somewhere else, or the panes set apart are not those of the
+    /// draw before, and not otherwise.
     pub fn draw<'a>(
         &mut self,
         pixels: Pixels<'_>,
@@ -443,6 +465,7 @@ impl Frame {
             self.panes.clear();
             self.separators.clear();
             self.focus = None;
+            self.flagged.clear();
         }
         // Lines that are no longer wanted go first of all. A pane that takes
         // their place is painted after, and nothing else would rid the
@@ -457,6 +480,7 @@ impl Frame {
         // The panes this draw has come to are the first `count` of the list,
         // in its order. What is behind them is left from the draw before.
         let (mut count, mut rearranged, mut focus) = (0, lines_moved, None);
+        self.flagging.clear();
         for (view, terminal) in panes {
             let mut left = count..self.panes.len();
             match left.find(|&index| self.panes[index].id() == view.id) {
@@ -470,6 +494,9 @@ impl Frame {
             rearranged |= self.panes[count].draw(&view, terminal, &mut painter);
             if view.focused {
                 focus = Some(view.area);
+            }
+            if view.broadcast || view.zoomed {
+                self.flagging.push(view.area);
             }
             count += 1;
         }
@@ -494,17 +521,29 @@ impl Frame {
             self.separators.clear();
             self.separators.extend_from_slice(separators);
         }
-        if lines_moved || focus != self.focus {
-            // All of every line, and over that the parts along the pane the
-            // keyboard is in: those of a draw before are painted over.
+        if lines_moved || focus != self.focus || self.flagging != self.flagged {
+            // The lines round the grid of a draw before go first, which
+            // leaves the space around the grid as it was. Then all of every
+            // line, and over that the parts along the panes that are set
+            // apart: those of a draw before are painted over.
+            for &old in &self.flagged {
+                layout.rim(old, |part| painter.fill(part, background));
+            }
             for &separator in separators {
                 painter.fill(layout.line(separator, separators), plain);
             }
-            let along = |&separator| layout.line_along(separator, separators, focus?);
-            for part in separators.iter().filter_map(along) {
-                painter.fill(part, accent);
+            let set_apart = focus.into_iter().chain(self.flagging.iter().copied());
+            for pane in set_apart {
+                let along = |&separator| layout.line_along(separator, separators, pane);
+                for part in separators.iter().filter_map(along) {
+                    painter.fill(part, accent);
+                }
+            }
+            for &pane in &self.flagging {
+                layout.rim(pane, |part| painter.fill(part, accent));
             }
             self.focus = focus;
+            mem::swap(&mut self.flagged, &mut self.flagging);
         }
         self.stale = false;
         self.painted.rects()
@@ -709,6 +748,8 @@ pub(super) mod tests {
             area: Area::of(frame.grid_size()),
             overlay,
             focused: true,
+            broadcast: false,
+            zoomed: false,
         }
     }
 

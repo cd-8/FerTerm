@@ -36,6 +36,7 @@
 //! - `settings`: what can be set, and every default.
 //! - `layout`: the names of the file's tables and keys, what each takes and
 //!   within which limits.
+//! - `profile`: the `[[profiles]]` tables: what a profile is, and its keys.
 //! - `read`: how a text becomes settings and warnings.
 //! - `document`: TOML, and the crate that parses it.
 //! - `path`: where each platform keeps the file, the recordings and the
@@ -48,6 +49,7 @@ pub mod edit;
 mod file;
 mod layout;
 mod path;
+mod profile;
 mod read;
 pub mod schemes;
 mod settings;
@@ -59,6 +61,7 @@ use std::path::Path;
 
 pub use file::{create_from_example, reload, write_color_scheme};
 pub use path::{default_path, default_recordings_dir};
+pub use profile::{Kind, OnExit, Profile};
 // For the parts of the program that remember something between runs, which
 // there are none of yet.
 #[allow(unused_imports)]

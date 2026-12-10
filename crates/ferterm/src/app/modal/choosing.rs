@@ -9,7 +9,7 @@
 //!  previous_tab           g T                 Switch to the previous tab
 //! ```
 //!
-//! There are three such lists, which differ in what they hold and in what
+//! There are four such lists, which differ in what they hold and in what
 //! choosing from them comes to, and in nothing else:
 //!
 //! - the command palette, above: every command, and the chosen one is run;
@@ -18,9 +18,15 @@
 //! - the colour schemes, each with whether it is dark or light, of which
 //!   the chosen one is kept. The scheme that is selected is also the one
 //!   the window is shown in meanwhile ([`Modal::preview`]), which the list
-//!   itself does not draw.
+//!   itself does not draw;
+//! - the profiles there are to open a tab with, those of the config file
+//!   first and then the shells of the machine, each with what it runs, of
+//!   which the chosen one is started in a new tab. What is typed that reads
+//!   as `[user@]host[:port]` or as an `ssh://` address is a connection as
+//!   well: the list then has "Connect to user@host:port" first, selected,
+//!   and Enter opens a tab that connects there.
 //!
-//! What follows is said of the palette, and holds for both.
+//! What follows is said of the palette, and holds for all.
 //!
 //! # The keys
 //!
@@ -76,11 +82,12 @@ use ferterm_core::{Attrs, Cell, Key, Mods, Size, Terminal};
 use super::super::frame::{Highlight, HighlightKind, Overlay};
 use super::super::keys::CHORD;
 use super::super::line::Line;
-use super::super::palette::{self, Entry, Palette, Row, Step};
+use super::super::palette::{self, Entry, Lead, Palette, Row, Step};
 use super::super::recordings::Found;
 use super::{Modal, Outcome};
 use crate::command::Command;
 use crate::config::{Scheme, schemes};
+use crate::profiles::{Profile, quick_connect};
 
 /// How many rows of the list are on show at most. Enough to choose among
 /// at a glance, and few enough to leave most of a window as it is.
@@ -91,6 +98,7 @@ const MOST_ROWS: u16 = 10;
 const COMMAND_SIGN: &str = ":";
 const RECORDING_SIGN: &str = "play: ";
 const SCHEME_SIGN: &str = "scheme: ";
+const PROFILE_SIGN: &str = "profile: ";
 
 /// How many cells are left blank before a row of the list, and between
 /// two of its columns.
@@ -105,7 +113,9 @@ const LEAST: u16 = 4;
 const NAME_MOST: u16 = 40;
 
 /// The widest the column of keys gets. A command with more keys than fit
-/// shows the first of them.
+/// shows the first of them, each whole: `ctrl+shift+t, ctrl+shift+e` shows
+/// as `ctrl+shift+t`, which is no less to press and is not cut short in
+/// the middle of a chord.
 const KEYS_MOST: u16 = 24;
 
 /// What goes between two key sequences of one command. A sequence has
@@ -116,6 +126,14 @@ const BETWEEN_KEYS: &str = ", ";
 const NO_COMMAND: &str = "no command is called that or does that";
 const NO_RECORDING: &str = "no recording is called that";
 const NO_SCHEME: &str = "no colour scheme is called that";
+const NO_PROFILE: &str = "no profile is called that, and it is no place to connect to";
+
+/// What is said beside the entry that connects to what was typed.
+const CONNECTING: &str = "Open a tab that runs ssh";
+
+/// The fewest cells the names take in a list that has an entry to connect:
+/// "Connect to" and a place to connect to, of a usual length.
+const CONNECT_NAME: u16 = 30;
 
 /// What sets apart the characters that what is typed was found at.
 const FOUND: Attrs = Attrs::BOLD.union(Attrs::UNDERLINE);
@@ -126,6 +144,9 @@ pub struct Choosing {
     /// What choosing each entry comes to, by the entry's place among those
     /// the palette was made of.
     picks: Vec<Outcome>,
+    /// What choosing the entry that the palette makes of what is typed comes
+    /// to, if it has such an entry, which is a connection.
+    led: Option<fn(&str) -> Option<Outcome>>,
     /// What stands before what is typed, and what the list says when it
     /// lists nothing.
     sign: &'static str,
@@ -198,6 +219,34 @@ impl Choosing {
         choosing
     }
 
+    /// Opens the list of `profiles` over `terminal`, in the order they are
+    /// given in, each with what it runs beside its name. Choosing one has
+    /// a tab opened with it. What is typed that is a place to connect to is
+    /// listed first, as a connection to open a tab with.
+    pub fn profiles(profiles: &[Profile], terminal: &Terminal) -> Choosing {
+        let listed = profiles.iter().map(|profile| {
+            let entry = Entry {
+                name: profile.name.clone().into(),
+                description: profile.describe().into(),
+                keys: Vec::new(),
+            };
+            (entry, Outcome::Launch(Box::new(profile.clone())))
+        });
+        let (entries, picks): (Vec<_>, Vec<_>) = listed.unzip();
+        let lead: Lead = connecting;
+        let mut choosing = Choosing::made(
+            PROFILE_SIGN,
+            NO_PROFILE,
+            entries,
+            picks,
+            Some(lead),
+            terminal,
+        );
+        choosing.led = Some(connect);
+        choosing.name_width = choosing.name_width.max(CONNECT_NAME);
+        choosing
+    }
+
     /// A list of `entries` over `terminal`, where choosing the entry at a
     /// place comes to what `picks` has at that place.
     fn of(
@@ -205,6 +254,19 @@ impl Choosing {
         nothing: &'static str,
         entries: Vec<Entry>,
         picks: Vec<Outcome>,
+        terminal: &Terminal,
+    ) -> Choosing {
+        Choosing::made(sign, nothing, entries, picks, None, terminal)
+    }
+
+    /// As [`Choosing::of`], with a lead that makes an entry of what is
+    /// typed, if there is one.
+    fn made(
+        sign: &'static str,
+        nothing: &'static str,
+        entries: Vec<Entry>,
+        picks: Vec<Outcome>,
+        lead: Option<Lead>,
         terminal: &Terminal,
     ) -> Choosing {
         debug_assert_eq!(entries.len(), picks.len());
@@ -217,13 +279,21 @@ impl Choosing {
         };
         let widest =
             |width: Option<usize>| width.map_or(0, |width| width.min(usize::from(u16::MAX)) as u16);
+        let entries: Vec<Entry> = entries.into_iter().map(fit_keys).collect();
+        let name_width = widest(entries.iter().map(name).max()).min(NAME_MOST);
+        let keys_width = widest(entries.iter().map(keys).max()).min(KEYS_MOST);
+        let height = rows_for(terminal);
         Choosing {
             picks,
+            led: None,
             sign,
             nothing,
-            name_width: widest(entries.iter().map(name).max()).min(NAME_MOST),
-            keys_width: widest(entries.iter().map(keys).max()).min(KEYS_MOST),
-            palette: Palette::new(entries, rows_for(terminal)),
+            name_width,
+            keys_width,
+            palette: match lead {
+                Some(lead) => Palette::with_lead(entries, height, lead),
+                None => Palette::new(entries, height),
+            },
             line: Line::new(),
             row: Vec::new(),
             text: String::new(),
@@ -242,8 +312,13 @@ impl Modal for Choosing {
             Key::Backspace | Key::Escape => return Outcome::Leave,
             Key::Enter => {
                 let chosen = self.palette.chosen();
-                let pick = chosen.and_then(|place| self.picks.get(place));
-                return pick.cloned().unwrap_or(Outcome::Stay);
+                let pick = chosen.and_then(|place| match self.picks.get(place) {
+                    Some(pick) => Some(pick.clone()),
+                    // Past the entries that were given: the one that was
+                    // made of what is typed.
+                    None => self.led.and_then(|led| led(self.palette.query())),
+                });
+                return pick.unwrap_or(Outcome::Stay);
             }
             Key::Up => Step::Up,
             Key::Down => Step::Down,
@@ -331,6 +406,43 @@ impl Modal for Choosing {
             show(row, cells, HighlightKind::Listed);
         }
     }
+}
+
+/// `entry` with as many of its keys as fit in the column of keys, from the
+/// first on, and the first in any case.
+fn fit_keys(mut entry: Entry) -> Entry {
+    let mut width = 0;
+    let mut fit = 0;
+    for (index, keys) in entry.keys.iter().enumerate() {
+        let between = if index > 0 { BETWEEN_KEYS.len() } else { 0 };
+        width += between + keys.chars().count();
+        if index > 0 && width > usize::from(KEYS_MOST) {
+            break;
+        }
+        fit = index + 1;
+    }
+    entry.keys.truncate(fit);
+    entry
+}
+
+/// The entry that offers to connect to what is typed, if that is a place to
+/// connect to. A host that is no more than a word is one only where nothing
+/// is listed for it: it is as likely to be the start of a profile's name.
+fn connecting(typed: &str, listed: usize) -> Option<Entry> {
+    let quick = quick_connect(typed)?;
+    if quick.bare && listed > 0 {
+        return None;
+    }
+    Some(Entry {
+        name: format!("Connect to {}", quick.ssh.target()).into(),
+        description: CONNECTING.into(),
+        keys: Vec::new(),
+    })
+}
+
+/// What choosing the entry of [`connecting`] comes to.
+fn connect(typed: &str) -> Option<Outcome> {
+    Some(Outcome::Connect(quick_connect(typed)?.ssh))
 }
 
 /// How many rows of the list a palette over `terminal` has on show: all

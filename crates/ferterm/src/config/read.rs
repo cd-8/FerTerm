@@ -6,6 +6,7 @@ use std::thread;
 
 use super::document::{self, Entry, Item, Lines, Table, Value};
 use super::layout::{self, Keys, Takes};
+use super::profile::{self, Connection, Kind, Place, Profile};
 use super::schemes;
 use super::settings::{Binding, Rgb, Settings};
 use super::warning::{Warning, key_path, quoted};
@@ -159,7 +160,7 @@ impl<'a> Reader<'a> {
             return;
         };
         let effect = match takes {
-            Takes::Table(_) | Takes::Bindings(_) => "it is ignored",
+            Takes::Table(_) | Takes::Bindings(_) | Takes::Rows(_) => "it is ignored",
             _ => "the default is used",
         };
         let message = format!(
@@ -205,9 +206,118 @@ impl<'a> Reader<'a> {
                     self.warn(item.at.start, message);
                 }
             },
+            (Takes::Tint(set), Value::Text(text)) => {
+                set(&mut self.settings, color(text).ok_or(item)?);
+            }
+            (Takes::Pairs(set), Value::Table(table)) => set(&mut self.settings, pairs(table)?),
+            (Takes::Rows(keys), Value::List(items)) => self.rows(keys, items),
             _ => return Err(item),
         }
         Ok(())
+    }
+
+    /// Reads an array of tables, each as a profile that has the `keys`.
+    /// One that is not a table is warned of and left out, as is one that
+    /// is no profile.
+    fn rows(&mut self, keys: Keys, items: &'a [Item]) {
+        for item in items {
+            match &item.value {
+                Value::Table(table) => self.row(keys, table, item),
+                _ => {
+                    let found = self.quote(item);
+                    let message = format!("expected a table, found {found}; it is ignored");
+                    self.warn(item.at.start, message);
+                }
+            }
+        }
+    }
+
+    /// Reads the table of one profile, and keeps the profile if it is one.
+    fn row(&mut self, keys: Keys, table: &'a Table, item: &Item) {
+        let line = self.lines.line(item.at.start);
+        self.settings.profiles.push(Profile {
+            place: Place(Some(line)),
+            ..Profile::default()
+        });
+        self.table(keys, table);
+        let Some(profile) = self.settings.profiles.pop() else {
+            return;
+        };
+        if let Some(profile) = self.checked(profile, table, item.at.start) {
+            self.settings.profiles.push(profile);
+        }
+    }
+
+    /// The profile that was read, put right where it is wrong in a way
+    /// that leaves it a profile; or `None`, with a warning that says why,
+    /// where it is not one. `at` is the start of its table.
+    fn checked(&mut self, mut profile: Profile, table: &'a Table, at: usize) -> Option<Profile> {
+        profile.name = profile.name.trim().to_owned();
+        let name = format!("{:?}", &*quoted(&profile.name));
+        let ignored = |problem: &str| format!("profile {name}: {problem}; the profile is ignored");
+        if profile.name.is_empty() {
+            self.warn(at, "a profile has no `name`; it is ignored".to_owned());
+            return None;
+        }
+        let same = |other: &Profile| other.name.to_lowercase() == profile.name.to_lowercase();
+        if self.settings.profiles.iter().any(same) {
+            self.warn(at, ignored("another profile has the name, ignoring case"));
+            return None;
+        }
+        match profile.kind {
+            Kind::Program if profile.program.is_none() => {
+                let problem = "it has no `program`, and is not `type = \"ssh\"`";
+                self.warn(at, ignored(problem));
+                return None;
+            }
+            Kind::Ssh if profile.ssh.host.is_empty() => {
+                self.warn(at, ignored("it is `type = \"ssh\"` and has no `host`"));
+                return None;
+            }
+            _ => {}
+        }
+        let (strange, keep): (&[&str], _) = match profile.kind {
+            Kind::Program => (profile::SSH_ONLY, "`type = \"ssh\"`"),
+            Kind::Ssh => (
+                profile::PROGRAM_ONLY,
+                "a profile that is not `type = \"ssh\"`",
+            ),
+        };
+        for entry in table
+            .0
+            .iter()
+            .filter(|entry| strange.contains(&entry.key.as_str()))
+        {
+            self.path.push(&entry.key);
+            let message = format!("only {keep} has this; it is ignored");
+            self.warn(entry.key_at, message);
+            self.path.pop();
+        }
+        match profile.kind {
+            Kind::Program => profile.ssh = Connection::default(),
+            Kind::Ssh => profile.program = None,
+        }
+        self.keep_usable_variables(&mut profile, table);
+        Some(profile)
+    }
+
+    /// Drops the variables of `profile` that could not be passed on to a
+    /// program, each with a warning.
+    fn keep_usable_variables(&mut self, profile: &mut Profile, table: &'a Table) {
+        let at = table.0.iter().find(|entry| entry.key == "env");
+        let at = at.map_or(0, |entry| entry.key_at);
+        let mut kept = Vec::new();
+        for (name, value) in std::mem::take(&mut profile.env) {
+            match profile::env_problem(&name, &value) {
+                None => kept.push((name, value)),
+                Some(problem) => {
+                    self.path.push("env");
+                    self.warn(at, format!("{problem}; the variable is ignored"));
+                    self.path.pop();
+                }
+            }
+        }
+        profile.env = kept;
     }
 
     /// Reads the table of bindings of one mode: every key is a key
@@ -352,6 +462,19 @@ fn number(value: &Value) -> Option<f32> {
     }
 }
 
+/// The names and strings of a table, or the first value that is not a
+/// string.
+fn pairs(table: &Table) -> Result<Vec<(String, String)>, &Item> {
+    table
+        .0
+        .iter()
+        .map(|entry| match &entry.item.value {
+            Value::Text(text) => Ok((entry.key.clone(), text.clone())),
+            _ => Err(&entry.item),
+        })
+        .collect()
+}
+
 /// The strings of a list, or the first item that is not one.
 fn texts(items: &[Item]) -> Result<Vec<String>, &Item> {
     items
@@ -482,3 +605,6 @@ fn known<'n>(names: impl Iterator<Item = &'n str>) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod profile_tests;

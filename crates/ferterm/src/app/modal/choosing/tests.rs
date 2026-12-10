@@ -11,6 +11,7 @@ use crate::app::frame::tests::{
 use crate::command::{Direction, Mode};
 use crate::config::{Scheme, schemes};
 use crate::input::Keymap;
+use crate::profiles::{Profile, Ssh};
 
 const NO_MODS: Mods = Mods::empty();
 
@@ -236,13 +237,14 @@ fn what_is_typed_lists_the_commands_it_is_found_in_and_sets_apart_where() {
     // Those with it in their names first, the shorter names before the
     // longer, and then those that only do something with it.
     assert_eq!(
-        rows(&overlay)[..6],
+        rows(&overlay)[..7],
         [
             ":tab".to_owned(),
             row("new_tab", "ctrl+t", "Open a new tab"),
             row("next_tab", "g t", "Switch to the next tab"),
             row("close_tab", "ctrl+w", "Close the tab and every pane in it"),
             row("previous_tab", "g T", "Switch to the previous tab"),
+            row("duplicate_tab", "ctrl+shift+d", "Open a tab like this one"),
             row("quit", "Z Z", "Close every tab and exit"),
         ]
     );
@@ -261,7 +263,7 @@ fn what_is_typed_lists_the_commands_it_is_found_in_and_sets_apart_where() {
     // In `quit` it is found in what the command does: `Close every tab`.
     let description = 1 + NAME + 2 + KEYS + 2;
     assert_eq!(
-        found(5),
+        found(6),
         [description + 12, description + 13, description + 14]
     );
 
@@ -719,35 +721,35 @@ fn the_palette_is_drawn_on_its_rows_alone_and_a_key_repaints_what_it_changed() {
     assert!(all(&cell(&frame, 0, 2), chosen_row));
 
     // A character repaints what is typed and the rows of the list, and
-    // leaves the rows below the list alone. Four commands have `focus_`
-    // in them: the rows below those four are the shell's again.
+    // leaves the rows below the list alone. Six commands have `focus_`
+    // in them: the rows below those six are the shell's again.
     type_text(&mut choosing, "focus_");
-    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 4);
+    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 6);
     mark_everything(&mut frame);
     draw_list(&mut frame, &mut terminal, &mut choosing);
     assert_eq!(repainted_rows(&frame), (0..11).collect::<Vec<u32>>());
     let as_before = |row: &u32| row_pixels(&frame, *row) == row_in(&before, &frame, *row);
     assert_eq!(
         (0..11).filter(as_before).collect::<Vec<u32>>(),
-        (5..11).collect::<Vec<u32>>()
+        (7..11).collect::<Vec<u32>>()
     );
-    // One character more, with the same four commands found: what is
+    // One character more, with the same six commands found: what is
     // typed is painted again, and the rows where another character is
     // set apart, and not one row below the list.
     type_text(&mut choosing, "p");
-    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 4);
+    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 6);
     mark_everything(&mut frame);
     draw_list(&mut frame, &mut terminal, &mut choosing);
     let repainted = repainted_rows(&frame);
     assert!(
-        repainted.contains(&0) && repainted.iter().all(|&row| row < 5),
+        repainted.contains(&0) && repainted.iter().all(|&row| row < 7),
         "{repainted:?}"
     );
 
     // Closed, it leaves the rows it had as they were before it.
     mark_everything(&mut frame);
     draw(&mut frame, &mut terminal, &Overlay::default());
-    assert_eq!(repainted_rows(&frame), [0, 1, 2, 3, 4]);
+    assert_eq!(repainted_rows(&frame), [0, 1, 2, 3, 4, 5, 6]);
     let as_before = |(now, then): (&u32, &u32)| *now == MARK || now == then;
     assert!(frame.pixels.iter().zip(&before).all(as_before));
 }
@@ -1055,4 +1057,243 @@ fn the_command_for_the_schemes_is_in_the_palette_and_is_run_from_it() {
         press(&mut choosing, Key::Enter),
         Outcome::Run(Command::ChooseColorScheme)
     );
+}
+
+// The profiles.
+
+fn work() -> Profile {
+    let ssh = Ssh {
+        user: Some("me".to_owned()),
+        port: Some(22),
+        ..Ssh::to("work.example.com")
+    };
+    Profile {
+        name: "Work".to_owned(),
+        ..Profile::connecting(ssh)
+    }
+}
+
+fn wsl() -> Profile {
+    let args = vec!["-d".into(), "Debian".into()];
+    Profile {
+        name: "WSL: Debian".to_owned(),
+        ..Profile::program("wsl.exe", args)
+    }
+}
+
+fn cmd() -> Profile {
+    Profile {
+        name: "Command Prompt".to_owned(),
+        ..Profile::program("cmd.exe", Vec::new())
+    }
+}
+
+/// The list of the three profiles above, over a terminal of 80 by 12 cells.
+fn profiles() -> (Choosing, Terminal) {
+    let terminal = Terminal::new(Size::new(80, 12));
+    let choosing = Choosing::profiles(&[work(), wsl(), cmd()], &terminal);
+    (choosing, terminal)
+}
+
+/// A row of the list of profiles: the name, and what it runs.
+fn profile_row(name: &str, runs: &str) -> String {
+    format!(" {name:<30}  {runs}")
+}
+
+fn connects_to(ssh: Ssh) -> Outcome {
+    Outcome::Connect(ssh)
+}
+
+#[test]
+fn the_profiles_are_listed_in_the_order_given_each_with_what_it_runs() {
+    let (mut choosing, terminal) = profiles();
+    assert!(choosing.takes_text());
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        [
+            "profile:",
+            &profile_row("Work", "ssh me@work.example.com:22"),
+            &profile_row("WSL: Debian", "wsl.exe -d Debian"),
+            &profile_row("Command Prompt", "cmd.exe"),
+        ]
+    );
+    let overlay = shown(&mut choosing, &terminal);
+    assert_eq!(chosen(&overlay, 80), [1]);
+    assert_eq!(overlay.cursor, Some((9, 0)));
+}
+
+#[test]
+fn enter_opens_the_profile_that_is_selected() {
+    let (mut choosing, _terminal) = profiles();
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Launch(Box::new(work()))
+    );
+    press(&mut choosing, Key::Down);
+    press(&mut choosing, Key::Down);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Launch(Box::new(cmd()))
+    );
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+}
+
+#[test]
+fn what_is_typed_narrows_the_profiles_by_name_and_by_what_they_run() {
+    let (mut choosing, terminal) = profiles();
+    type_text(&mut choosing, "deb");
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        [
+            "profile: deb",
+            &profile_row("WSL: Debian", "wsl.exe -d Debian")
+        ]
+    );
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Launch(Box::new(wsl()))
+    );
+    // By what it runs, where the name has none of it.
+    for _ in 0..3 {
+        press(&mut choosing, Key::Backspace);
+    }
+    type_text(&mut choosing, "example");
+    assert_eq!(names(&mut choosing, &terminal), ["Work"]);
+}
+
+#[test]
+fn a_place_to_connect_to_is_listed_first_and_selected_and_enter_connects_there() {
+    let (mut choosing, terminal) = profiles();
+    type_text(&mut choosing, "me@build:2222");
+    let connect = format!(
+        " {:<30}  Open a tab that runs ssh",
+        "Connect to me@build:2222"
+    );
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        ["profile: me@build:2222", &connect]
+    );
+    let overlay = shown(&mut choosing, &terminal);
+    assert_eq!(chosen(&overlay, 80), [1]);
+    let ssh = Ssh {
+        user: Some("me".to_owned()),
+        port: Some(2222),
+        ..Ssh::to("build")
+    };
+    assert_eq!(press(&mut choosing, Key::Enter), connects_to(ssh));
+
+    // Also with the scheme of an address, and where a profile is listed
+    // too, which is then below it.
+    for _ in 0.."me@build:2222".len() {
+        press(&mut choosing, Key::Backspace);
+    }
+    type_text(&mut choosing, "ssh://me@work");
+    let rows = names(&mut choosing, &terminal);
+    assert_eq!(rows[0], "Connect");
+    let ssh = Ssh {
+        user: Some("me".to_owned()),
+        ..Ssh::to("work")
+    };
+    assert_eq!(press(&mut choosing, Key::Enter), connects_to(ssh));
+}
+
+#[test]
+fn a_profile_that_is_listed_beside_a_place_to_connect_to_is_one_step_down() {
+    let (mut choosing, terminal) = profiles();
+    // `me@work` finds `Work` too, by its name and what it runs.
+    type_text(&mut choosing, "me@work");
+    assert_eq!(
+        listed(&mut choosing, &terminal)[1..],
+        [
+            format!(" {:<30}  Open a tab that runs ssh", "Connect to me@work"),
+            profile_row("Work", "ssh me@work.example.com:22"),
+        ]
+    );
+    press(&mut choosing, Key::Down);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Launch(Box::new(work()))
+    );
+}
+
+#[test]
+fn a_host_that_is_a_word_alone_is_offered_only_where_no_profile_is_listed_for_it() {
+    let (mut choosing, terminal) = profiles();
+    // A word that finds a profile is more likely a name.
+    type_text(&mut choosing, "work");
+    assert_eq!(names(&mut choosing, &terminal), ["Work"]);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Launch(Box::new(work()))
+    );
+    for _ in 0..4 {
+        press(&mut choosing, Key::Backspace);
+    }
+    // One that finds none is a host to connect to.
+    type_text(&mut choosing, "zebra");
+    assert_eq!(names(&mut choosing, &terminal), ["Connect"]);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        connects_to(Ssh::to("zebra"))
+    );
+    // An address of the internet is a place to connect to at any rate.
+    for _ in 0..5 {
+        press(&mut choosing, Key::Backspace);
+    }
+    type_text(&mut choosing, "10.0.0.1");
+    assert_eq!(names(&mut choosing, &terminal)[0], "Connect");
+}
+
+#[test]
+fn what_is_neither_a_profile_nor_a_place_leaves_enter_with_nothing_to_do() {
+    let (mut choosing, terminal) = profiles();
+    type_text(&mut choosing, "no such thing");
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        [
+            "profile: no such thing",
+            " no profile is called that, and it is no place to connect to"
+        ]
+    );
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
+    // Nor does a list of no profiles at all list anything but places.
+    let terminal = Terminal::new(Size::new(80, 12));
+    let mut choosing = Choosing::profiles(&[], &terminal);
+    assert_eq!(listed(&mut choosing, &terminal)[0], "profile:");
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
+    type_text(&mut choosing, "me@host");
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        connects_to(Ssh {
+            user: Some("me".to_owned()),
+            ..Ssh::to("host")
+        })
+    );
+}
+
+#[test]
+fn the_keys_of_a_command_that_do_not_fit_the_column_show_the_first_of_them_whole() {
+    let keys = vec!["ctrl+shift+t".to_owned(), "ctrl+shift+e".to_owned()];
+    let fitted = fit_keys(Entry {
+        name: "x".into(),
+        description: "y".into(),
+        keys: keys.clone(),
+    });
+    // 12 and 2 and 12 cells: 26, and the column has 24.
+    assert_eq!(fitted.keys, ["ctrl+shift+t"]);
+    let two = vec!["ctrl+f".to_owned(), "pagedown".to_owned()];
+    let fitted = fit_keys(Entry {
+        name: "x".into(),
+        description: "y".into(),
+        keys: two.clone(),
+    });
+    assert_eq!(fitted.keys, two);
+    // A first key that is longer than the column is the first all the same.
+    let long = vec!["a".repeat(30), "b".to_owned()];
+    let fitted = fit_keys(Entry {
+        name: "x".into(),
+        description: "y".into(),
+        keys: long,
+    });
+    assert_eq!(fitted.keys, ["a".repeat(30)]);
 }
