@@ -921,50 +921,49 @@ mod tests {
 
     #[test]
     fn a_pane_with_the_whole_grid_has_a_line_round_it_in_the_space_around() {
-        // Cells start 8 pixels from the left and 38 from the top, and the
-        // grid ends 908 from the left and 608 from the top. The lines are in
-        // the middle of the 8 pixels at the sides, the 6 above and the 4
-        // below, and meet at the corners.
-        let layout = layout(916, 612);
+        // Cells start 15 pixels from the left and 53 from the top, and the
+        // grid ends 915 from the left and 623 from the top. The lines are in
+        // the middle of the 15 pixels all round, and meet at the corners.
+        let layout = layout(930, 638);
         let whole = Area::new(0, 0, 100, 30);
         assert_eq!(
             rim(&layout, whole),
             [
-                from_to(4, 35, 912, 36),
-                from_to(4, 609, 912, 610),
-                from_to(4, 35, 5, 610),
-                from_to(911, 35, 912, 610),
+                from_to(7, 45, 923, 46),
+                from_to(7, 630, 923, 631),
+                from_to(7, 45, 8, 631),
+                from_to(922, 45, 923, 631),
             ]
         );
     }
 
     #[test]
     fn a_line_round_the_grid_is_as_thick_as_the_scale() {
-        let twice = Layout::new(1832, 1224, 2.0, Metrics::new(2.0), (18, 38));
+        let twice = Layout::new(1860, 1276, 2.0, Metrics::new(2.0), (18, 38));
         assert_eq!(twice.grid_size(), Size::new(100, 30));
         let whole = Area::new(0, 0, 100, 30);
         assert_eq!(
             rim(&twice, whole),
             [
-                from_to(7, 69, 1825, 71),
-                from_to(7, 1219, 1825, 1221),
-                from_to(7, 69, 9, 1221),
-                from_to(1823, 69, 1825, 1221),
+                from_to(14, 90, 1846, 92),
+                from_to(14, 1260, 1846, 1262),
+                from_to(14, 90, 16, 1262),
+                from_to(1844, 90, 1846, 1262),
             ]
         );
     }
 
     #[test]
     fn a_pane_has_a_line_only_along_the_sides_that_reach_the_edge_of_the_grid() {
-        let layout = layout(916, 612);
+        let layout = layout(930, 638);
         // The upper left quarter: its top and its left, which go on half a
         // cell past it where the lines between the panes are.
         let upper_left = Area::new(0, 0, 49, 15);
         assert_eq!(
             rim(&layout, upper_left),
             [
-                from_to(4, 35, 8 + 49 * 9 + 5, 36),
-                from_to(4, 35, 5, 38 + 15 * 19 + 10)
+                from_to(7, 45, 15 + 49 * 9 + 5, 46),
+                from_to(7, 45, 8, 53 + 15 * 19 + 10)
             ]
         );
         // The lower right one: its bottom and its right.
@@ -972,8 +971,8 @@ mod tests {
         assert_eq!(
             rim(&layout, lower_right),
             [
-                from_to(8 + 49 * 9 + 4, 609, 912, 610),
-                from_to(911, 38 + 14 * 19 + 9, 912, 610),
+                from_to(15 + 49 * 9 + 4, 630, 923, 631),
+                from_to(922, 53 + 14 * 19 + 9, 923, 631),
             ]
         );
         // A pane in the middle has none, and one that is not on the grid
@@ -985,13 +984,13 @@ mod tests {
 
     #[test]
     fn a_pane_in_the_middle_of_a_side_has_a_line_that_ends_at_the_lines_beside_it() {
-        let layout = layout(916, 612);
+        let layout = layout(930, 638);
         // Between two panes that have a separator each, from the middle of
         // the cell before it to that of the cell after, and the lines
         // along it are those of the separators.
         let top = Area::new(30, 0, 20, 10);
         let line = rim(&layout, top);
-        assert_eq!(line, [from_to(8 + 29 * 9 + 4, 35, 8 + 50 * 9 + 5, 36)]);
+        assert_eq!(line, [from_to(15 + 29 * 9 + 4, 45, 15 + 50 * 9 + 5, 46)]);
         let beside = Area::new(29, 0, 1, 10);
         let (lines, own) = (
             layout.line(beside, &[beside]),
