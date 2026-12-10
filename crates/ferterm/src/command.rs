@@ -169,6 +169,10 @@ pub enum Command {
     /// typing and run it.
     Palette,
 
+    /// List the colour schemes, to choose one with the window showing it
+    /// as the selection moves, and keep it in the config file.
+    ChooseColorScheme,
+
     /// Open the config file in the user's editor, making it from the
     /// example first if there is none.
     OpenSettings,
@@ -267,6 +271,7 @@ command_names! {
     "new_window"            => NewWindow,
 
     "command_palette"       => Palette,
+    "choose_color_scheme"   => ChooseColorScheme,
     "open_settings"         => OpenSettings,
 
     "quit"                  => Quit,
@@ -359,6 +364,7 @@ impl Command {
             NewWindow => "Open another window of the program",
 
             Palette => "List every command, to find one by typing and run it",
+            ChooseColorScheme => "Choose a colour scheme, with a live preview",
             OpenSettings => "Open the config file in your editor",
 
             Quit => "Close every tab and exit",
@@ -496,6 +502,7 @@ mod tests {
                 "toggle_fullscreen",
                 "new_window",
                 "command_palette",
+                "choose_color_scheme",
                 "open_settings",
                 "quit",
             ]

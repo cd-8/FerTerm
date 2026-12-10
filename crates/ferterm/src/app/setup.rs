@@ -278,6 +278,29 @@ impl Setup {
         self.settings.colors.scheme
     }
 
+    /// Makes `scheme`, which the user chose, the colour scheme of the
+    /// settings, and writes its name into the config file, where it is the
+    /// one that the next start reads. The rest of the file stays as it is.
+    ///
+    /// The scheme is the settings' even if the file cannot be written.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no place for a config
+    /// file or the file cannot be changed: it cannot be read or written, or
+    /// it is not TOML that can be changed with certainty.
+    pub fn keep_scheme(&mut self, scheme: &'static Scheme) -> Result<(), String> {
+        self.settings.colors.scheme = scheme;
+        let unsaved = "the scheme is in use until the program ends";
+        let Some(file) = self.file() else {
+            return Err(format!(
+                "this platform has no place for a config file; {unsaved}"
+            ));
+        };
+        config::write_color_scheme(file, scheme.name)
+            .map_err(|problem| format!("{problem}; {unsaved}"))
+    }
+
     /// The fonts all text is drawn in: those of the file the settings name.
     /// Where they name none, or it cannot be used, they are those of the
     /// family the settings name, and where there is none of that either,
@@ -893,6 +916,94 @@ mod tests {
         let said = setup.open_file().unwrap_err();
         assert!(said.starts_with("cannot make "), "{said}");
         assert_eq!(open::opened_files(), [] as [PathBuf; 0]);
+    }
+
+    // The scheme that the user chose.
+
+    #[test]
+    fn a_scheme_that_is_kept_is_the_one_of_the_settings_and_is_written_to_the_file() {
+        let file = TempFile::holding(
+            "kept-scheme",
+            "# my settings\n[font]\nsize = 20\n\n[colors]\nscheme = \"Nord\"\nforeground = \"#112233\"\n",
+        );
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let mut setup = Setup::read(args, no_default);
+        assert_eq!(setup.scheme().name, "Nord");
+        let dracula = schemes::find("Dracula").unwrap();
+        setup.keep_scheme(dracula).unwrap();
+        assert!(std::ptr::eq(setup.scheme(), dracula));
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "# my settings\n[font]\nsize = 20\n\n[colors]\nscheme = \"Dracula\"\nforeground = \"#112233\"\n"
+        );
+        // What the file says is the new scheme, with what else it sets.
+        let again = Setup::read(
+            Args {
+                config: Some(file.0.clone()),
+                ..Args::default()
+            },
+            no_default,
+        );
+        assert_eq!(again.scheme().name, "Dracula");
+        assert_eq!(again.theme(), setup.theme());
+        assert_eq!(again.theme().foreground, Rgb(0x11, 0x22, 0x33));
+    }
+
+    #[test]
+    fn a_scheme_is_kept_in_a_file_that_is_not_there_yet_and_in_its_folder() {
+        let file = TempFile::missing("kept-scheme-made");
+        let folder = file.0.with_extension("");
+        let place = folder.join("ferterm").join("config.toml");
+        let mut setup = Setup::read(Args::default(), || Some(place.clone()));
+        setup
+            .keep_scheme(schemes::find("Zenburn").unwrap())
+            .unwrap();
+        let written = fs::read_to_string(&place).unwrap();
+        assert_eq!(written.trim(), "[colors]\nscheme = \"Zenburn\"");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_scheme_that_cannot_be_written_is_still_in_use_and_the_user_is_told() {
+        // No place for a file.
+        let mut setup = without_a_file();
+        let nord = schemes::find("Nord").unwrap();
+        let said = setup.keep_scheme(nord).unwrap_err();
+        assert!(said.contains("no place for a config file"), "{said}");
+        assert!(said.contains("in use until the program ends"), "{said}");
+        assert!(std::ptr::eq(setup.scheme(), nord));
+
+        // A file that is not TOML is left as it is.
+        let file = TempFile::holding("kept-scheme-broken", "[colors\nscheme = 1\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let mut setup = Setup::read(args, no_default);
+        let said = setup.keep_scheme(nord).unwrap_err();
+        assert!(said.contains("in use until the program ends"), "{said}");
+        assert!(std::ptr::eq(setup.scheme(), nord));
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "[colors\nscheme = 1\n"
+        );
+    }
+
+    #[test]
+    fn the_theme_of_another_scheme_keeps_the_colours_the_file_sets() {
+        let setup = from_text(
+            "theme-for",
+            "[colors]\nscheme = \"Nord\"\nbackground = \"#101010\"\n",
+        );
+        let dracula = schemes::find("Dracula").unwrap();
+        let theme = setup.theme_for(dracula);
+        assert_eq!(theme.background, Rgb(0x10, 0x10, 0x10));
+        assert_eq!(theme.foreground, scheme_theme(dracula).foreground);
+        assert_ne!(theme, setup.theme());
+        assert_eq!(setup.theme_for(setup.scheme()), setup.theme());
     }
 
     // The example file.

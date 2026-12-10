@@ -22,6 +22,7 @@ mod layout;
 mod marks;
 mod painted;
 mod patches;
+mod restyle;
 mod shown;
 
 use std::io;
@@ -560,6 +561,7 @@ pub(super) mod tests {
     use ferterm_core::Cell;
     use std::ops::{Deref, DerefMut, Range};
 
+    mod restyle;
     mod scenes;
 
     /// A colour that nothing draws, so a pixel holding it was not repainted.

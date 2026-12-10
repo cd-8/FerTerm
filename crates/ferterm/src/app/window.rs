@@ -347,6 +347,59 @@ impl View {
         self.follow_pointer();
     }
 
+    /// Changes the colours everything in the window is drawn in: the cells,
+    /// the strip and the space around them. The window is drawn again in
+    /// them, which [`View::is_stale`] says.
+    pub fn set_theme(&mut self, theme: Theme) {
+        // The frame keeps its old colours then, which is still a usable
+        // window.
+        if let Err(error) = self.frame.set_theme(theme) {
+            eprintln!("ferterm: cannot change the colours: {error}");
+        }
+    }
+
+    /// Changes the fonts all text in the window is drawn in. The window
+    /// keeps its size, so [`View::grid_size`] changes with the size of a
+    /// cell.
+    pub fn set_fonts(&mut self, fonts: Fonts) {
+        // The frame keeps its old fonts then, which is still a usable
+        // window.
+        if let Err(error) = self.frame.set_fonts(fonts) {
+            eprintln!("ferterm: cannot change the fonts: {error}");
+        }
+    }
+
+    /// Changes what the window is asked to be besides its size, as far as
+    /// it can be changed while it is there: how much of it shows and
+    /// whether it is above the others at once. Whether it is docked, and
+    /// to which side and with how much of the screen, is looked at the next
+    /// time the window is brought back by [`View::reveal`], which is where
+    /// it is put. The window is not moved now.
+    ///
+    /// A window that the user has put above the others or let others cover
+    /// with `toggle_always_on_top` is left as it is until the setting
+    /// itself changes.
+    pub fn set_options(&mut self, options: Options) {
+        let before = self.options;
+        if options == before {
+            return;
+        }
+        self.options = options;
+        if options.always_on_top != before.always_on_top {
+            self.always_on_top = options.always_on_top;
+        }
+        let level_changed = options.always_on_top != before.always_on_top
+            || options.dock.is_some() != before.dock.is_some();
+        if level_changed {
+            let on_top = self.always_on_top || options.dock.is_some();
+            self.window().set_window_level(level(on_top));
+        }
+        if options.opacity != before.opacity {
+            opacity::change(self.window(), options.opacity);
+        }
+        self.keep_opacity();
+    }
+
     /// Sets the size of the terminal's text, in pixels per em at 100% scale.
     /// The window keeps its size, so [`View::grid_size`] changes.
     pub fn set_font_px(&mut self, font_px: f32) {

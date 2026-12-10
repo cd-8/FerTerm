@@ -9,12 +9,16 @@
 //!  previous_tab           g T                 Switch to the previous tab
 //! ```
 //!
-//! There are two such lists, which differ in what they hold and in what
+//! There are three such lists, which differ in what they hold and in what
 //! choosing from them comes to, and in nothing else:
 //!
 //! - the command palette, above: every command, and the chosen one is run;
 //! - the recordings there are to play, the newest first, each with its size
-//!   and its age, of which the chosen one is played.
+//!   and its age, of which the chosen one is played;
+//! - the colour schemes, each with whether it is dark or light, of which
+//!   the chosen one is kept. The scheme that is selected is also the one
+//!   the window is shown in meanwhile ([`Modal::preview`]), which the list
+//!   itself does not draw.
 //!
 //! What follows is said of the palette, and holds for both.
 //!
@@ -76,6 +80,7 @@ use super::super::palette::{self, Entry, Palette, Row, Step};
 use super::super::recordings::Found;
 use super::{Modal, Outcome};
 use crate::command::Command;
+use crate::config::{Scheme, schemes};
 
 /// How many rows of the list are on show at most. Enough to choose among
 /// at a glance, and few enough to leave most of a window as it is.
@@ -85,6 +90,7 @@ const MOST_ROWS: u16 = 10;
 /// in normal mode.
 const COMMAND_SIGN: &str = ":";
 const RECORDING_SIGN: &str = "play: ";
+const SCHEME_SIGN: &str = "scheme: ";
 
 /// How many cells are left blank before a row of the list, and between
 /// two of its columns.
@@ -109,6 +115,7 @@ const BETWEEN_KEYS: &str = ", ";
 /// What the list says when nothing is found for what is typed.
 const NO_COMMAND: &str = "no command is called that or does that";
 const NO_RECORDING: &str = "no recording is called that";
+const NO_SCHEME: &str = "no colour scheme is called that";
 
 /// What sets apart the characters that what is typed was found at.
 const FOUND: Attrs = Attrs::BOLD.union(Attrs::UNDERLINE);
@@ -159,6 +166,36 @@ impl Choosing {
         });
         let (entries, picks) = listed.unzip();
         Choosing::of(RECORDING_SIGN, NO_RECORDING, entries, picks, terminal)
+    }
+
+    /// Opens the list of the colour schemes there are over `terminal`, in
+    /// the order of [`schemes::ALL`], with `current` selected: it is the
+    /// one in use, which is said beside it. Choosing one has it kept.
+    pub fn schemes(current: &Scheme, terminal: &Terminal) -> Choosing {
+        let entry = |scheme: &Scheme| {
+            let in_use = std::ptr::eq(scheme, current);
+            let description = match (scheme.is_dark(), in_use) {
+                (true, false) => "dark",
+                (true, true) => "dark, in use",
+                (false, false) => "light",
+                (false, true) => "light, in use",
+            };
+            Entry {
+                name: scheme.name.into(),
+                description: description.into(),
+                keys: Vec::new(),
+            }
+        };
+        let entries = schemes::ALL.iter().map(entry).collect();
+        let picks = schemes::ALL.iter().map(Outcome::Scheme).collect();
+        let mut choosing = Choosing::of(SCHEME_SIGN, NO_SCHEME, entries, picks, terminal);
+        let place = schemes::ALL
+            .iter()
+            .position(|scheme| std::ptr::eq(scheme, current));
+        if let Some(place) = place {
+            choosing.palette.select_entry(place);
+        }
+        choosing
     }
 
     /// A list of `entries` over `terminal`, where choosing the entry at a
@@ -233,6 +270,14 @@ impl Modal for Choosing {
     fn terminal_changed(&mut self, terminal: &Terminal) -> Outcome {
         self.palette.set_height(rows_for(terminal));
         Outcome::Stay
+    }
+
+    fn preview(&self) -> Option<&'static Scheme> {
+        let chosen = self.palette.chosen()?;
+        match self.picks.get(chosen)? {
+            Outcome::Scheme(scheme) => Some(scheme),
+            _ => None,
+        }
     }
 
     fn overlay(&mut self, terminal: &Terminal, overlay: &mut Overlay) {

@@ -133,6 +133,7 @@ use self::session::{Session, WindowRequest};
 use self::setup::Setup;
 use self::window::{Request, View};
 use crate::command::Command;
+use crate::config::Scheme;
 use crate::hotkey;
 use crate::pty::Shell;
 
@@ -439,7 +440,7 @@ impl ApplicationHandler<Wake> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(ui) = &mut self.ui {
-            ui.settle(event_loop, &self.setup);
+            ui.settle(event_loop, &mut self.setup);
         }
     }
 }
@@ -523,6 +524,9 @@ struct Ui {
     /// The config file that this program was started with, which another
     /// window is started with too.
     config: Option<PathBuf>,
+    /// The colour scheme that the window is drawn in, which is the one the
+    /// session asks for as last looked at.
+    scheme: &'static Scheme,
 }
 
 impl Ui {
@@ -587,6 +591,7 @@ impl Ui {
         let recordings = Recordings::new(setup.recordings_dir());
         let alphabet = setup.hint_alphabet();
         let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
+        session.set_color_scheme(setup.scheme());
         let hotkey = launch
             .proxy
             .as_ref()
@@ -617,6 +622,7 @@ impl Ui {
             hotkey,
             hide_on_focus_loss: setup.hide_on_focus_loss(),
             config: launch.config.clone(),
+            scheme: setup.scheme(),
         };
         // The first picture is put in the window as it comes on the screen,
         // and not left for the system to ask for: until it is there, the
@@ -721,6 +727,23 @@ impl Ui {
         }
     }
 
+    /// Has the window drawn in the colour scheme that the session asks for:
+    /// the one in use, or the one that the list of schemes has selected for
+    /// as long as it is up. A scheme that the user has chosen from the list
+    /// is made the settings' own, and is written to the config file.
+    fn follow_color_scheme(&mut self, setup: &mut Setup) {
+        if let Some(kept) = self.session.take_kept_scheme()
+            && let Err(said) = setup.keep_scheme(kept)
+        {
+            self.session.notify(vec![said]);
+        }
+        let wanted = self.session.color_scheme();
+        if !std::ptr::eq(wanted, self.scheme) {
+            self.view.set_theme(setup.theme_for(wanted));
+            self.scheme = wanted;
+        }
+    }
+
     /// Gives the panes the grid that fits the window.
     ///
     /// Called right where that grid can have changed, not left for `settle`:
@@ -755,7 +778,7 @@ impl Ui {
     /// it arrives. However much is queued, and in however many panes, the
     /// key presses that came in meanwhile are handled between two slices,
     /// so Ctrl+C is never stuck behind the flood it is meant to stop.
-    fn settle(&mut self, event_loop: &ActiveEventLoop, setup: &Setup) {
+    fn settle(&mut self, event_loop: &ActiveEventLoop, setup: &mut Setup) {
         self.apply_output();
         if self.session.is_over() {
             self.view.hide();
@@ -766,6 +789,7 @@ impl Ui {
         // The window follows the session: its font size, which changes the
         // grid, its title, its tabs and its mode.
         self.do_window_requests(setup);
+        self.follow_color_scheme(setup);
         self.view.set_font_px(self.session.font_px());
         self.fit_panes();
         self.view.set_title(self.session.title());

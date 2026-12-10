@@ -152,7 +152,7 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
 /// rarely, and a key spent on each is one that the shell would lose. The
 /// tests that look for the keys of every command pass these by.
 #[cfg(test)]
-pub(super) const PALETTE_ONLY: &[&str] = &["toggle_always_on_top"];
+pub(super) const PALETTE_ONLY: &[&str] = &["toggle_always_on_top", "choose_color_scheme"];
 
 impl Default for Keymap {
     /// The built-in bindings.

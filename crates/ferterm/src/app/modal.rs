@@ -18,7 +18,7 @@
 //! done to the session it asks for that way. In particular a command chosen
 //! from the palette is handed back to be run where every command is run,
 //! and a recording chosen from the list of them is handed back to be
-//! played.
+//! played, and so is a colour scheme chosen from the list of those.
 //!
 //! Its parts, by what each one knows:
 //!
@@ -41,6 +41,7 @@ pub use self::choosing::Choosing;
 pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
+use crate::config::Scheme;
 
 /// Something that has the keyboard to itself, over the pane with the focus.
 ///
@@ -69,6 +70,14 @@ pub trait Modal {
     /// Adds to `overlay` what the window should show of the modal, over
     /// whatever the mode beneath it has put there.
     fn overlay(&mut self, terminal: &Terminal, overlay: &mut Overlay);
+
+    /// The colour scheme that the whole window is to be shown in while the
+    /// modal is up, in place of the one in use: what a list of colour
+    /// schemes has selected, which is seen before it is chosen. `None` for
+    /// every modal that is not that, and for a list with nothing selected.
+    fn preview(&self) -> Option<&'static Scheme> {
+        None
+    }
 }
 
 /// What a key press or a change of the terminal came to for a modal: what
@@ -88,4 +97,7 @@ pub enum Outcome {
     /// Take the modal down and then play the recording in this file, in a
     /// pane of its own.
     Play(PathBuf),
+    /// Take the modal down and keep this colour scheme: it is the one in
+    /// use from now on, and the one the config file is to name.
+    Scheme(&'static Scheme),
 }
