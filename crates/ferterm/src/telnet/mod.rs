@@ -35,9 +35,13 @@
 //! `Telnet` may be writing, so both go through one queue, and only a writer
 //! thread ever waits for the socket.
 //!
-//! Nothing here is specific to an operating system.
+//! Only one thing here is specific to an operating system: ending a read that is
+//! waiting for the server, which Windows needs more for than shutting the
+//! socket down. It has a file next to `windows.rs`, as the PTY does.
 
 mod protocol;
+#[cfg(windows)]
+mod windows;
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
@@ -50,6 +54,21 @@ use std::time::{Duration, Instant};
 use ferterm_core::Size;
 
 use protocol::Protocol;
+#[cfg(windows)]
+use windows::{interrupt, was_interrupted};
+
+/// Makes the transfers that are waiting on `socket` fail, on whichever thread.
+/// Shutting a socket down is enough for that on every platform but Windows,
+/// which has its own way.
+#[cfg(not(windows))]
+fn interrupt(_socket: &TcpStream) {}
+
+/// Whether `err` is what a transfer fails with when it is made to by
+/// [`interrupt`].
+#[cfg(not(windows))]
+fn was_interrupted(_err: &io::Error) -> bool {
+    false
+}
 
 /// How long [`Telnet::connect`] waits for a connection, in all, whatever
 /// number of addresses the name has.
@@ -82,8 +101,9 @@ const READ_BYTES: usize = 4096;
 /// A `Telnet` can be moved to another thread.
 pub struct Telnet {
     link: Arc<Mutex<Link>>,
-    /// A handle to the socket, for ending the connection.
-    socket: TcpStream,
+    /// The socket, which the reader and the writer thread use as well. It is
+    /// here to end the connection by.
+    socket: Arc<TcpStream>,
     /// Tells the writer thread to leave the rest of the queue unwritten.
     abandoned: Arc<AtomicBool>,
 }
@@ -101,7 +121,7 @@ pub struct Telnet {
 /// A read does not return for what has no text in it, such as the commands that
 /// start a connection; it goes on waiting.
 pub struct TelnetReader {
-    socket: TcpStream,
+    socket: Arc<TcpStream>,
     link: Arc<Mutex<Link>>,
     /// What the last read from the socket was, before it was taken apart.
     raw: Box<[u8; READ_BYTES]>,
@@ -170,16 +190,17 @@ impl Telnet {
             queue,
         }));
         let abandoned = Arc::new(AtomicBool::new(false));
-        let writer = socket.try_clone()?;
+        let socket = Arc::new(socket);
+        let writer = Arc::clone(&socket);
         let stop = Arc::clone(&abandoned);
         thread::Builder::new()
             .name("telnet-write".into())
-            .spawn(move || write_queued(writer, queued, &stop))?;
+            .spawn(move || write_queued(&writer, queued, &stop))?;
 
         Ok((
             Telnet {
                 link: Arc::clone(&link),
-                socket: socket.try_clone()?,
+                socket: Arc::clone(&socket),
                 abandoned,
             },
             TelnetReader {
@@ -232,9 +253,13 @@ impl Drop for Telnet {
         // Wakes the writer thread, should it be waiting for something to
         // write, so that it sees that.
         let _ = locked(&self.link).queue.send(Box::new([]));
-        // Ends a read or a write that is waiting on the socket, on whichever
-        // thread. This does not wait for the server.
+        // Ends the reads and the writes that are waiting on the socket, on
+        // whichever thread, and those that are begun later. Neither waits for the
+        // server. The order matters: a transfer that starts after the shutdown
+        // fails by itself, so the one that is interrupted next is the only
+        // other there can be.
         let _ = self.socket.shutdown(Shutdown::Both);
+        interrupt(&self.socket);
     }
 }
 
@@ -246,7 +271,7 @@ impl Read for TelnetReader {
         while self.consumed == self.text.len() {
             self.text.clear();
             self.consumed = 0;
-            let read = match self.socket.read(&mut self.raw[..]) {
+            let read = match (&*self.socket).read(&mut self.raw[..]) {
                 Ok(0) => return Ok(0),
                 Ok(read) => read,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -267,15 +292,17 @@ impl Read for TelnetReader {
 }
 
 /// Whether `err` says that the connection is gone, which for a reader is the
-/// end of the output.
+/// end of the output. That includes a read that was ended on purpose, which
+/// is what happens when the `Telnet` is dropped.
 fn connection_is_over(err: &io::Error) -> bool {
     use io::ErrorKind::{
         BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof,
     };
-    matches!(
-        err.kind(),
-        BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected | UnexpectedEof
-    )
+    was_interrupted(err)
+        || matches!(
+            err.kind(),
+            BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected | UnexpectedEof
+        )
 }
 
 /// Connects to the first address of `host` that answers within `timeout`, which
@@ -310,7 +337,7 @@ fn open(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
 /// order, until the queue is abandoned or the connection fails.
 ///
 /// Returning drops `queued`, and whatever is queued after that is dropped too.
-fn write_queued(mut socket: TcpStream, queued: Receiver<Box<[u8]>>, abandoned: &AtomicBool) {
+fn write_queued(mut socket: &TcpStream, queued: Receiver<Box<[u8]>>, abandoned: &AtomicBool) {
     // The thread waits here while the queue is empty, and is woken to an end
     // if the `Telnet` is dropped meanwhile.
     for message in queued {
@@ -490,19 +517,65 @@ mod tests {
     }
 
     #[test]
+    fn dropping_the_telnet_ends_a_read_whether_it_is_waiting_already_or_not_yet() {
+        // The server says nothing and keeps the connection open, so the only
+        // way the read can end is the drop. It is dropped at the moment the
+        // reader thread is about to wait, and later, and in between.
+        for pause_micros in [0, 100, 300, 1000, 3000, 10_000, 50_000] {
+            for _ in 0..5 {
+                let Fixture {
+                    telnet,
+                    text,
+                    server,
+                } = connected();
+                thread::sleep(Duration::from_micros(pause_micros));
+                drop(telnet);
+                wait_for_the_end(&text);
+                drop(server);
+            }
+        }
+    }
+
+    #[test]
     fn writing_never_blocks_and_dropping_does_not_wait_for_a_server_that_does_not_read() {
         let Fixture {
             mut telnet, text, ..
         } = connected();
         let started = Instant::now();
-        // Far more than the sockets hold between them.
+        // Far more than the sockets hold between them, so that the writer
+        // thread ends up waiting for the server.
         let chunk = vec![b'x'; 1024 * 1024];
         for _ in 0..32 {
             telnet.write_all(&chunk).unwrap();
         }
+        thread::sleep(Duration::from_millis(200));
         drop(telnet);
         assert!(started.elapsed() < TIMEOUT / 2);
         wait_for_the_end(&text);
+    }
+
+    #[test]
+    fn the_writer_thread_gives_up_the_socket_when_the_telnet_is_dropped() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (mut telnet, reader) = Telnet::connect("127.0.0.1", port, Size::new(80, 24)).unwrap();
+        let (_server, _) = listener.accept().unwrap();
+        let chunk = vec![b'x'; 1024 * 1024];
+        for _ in 0..32 {
+            telnet.write_all(&chunk).unwrap();
+        }
+        thread::sleep(Duration::from_millis(200));
+        // The `Telnet`, the reader and the writer thread hold the socket.
+        assert_eq!(Arc::strong_count(&reader.socket), 3);
+        drop(telnet);
+        let deadline = Instant::now() + TIMEOUT;
+        while Arc::strong_count(&reader.socket) > 1 {
+            assert!(
+                Instant::now() < deadline,
+                "the writer thread is still there"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
