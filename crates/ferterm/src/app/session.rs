@@ -93,7 +93,7 @@ mod window;
 use std::mem;
 use std::time::{Duration, Instant};
 
-use ferterm_core::{Key, Mods, Size, Terminal};
+use ferterm_core::{Key, Mods, ProgressState, Size, Terminal};
 
 use super::area::Area;
 use super::frame::{Overlay, PaneView, Patches};
@@ -102,7 +102,7 @@ use super::normal::{Direction, Normal, Scroll, Selection};
 use super::pane::{Pane, PaneId, UNTITLED};
 use super::panes::{Panes, Source, Spawn};
 use super::recordings::Recordings;
-use super::strip::TabLook;
+use super::strip::{Progress, TabLook};
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
@@ -670,22 +670,30 @@ impl Session {
 
     /// What each tab shows, from the first, for the strip to draw: its
     /// title as [`Session::tab_titles`] has it, its colour, whether it has
-    /// had activity, and its number if `numbers` says so. Nothing is shown
-    /// of the progress of a tab yet.
-    pub fn tab_looks(&mut self, numbers: bool) -> impl ExactSizeIterator<Item = TabLook<'_>> {
+    /// had activity, how far along the work in its focused pane is, as the
+    /// program there has told the terminal, and its number if `numbers`
+    /// says so.
+    pub fn tab_looks(&mut self, numbers: bool) -> impl Iterator<Item = TabLook<'_>> {
         // Brings the titles up to date.
         let _ = self.tab_titles();
-        let marks = self.tabs.tab_marks();
-        self.titles
-            .iter()
-            .zip(marks)
-            .map(move |(title, mark)| TabLook {
-                title,
-                number: numbers,
-                color: mark.color,
-                activity: mark.activity,
-                progress: None,
+        let panes = &self.panes;
+        let progress = |pane: PaneId| {
+            let progress = panes.get(pane)?.terminal().progress()?;
+            Some(match progress.state {
+                ProgressState::Indeterminate => Progress::Indeterminate,
+                _ => Progress::Percent(progress.percent),
             })
+        };
+        let marks = self.tabs.tab_marks();
+        let focuses = self.tabs.tab_focuses();
+        let tabs = self.titles.iter().zip(marks).zip(focuses);
+        tabs.map(move |((title, mark), pane)| TabLook {
+            title,
+            number: numbers,
+            color: mark.color,
+            activity: mark.activity,
+            progress: progress(pane),
+        })
     }
 
     /// Which of [`Session::tab_titles`] is the active tab's, counted from
