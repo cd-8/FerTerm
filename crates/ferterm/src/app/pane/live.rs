@@ -98,11 +98,10 @@ pub struct Exit {
 
 /// What a terminal is brought back to before a program is started in it
 /// again, or a line is written that the program has ended: the look of the
-/// text, the modes that a program can leave on, the screen of the main
-/// page, the scroll region and the character sets. What the pane shows
-/// stays where it is.
-pub(super) const RESET: &[u8] =
-    b"\x1b[0m\x1b[?1049l\x1b[?1l\x1b[?6l\x1b[?7h\x1b[?2004l\x1b[4l\x1b[r\x1b(B\x1b[?25h";
+/// text, the modes that a program can leave on, the scroll region and the
+/// character sets. What the pane shows stays where it is. See
+/// [`Live::reset`], which also brings back the main screen.
+const RESET: &[u8] = b"\x1b[0m\x1b[?1l\x1b[?6l\x1b[?7h\x1b[?2004l\x1b[4l\x1b[r\x1b(B\x1b[?25h";
 
 impl Live {
     /// Starts `shell` in a terminal of `size` cells that keeps `scrollback`
@@ -162,11 +161,13 @@ impl Live {
     }
 
     /// Ends the program, if it is still there, and starts `shell` in its
-    /// place, in the terminal that the pane has: its screen, its
-    /// scrollback and the recording that is being made of it stay as they
-    /// are. The terminal is brought back to a state a program can start in
-    /// ([`RESET`]), and the new program starts at the cursor, on a line of
-    /// its own.
+    /// place, in the terminal that the pane has: its scrollback and the
+    /// recording that is being made of it stay as they are. The terminal is
+    /// brought back to a state a program can start in ([`RESET`]), and what
+    /// the screen shows is moved up into the scrollback, as a program that
+    /// printed lines to the end of it would have moved it: the console
+    /// that the new program is started in clears the screen it is given,
+    /// and would otherwise write over what the old program left.
     ///
     /// # Errors
     ///
@@ -176,10 +177,8 @@ impl Live {
         let (pty, reader) = Pty::spawn(shell, self.terminal.size())?;
         // If this fails, `pty` goes with the return, and the program with it.
         let reading = read_in_thread(reader, name, wake)?;
-        self.say(RESET);
-        if self.terminal.cursor().col != 0 {
-            self.say(b"\r\n");
-        }
+        self.reset();
+        self.scroll_screen_away();
         // The old program is told to go by dropping its half. Its thread
         // reads on to the end of its output and drops what it reads, as that
         // of a pane that was ended does, and is waited for by `end`.
@@ -194,6 +193,46 @@ impl Live {
         self.started = Instant::now();
         self.ran = Duration::ZERO;
         Ok(())
+    }
+
+    /// Brings the terminal back to a state that a program can start in, or
+    /// that a line can be written in: the main screen is shown, if the
+    /// program left the other one up, and what [`RESET`] says. The cursor
+    /// is where it was, in the main screen: leaving a screen that is not up
+    /// would take it to where it was saved, and setting the scroll region
+    /// and the origin mode take it home.
+    pub fn reset(&mut self) {
+        if self.terminal.is_alternate_screen() {
+            self.say(b"\x1b[?1049l");
+        }
+        let cursor = self.terminal.cursor();
+        self.say(RESET);
+        let back = format!("\x1b[{};{}H", cursor.row + 1, cursor.col + 1);
+        self.say(back.as_bytes());
+    }
+
+    /// Moves what the screen shows, down to its last row that has text or
+    /// the cursor, up into the scrollback, by printing the lines that
+    /// would. The screen is left blank, and a screen that was blank is left
+    /// as it was.
+    fn scroll_screen_away(&mut self) {
+        let rows = self.terminal.size().rows;
+        // The screen is the last `rows` lines held, wherever the viewport is.
+        let top = self.terminal.lines().end.saturating_sub(u64::from(rows));
+        let text = |row: u16| {
+            let line = self.terminal.line(top + u64::from(row));
+            line.iter().any(|cell| cell.ch != ' ')
+        };
+        let last_text = (0..rows).rev().find(|&row| text(row));
+        let cursor = self.terminal.cursor().row;
+        let used = last_text.map_or(0, |row| row + 1).max(cursor + 1);
+        // A cursor alone, on a screen that is blank, has nothing to move.
+        if last_text.is_none() && self.terminal.cursor().col == 0 {
+            return;
+        }
+        let mut moving = format!("\x1b[{rows};1H").into_bytes();
+        moving.resize(moving.len() + usize::from(used), b'\n');
+        self.say(&moving);
     }
 
     /// Feeds the terminal `bytes` as if the program had printed them, and

@@ -23,6 +23,8 @@
 //! recording that was opened, news of a recording that was made.
 
 mod live;
+#[cfg(test)]
+mod profile_tests;
 mod replay;
 mod tap;
 
@@ -35,7 +37,7 @@ use std::time::{Duration, Instant};
 use ferterm_core::{Key, Mods, Size, Terminal};
 
 pub use self::live::Ending;
-use self::live::{Exit, Live, RESET};
+use self::live::{Exit, Live};
 use self::replay::Replay;
 use super::recordings::Recordings;
 use crate::profiles::{Invocation, Profile, Then};
@@ -552,7 +554,7 @@ impl Pane {
             return;
         };
         let line = ended(profile.run.is_connection(), exit.code);
-        live.say(RESET);
+        live.reset();
         if live.terminal().cursor().col != 0 {
             live.say(b"\r\n");
         }
@@ -750,7 +752,7 @@ pub(super) mod tests {
     /// nothing else, so that what a recording of it holds is known to the
     /// byte: a shell is there, as a pane has one, but what it prints goes
     /// nowhere. With it comes what [`feed`] needs.
-    fn scripted(size: Size) -> (Pane, Sender<Vec<u8>>, Receiver<PaneId>) {
+    pub(super) fn scripted(size: Size) -> (Pane, Sender<Vec<u8>>, Receiver<PaneId>) {
         let (pty, mut printed) = Pty::spawn(&shell("cmd.exe", &[]), size).unwrap();
         // Read to its end, as a reader thread would: a console that nobody
         // reads from blocks in the end.
@@ -764,7 +766,12 @@ pub(super) mod tests {
 
     /// Has `pane` take `output` as what its shell printed, and waits until
     /// its terminal has been fed that.
-    fn feed(pane: &mut Pane, script: &Sender<Vec<u8>>, wakes: &Receiver<PaneId>, output: &[u8]) {
+    pub(super) fn feed(
+        pane: &mut Pane,
+        script: &Sender<Vec<u8>>,
+        wakes: &Receiver<PaneId>,
+        output: &[u8],
+    ) {
         script.send(output.to_vec()).unwrap();
         let woken = wakes.recv_timeout(TIMEOUT);
         assert_eq!(woken, Ok(pane.id()), "no wake for output");

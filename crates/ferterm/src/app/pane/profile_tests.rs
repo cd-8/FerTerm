@@ -1,0 +1,320 @@
+//! A pane that was started from a profile: what becomes of it when its
+//! program has ended, and what starting that program again leaves.
+
+use std::ffi::OsString;
+use std::sync::mpsc::{self, Receiver};
+
+use ferterm_core::{Key, Mods, Size};
+
+use super::tests::{SCROLLBACK, close, feed, pump_until, rows, screen, scripted};
+use super::{Pane, PaneId};
+use crate::profiles::{OnExit, Profile, Run, Ssh};
+
+const ID: PaneId = PaneId(5);
+const SIZE: Size = Size::new(80, 24);
+const NO_MODS: Mods = Mods::empty();
+
+/// The line that a pane that is kept says, for a program that exited with
+/// `code`.
+fn kept_after(code: u32) -> String {
+    format!("[Process exited with code {code}. Press Enter to restart.]")
+}
+
+/// A profile for `cmd.exe` with these arguments, that is told to do
+/// `on_exit` at its end.
+fn cmd(args: &[&str], on_exit: OnExit) -> Profile {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    Profile {
+        on_exit,
+        ..Profile::program("cmd.exe", args)
+    }
+}
+
+/// A profile for a program that exits with `code` at once.
+fn exiting(code: u32, on_exit: OnExit) -> Profile {
+    cmd(&["/d", "/c", "exit", &code.to_string()], on_exit)
+}
+
+fn started(profile: &Profile) -> (Pane, Receiver<PaneId>) {
+    let (sender, wakes) = mpsc::channel();
+    let wake = move |id| {
+        // The test may be over by the time the program exits.
+        let _ = sender.send(id);
+    };
+    let pane = Pane::launch(ID, profile, SIZE, SCROLLBACK, wake).unwrap();
+    (pane, wakes)
+}
+
+/// How many lines the pane holds, on its screen and in its scrollback, that
+/// say `line` and nothing else.
+fn times(pane: &Pane, line: &str) -> usize {
+    let terminal = pane.terminal();
+    let said = |number: u64| {
+        let cells = terminal.line(number);
+        let text: String = cells.iter().map(|cell| cell.ch).collect();
+        text.trim_end() == line
+    };
+    terminal.lines().filter(|&number| said(number)).count()
+}
+
+/// Everything the pane holds, its screen and what is above it, as text.
+fn held(pane: &Pane) -> String {
+    let terminal = pane.terminal();
+    let lines = terminal.lines().map(|number| {
+        let cells = terminal.line(number);
+        cells.iter().map(|cell| cell.ch).collect::<String>()
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+fn wait_for_line(pane: &mut Pane, wakes: &Receiver<PaneId>, line: &str, times_it_says: usize) {
+    let what = format!("{times_it_says} of {line:?}");
+    pump_until(pane, wakes, &what, |pane| {
+        times(pane, line) >= times_it_says
+    });
+}
+
+// What a pane that was started from a profile remembers.
+
+#[test]
+fn a_pane_remembers_its_profile_and_the_directory_it_was_started_in() {
+    let dir = std::env::temp_dir();
+    let profile = Profile {
+        name: "Temp".to_owned(),
+        directory: Some(dir.clone()),
+        ..cmd(&["/d", "/k"], OnExit::Close)
+    };
+    let (pane, _wakes) = started(&profile);
+    assert_eq!(pane.profile(), Some(&profile));
+    assert_eq!(pane.working_directory(), Some(dir.clone()));
+    // What a pane made from this one is started with.
+    let here = pane.profile_here().unwrap();
+    assert_eq!((here.name.as_str(), here.directory), ("Temp", Some(dir)));
+    close(pane);
+
+    // A pane that was not started from a profile has neither.
+    let (pane, _wakes) = super::tests::spawn(&super::tests::shell("cmd.exe", &[]));
+    assert_eq!(pane.profile(), None);
+    assert_eq!(pane.working_directory(), None);
+    assert_eq!(pane.profile_here(), None);
+    close(pane);
+}
+
+#[test]
+fn the_program_starts_in_the_directory_of_the_profile() {
+    let dir = std::env::temp_dir().canonicalize().unwrap();
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let profile = Profile {
+        directory: Some(dir),
+        ..cmd(&["/d", "/k", "cd"], OnExit::Close)
+    };
+    let (mut pane, wakes) = started(&profile);
+    pump_until(&mut pane, &wakes, "the directory", |pane| {
+        screen(pane).to_lowercase().contains(&name.to_lowercase())
+    });
+    close(pane);
+}
+
+// What becomes of a pane whose program has ended.
+
+#[test]
+fn a_pane_set_to_close_is_ended_as_soon_as_its_program_is() {
+    let (mut pane, wakes) = started(&exiting(3, OnExit::Close));
+    pump_until(&mut pane, &wakes, "the end", Pane::has_ended);
+    close(pane);
+}
+
+#[test]
+fn a_pane_set_to_keep_stays_with_a_line_that_says_the_program_ended_and_how() {
+    let (mut pane, wakes) = started(&exiting(3, OnExit::Keep));
+    wait_for_line(&mut pane, &wakes, &kept_after(3), 1);
+    assert!(!pane.has_ended());
+    assert!(!pane.takes_text());
+    close(pane);
+}
+
+#[test]
+fn under_auto_a_program_that_ended_well_closes_its_pane_and_one_that_did_not_keeps_it() {
+    let (mut pane, wakes) = started(&exiting(0, OnExit::Auto));
+    pump_until(&mut pane, &wakes, "the end", Pane::has_ended);
+    close(pane);
+
+    let (mut pane, wakes) = started(&exiting(1, OnExit::Auto));
+    wait_for_line(&mut pane, &wakes, &kept_after(1), 1);
+    assert!(!pane.has_ended());
+    close(pane);
+}
+
+#[test]
+fn a_line_is_started_on_if_the_program_left_the_cursor_in_the_middle_of_one() {
+    // What the program prints is what the test says, and it has ended when
+    // that is over: nothing is said of a code, as none is known.
+    let kept = "[Process exited. Press Enter to restart.]";
+    let (mut pane, script, wakes) = scripted(SIZE);
+    pane.profile = Some(cmd(&[], OnExit::Keep));
+    feed(&mut pane, &script, &wakes, b"unfinished");
+    drop(script);
+    wait_for_line(&mut pane, &wakes, kept, 1);
+    assert_eq!(&rows(&pane)[..2], ["unfinished", kept]);
+    close(pane);
+
+    // Where it left the cursor at the start of a line, no blank one is made.
+    let (mut pane, script, wakes) = scripted(SIZE);
+    pane.profile = Some(cmd(&[], OnExit::Keep));
+    feed(&mut pane, &script, &wakes, b"finished\r\n");
+    drop(script);
+    wait_for_line(&mut pane, &wakes, kept, 1);
+    assert_eq!(&rows(&pane)[..2], ["finished", kept]);
+    close(pane);
+}
+
+#[test]
+fn a_program_that_left_the_other_screen_up_has_the_main_one_back_for_the_line() {
+    let kept = "[Process exited. Press Enter to restart.]";
+    let (mut pane, script, wakes) = scripted(SIZE);
+    pane.profile = Some(cmd(&[], OnExit::Keep));
+    feed(
+        &mut pane,
+        &script,
+        &wakes,
+        b"main\r\n\x1b[?1049h\x1b[Halternate",
+    );
+    assert!(pane.terminal().is_alternate_screen());
+    drop(script);
+    wait_for_line(&mut pane, &wakes, kept, 1);
+    assert!(!pane.terminal().is_alternate_screen());
+    assert_eq!(&rows(&pane)[..2], ["main", kept]);
+    close(pane);
+}
+
+// Starting again.
+
+#[test]
+fn enter_starts_a_kept_pane_again_and_the_other_keys_do_nothing() {
+    let (mut pane, wakes) = started(&exiting(3, OnExit::Keep));
+    wait_for_line(&mut pane, &wakes, &kept_after(3), 1);
+
+    for key in [Key::Char('x'), Key::Char(' '), Key::Escape, Key::Tab] {
+        pane.send_key(key, NO_MODS);
+        pane.send_text("typed");
+    }
+    pane.paste("pasted");
+    assert!(!pane.has_ended());
+    assert_eq!(times(&pane, &kept_after(3)), 1);
+
+    // The program ran again, and ended the same way: what the pane showed
+    // is above what it shows now.
+    pane.send_key(Key::Enter, NO_MODS);
+    wait_for_line(&mut pane, &wakes, &kept_after(3), 2);
+    assert!(!pane.has_ended());
+    close(pane);
+}
+
+#[test]
+fn any_key_starts_a_connection_that_ended_again() {
+    // Nothing listens on port 1 of this machine, so that `ssh` ends with
+    // the code that it has for a connection that could not be made. The
+    // machine may not have `ssh` at all, which is no failing of the pane.
+    let ssh = Ssh {
+        port: Some(1),
+        args: vec!["-o".to_owned(), "BatchMode=yes".to_owned()],
+        ..Ssh::to("127.0.0.1")
+    };
+    let profile = Profile::connecting(ssh);
+    assert_eq!(profile.on_exit, OnExit::Auto);
+    let (sender, wakes) = mpsc::channel();
+    let wake = move |id| {
+        let _ = sender.send(id);
+    };
+    let Ok(mut pane) = Pane::launch(ID, &profile, SIZE, SCROLLBACK, wake) else {
+        eprintln!("this machine has no ssh to start: nothing to test");
+        return;
+    };
+    // Kept whatever the code was, and it says how to reconnect.
+    let closed = |pane: &Pane| held(pane).matches("Press any key to reconnect.]").count();
+    pump_until(&mut pane, &wakes, "the connection to fail", |pane| {
+        closed(pane) == 1
+    });
+    assert!(!pane.has_ended());
+
+    // Another try, which fails in the same way, below the first.
+    pane.send_key(Key::Char('x'), NO_MODS);
+    pump_until(&mut pane, &wakes, "another try", |pane| closed(pane) == 2);
+    close(pane);
+}
+
+#[test]
+fn a_program_that_ends_at_once_is_kept_and_not_started_again_under_reconnect() {
+    let (mut pane, wakes) = started(&exiting(3, OnExit::Reconnect));
+    wait_for_line(&mut pane, &wakes, &kept_after(3), 1);
+    // It was not started again meanwhile: the line would be there twice.
+    while pane.pump(std::time::Duration::from_millis(50)) {}
+    assert_eq!(times(&pane, &kept_after(3)), 1);
+    assert!(!pane.has_ended());
+    close(pane);
+}
+
+#[test]
+fn restarting_keeps_what_the_pane_showed_and_starts_the_program_again() {
+    let profile = cmd(&["/d", "/k", "echo", "marker-one"], OnExit::Close);
+    let (mut pane, wakes) = started(&profile);
+    wait_for_line(&mut pane, &wakes, "marker-one", 1);
+    let before = pane.terminal().lines();
+
+    assert_eq!(pane.restart(), Ok(()));
+    // The first run's output is still there, above that of the second.
+    assert!(times(&pane, "marker-one") >= 1);
+    wait_for_line(&mut pane, &wakes, "marker-one", 2);
+    assert!(pane.terminal().lines().end > before.end);
+    assert!(!pane.has_ended());
+    close(pane);
+}
+
+#[test]
+fn a_pane_that_was_not_started_from_a_profile_has_nothing_to_restart() {
+    let (mut pane, _wakes) = super::tests::spawn(&super::tests::shell("cmd.exe", &[]));
+    let why = pane.restart().unwrap_err();
+    assert!(why.contains("no program"), "{why}");
+    close(pane);
+}
+
+#[test]
+fn a_program_that_cannot_be_started_again_leaves_the_pane_as_it_is() {
+    let profile = cmd(&["/d", "/k", "echo", "marker-two"], OnExit::Close);
+    let (mut pane, wakes) = started(&profile);
+    wait_for_line(&mut pane, &wakes, "marker-two", 1);
+
+    // Only what the pane is started from can change: the pane's own copy.
+    pane.profile = Some(Profile {
+        run: Run::Program {
+            program: "ferterm-no-such-program.exe".into(),
+            args: Vec::new(),
+        },
+        ..profile
+    });
+    let why = pane.restart().unwrap_err();
+    assert!(why.contains("ferterm-no-such-program.exe"), "{why}");
+    assert_eq!(times(&pane, "marker-two"), 1);
+    assert!(!pane.has_ended());
+    close(pane);
+}
+
+#[test]
+fn what_a_pane_that_is_kept_says_names_the_code_in_the_way_windows_gives_it() {
+    assert_eq!(
+        super::ended(false, Some(3)),
+        "[Process exited with code 3. Press Enter to restart.]"
+    );
+    assert_eq!(
+        super::ended(false, Some(0xC000_013A)),
+        "[Process exited with code 0xC000013A. Press Enter to restart.]"
+    );
+    assert_eq!(
+        super::ended(true, Some(255)),
+        "[Connection closed with code 255. Press any key to reconnect.]"
+    );
+    assert_eq!(
+        super::ended(false, None),
+        "[Process exited. Press Enter to restart.]"
+    );
+}
