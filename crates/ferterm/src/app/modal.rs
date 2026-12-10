@@ -43,7 +43,7 @@ pub use self::choosing::Choosing;
 pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
-use crate::profiles::{Profile, Ssh};
+use crate::profiles::{Profile, Run};
 
 /// Something that has the keyboard to itself, over the pane with the focus.
 ///
@@ -93,7 +93,8 @@ pub enum Outcome {
     Play(PathBuf),
     /// Take the modal down and then open a tab that runs this profile.
     Launch(Box<Profile>),
-    /// Take the modal down and then open a tab that connects here, with the
-    /// profile that connections made of what is typed have.
-    Connect(Ssh),
+    /// Take the modal down and then open a tab that connects here, by SSH,
+    /// by Telnet or to a serial port, with the profile that connections made
+    /// of what is typed have.
+    Connect(Run),
 }

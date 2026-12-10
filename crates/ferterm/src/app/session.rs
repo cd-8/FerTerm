@@ -978,9 +978,9 @@ impl Session {
                 self.modal = None;
                 self.launch(&profile);
             }
-            modal::Outcome::Connect(ssh) => {
+            modal::Outcome::Connect(run) => {
                 self.modal = None;
-                let profile = self.catalog.connect(ssh);
+                let profile = self.catalog.connect(run);
                 self.launch(&profile);
             }
         }

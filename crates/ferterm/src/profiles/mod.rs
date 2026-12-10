@@ -11,23 +11,36 @@
 //! - a connection typed into the list, `user@host:port`, which is a profile
 //!   made on the spot.
 //!
-//! What a profile runs is a program, or an SSH connection. A connection is
-//! the system's `ssh` run as a program with the arguments that the profile
-//! comes to ([`Ssh::command_line`]): there is no SSH client in FerTerm, and
-//! so no keys, passwords or host keys of its own either. Serial ports and
-//! Telnet have a place in [`Run`], and a pane does not tell them apart from
-//! a program either; nothing is added for them yet.
+//! What a profile runs is a program, an SSH connection, a Telnet connection
+//! or a serial port. An SSH connection is the system's `ssh` run as a
+//! program with the arguments that the profile comes to
+//! ([`Ssh::command_line`]): there is no SSH client in FerTerm, and so no
+//! keys, passwords or host keys of its own either. A Telnet connection and a
+//! serial port are not programs, and have the shape of one for a pane all the
+//! same: what is typed goes to them and what they send is shown. A pane
+//! does not tell the four apart, except for the few things that only a
+//! program has, and the conversions that only a serial port has.
+//!
+//! This file and the two that describe a connection, `telnet` and `serial`,
+//! use the `serial` module's settings and newline conversions as plain
+//! values, so that a profile says what a port is opened with in the words
+//! that the port takes. That is all they use of it: nothing here opens a
+//! port or makes a connection, and `app` does both.
 //!
 //! Its parts, by what each one knows:
 //!
 //! - `ssh`: a connection, and the arguments of `ssh` that make it.
-//! - `quick`: what is typed as a place to connect to.
+//! - `telnet`: where a Telnet connection goes.
+//! - `serial`: a serial port, and how what goes through it is treated.
+//! - `quick`: what is typed as a place to connect to: SSH, Telnet or a COM
+//!   port.
 //! - `detect`: which shells the machine has. Asks the machine through a
 //!   [`Machine`] and has no other notion of it.
 //! - `windows`: the Windows machine, which the registry, the environment
 //!   and the file system are asked of.
 //! - `catalog`: the profiles there are to choose from, the shells that are
-//!   found among them only once they are asked for.
+//!   found among them only once they are asked for, and the serial ports
+//!   that are there whenever the list is.
 //!
 //! This file is the profile itself. Nothing here starts a process or knows
 //! of a terminal: `app` makes of a profile what it runs.
@@ -35,7 +48,9 @@
 mod catalog;
 mod detect;
 mod quick;
+mod serial;
 mod ssh;
+mod telnet;
 #[cfg(windows)]
 mod windows;
 
@@ -45,9 +60,11 @@ use std::time::Duration;
 
 pub use self::catalog::{Catalog, Detect};
 pub use self::quick::parse as quick_connect;
+pub use self::serial::Serial;
 pub use self::ssh::Ssh;
+pub use self::telnet::Telnet;
 #[cfg(windows)]
-pub use self::windows::{detect, ssh_program};
+pub use self::windows::{detect, serial_ports, ssh_program};
 
 /// A tab colour or any other: red, green and blue.
 pub type Rgb = [u8; 3];
@@ -83,9 +100,9 @@ pub struct Profile {
 
 /// What a profile runs.
 ///
-/// A connection is a program with the arguments that make it: one more kind
-/// of what runs is one more variant, and `Profile::describe` and
-/// `Run::invocation` are where a variant is told.
+/// One more kind of what runs is one more variant, and `Run::invocation`,
+/// `Run::is_connection`, `Run::target` and `Profile::describe` are where a
+/// variant is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Run {
     /// A program, by its path or by a name to be searched for, with its
@@ -96,6 +113,10 @@ pub enum Run {
     },
     /// A connection that the system's `ssh` makes.
     Ssh(Ssh),
+    /// A Telnet connection, made by FerTerm itself.
+    Telnet(Telnet),
+    /// A serial port, opened by FerTerm itself.
+    Serial(Serial),
 }
 
 /// What to run: a program and its arguments.
@@ -106,26 +127,52 @@ pub struct Invocation {
 }
 
 impl Run {
-    /// What starts it. For a connection that is `ssh`, where the machine
-    /// has it, with the arguments of the connection.
-    pub fn invocation(&self) -> Invocation {
+    /// What starts it, if it is started as a program: for a program that is
+    /// itself, and for an SSH connection `ssh`, where the machine has it,
+    /// with the arguments of the connection. A Telnet connection and a
+    /// serial port are not started as programs, and have none.
+    pub fn invocation(&self) -> Option<Invocation> {
         match self {
-            Run::Program { program, args } => Invocation {
+            Run::Program { program, args } => Some(Invocation {
                 program: program.clone(),
                 args: args.clone(),
-            },
-            Run::Ssh(ssh) => Invocation {
+            }),
+            Run::Ssh(ssh) => Some(Invocation {
                 program: ssh_program(),
                 args: ssh.command_line(),
-            },
+            }),
+            Run::Telnet(_) | Run::Serial(_) => None,
+        }
+    }
+
+    /// What to call what is started, for the user to be told that it
+    /// cannot be: the program, or where the connection goes.
+    pub fn starts(&self) -> OsString {
+        match (self.invocation(), self) {
+            (Some(invocation), _) => invocation.program,
+            (None, Run::Telnet(telnet)) => telnet.target().into(),
+            (None, Run::Serial(serial)) => serial.target().into(),
+            (None, _) => OsString::new(),
         }
     }
 
     /// Whether it is a connection to somewhere, which ends when the
     /// connection does, and not a program that its user closes. A
     /// connection that has dropped is one to make again, and any key does.
+    /// A serial port is one too: the cable can be pulled.
     pub fn is_connection(&self) -> bool {
-        matches!(self, Run::Ssh(_))
+        !matches!(self, Run::Program { .. })
+    }
+
+    /// Where it goes, as a person reads it: `me@host:22`, `host:23`,
+    /// `COM3`; for a program, its path.
+    pub fn target(&self) -> String {
+        match self {
+            Run::Program { program, .. } => program.to_string_lossy().into_owned(),
+            Run::Ssh(ssh) => ssh.target(),
+            Run::Telnet(telnet) => telnet.target(),
+            Run::Serial(serial) => serial.target().to_owned(),
+        }
     }
 }
 
@@ -155,15 +202,21 @@ impl Profile {
 
     /// The connection that `ssh` is to make, called after where it goes.
     pub fn connecting(ssh: Ssh) -> Profile {
+        Profile::connection(Run::Ssh(ssh))
+    }
+
+    /// The connection that `run` is, called after where it goes: that of
+    /// `ssh`, a Telnet connection or a serial port.
+    pub fn connection(run: Run) -> Profile {
         Profile {
-            name: ssh.target(),
-            ..Profile::running(Run::Ssh(ssh))
+            name: run.target(),
+            ..Profile::running(run)
         }
     }
 
-    /// What it runs, in a line for a list: for a connection, `ssh` and
-    /// where it goes, as `ssh me@host:22`, and for a program, its path and
-    /// its arguments.
+    /// What it runs, in a line for a list: for a connection, what makes it
+    /// and where it goes, as `ssh me@host:22`, `telnet host:23` and `serial
+    /// COM3 115200 8N1`, and for a program, its path and its arguments.
     pub fn describe(&self) -> String {
         match &self.run {
             Run::Program { program, args } => {
@@ -172,6 +225,8 @@ impl Profile {
                 words.join(" ")
             }
             Run::Ssh(ssh) => format!("ssh {}", ssh.target()),
+            Run::Telnet(telnet) => format!("telnet {}", telnet.target()),
+            Run::Serial(serial) => format!("serial {}", serial.line()),
         }
     }
 }
@@ -186,7 +241,8 @@ pub enum OnExit {
     Keep,
     /// A program that ended well, with the code 0, closes the pane, and
     /// one that did not keeps it. A connection keeps it whatever the code,
-    /// so that one that has dropped can be made again.
+    /// so that one that has dropped can be made again: that goes for an
+    /// SSH connection, a Telnet connection and a serial port.
     #[default]
     Auto,
     /// The program is started again at once, as if the key that `Keep`
@@ -328,7 +384,7 @@ mod tests {
     #[test]
     fn a_program_runs_as_it_was_given() {
         let profile = Profile::program("cmd.exe", vec!["/k".into(), "ver".into()]);
-        let run = profile.run.invocation();
+        let run = profile.run.invocation().unwrap();
         assert_eq!(run.program, "cmd.exe");
         assert_eq!(run.args, ["/k", "ver"]);
     }
@@ -339,12 +395,63 @@ mod tests {
             port: Some(2222),
             ..Ssh::to("host")
         };
-        let command = Run::Ssh(ssh.clone()).invocation();
+        let command = Run::Ssh(ssh.clone()).invocation().unwrap();
         let program = command.program.to_string_lossy().to_lowercase();
         assert!(
             program == "ssh" || program.ends_with("ssh.exe"),
             "{program}"
         );
         assert_eq!(command.args, ssh.command_line());
+    }
+
+    fn telnet() -> Run {
+        Run::Telnet(Telnet {
+            port: 2323,
+            ..Telnet::to("example.org")
+        })
+    }
+
+    fn serial() -> Run {
+        Run::Serial(Serial::on("COM3"))
+    }
+
+    #[test]
+    fn a_telnet_connection_and_a_serial_port_are_connections_and_a_program_is_not() {
+        assert!(!program().is_connection());
+        for run in [connection(), telnet(), serial()] {
+            assert!(run.is_connection(), "{run:?}");
+        }
+    }
+
+    #[test]
+    fn a_telnet_connection_and_a_serial_port_are_no_programs_to_start() {
+        assert_eq!(telnet().invocation(), None);
+        assert_eq!(serial().invocation(), None);
+        assert_eq!(telnet().starts(), "example.org:2323");
+        assert_eq!(serial().starts(), "COM3");
+        assert_eq!(program().starts(), "cmd.exe");
+    }
+
+    #[test]
+    fn a_telnet_connection_and_a_serial_port_are_described_by_where_they_go() {
+        assert_eq!(Profile::running(telnet()).describe(), "telnet example.org:2323");
+        assert_eq!(Profile::running(serial()).describe(), "serial COM3 115200 8N1");
+    }
+
+    #[test]
+    fn a_connection_is_called_after_where_it_goes() {
+        assert_eq!(Profile::connection(telnet()).name, "example.org:2323");
+        assert_eq!(Profile::connection(serial()).name, "COM3");
+        assert_eq!(Profile::connection(connection()).name, "host");
+        assert_eq!(Profile::connection(telnet()).on_exit, OnExit::Auto);
+    }
+
+    #[test]
+    fn under_auto_a_telnet_connection_and_a_serial_port_are_kept_whatever_the_code() {
+        for run in [telnet(), serial()] {
+            for code in [Some(0), Some(1), None] {
+                assert_eq!(OnExit::Auto.then(&run, code, LONG), Then::Keep);
+            }
+        }
     }
 }

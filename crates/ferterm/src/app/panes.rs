@@ -339,7 +339,7 @@ pub(super) mod tests {
                     started.borrow_mut().push(profile.clone());
                     let pane = Pane::launch(id, profile, size, SCROLLBACK, wake);
                     pane.map_err(|error| {
-                        let program = profile.run.invocation().program;
+                        let program = profile.run.starts();
                         format!("cannot start {}: {error}", program.to_string_lossy())
                     })
                 }
