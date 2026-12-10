@@ -169,6 +169,10 @@ pub enum Command {
     /// typing and run it.
     Palette,
 
+    /// Open the config file in the user's editor, making it from the
+    /// example first if there is none.
+    OpenSettings,
+
     /// Close every tab and exit.
     Quit,
 }
@@ -263,6 +267,7 @@ command_names! {
     "new_window"            => NewWindow,
 
     "command_palette"       => Palette,
+    "open_settings"         => OpenSettings,
 
     "quit"                  => Quit,
 }
@@ -354,6 +359,7 @@ impl Command {
             NewWindow => "Open another window of the program",
 
             Palette => "List every command, to find one by typing and run it",
+            OpenSettings => "Open the config file in your editor",
 
             Quit => "Close every tab and exit",
         }
@@ -490,6 +496,7 @@ mod tests {
                 "toggle_fullscreen",
                 "new_window",
                 "command_palette",
+                "open_settings",
                 "quit",
             ]
         );

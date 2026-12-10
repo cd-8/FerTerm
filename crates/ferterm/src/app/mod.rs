@@ -439,7 +439,7 @@ impl ApplicationHandler<Wake> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(ui) = &mut self.ui {
-            ui.settle(event_loop);
+            ui.settle(event_loop, &self.setup);
         }
     }
 }
@@ -700,9 +700,14 @@ impl Ui {
     }
 
     /// Does what commands asked of the window since the last time.
-    fn do_window_requests(&mut self) {
+    fn do_window_requests(&mut self, setup: &Setup) {
         for request in self.session.take_window_requests() {
             match request {
+                WindowRequest::OpenSettings => {
+                    if let Err(said) = setup.open_file() {
+                        self.session.notify(vec![said]);
+                    }
+                }
                 WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
                 WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
                 WindowRequest::NewWindow => {
@@ -750,7 +755,7 @@ impl Ui {
     /// it arrives. However much is queued, and in however many panes, the
     /// key presses that came in meanwhile are handled between two slices,
     /// so Ctrl+C is never stuck behind the flood it is meant to stop.
-    fn settle(&mut self, event_loop: &ActiveEventLoop) {
+    fn settle(&mut self, event_loop: &ActiveEventLoop, setup: &Setup) {
         self.apply_output();
         if self.session.is_over() {
             self.view.hide();
@@ -760,7 +765,7 @@ impl Ui {
 
         // The window follows the session: its font size, which changes the
         // grid, its title, its tabs and its mode.
-        self.do_window_requests();
+        self.do_window_requests(setup);
         self.view.set_font_px(self.session.font_px());
         self.fit_panes();
         self.view.set_title(self.session.title());

@@ -571,7 +571,7 @@ fn the_selection_moves_by_an_entry_a_page_or_to_an_end_and_the_list_scrolls_with
     press(&mut choosing, Key::End);
     let names = names(&mut choosing, &terminal);
     assert_eq!(names.len(), 10);
-    assert_eq!(names[8..], ["command_palette", "quit"]);
+    assert_eq!(names[8..], ["open_settings", "quit"]);
 }
 
 #[test]

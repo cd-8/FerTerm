@@ -45,6 +45,7 @@
 mod chrome;
 mod document;
 pub mod edit;
+mod file;
 mod layout;
 mod path;
 mod read;
@@ -56,6 +57,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+pub use file::{create_from_example, reload, write_color_scheme};
 pub use path::{default_path, default_recordings_dir};
 // For the parts of the program that remember something between runs, which
 // there are none of yet.

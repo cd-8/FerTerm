@@ -381,6 +381,7 @@ impl Session {
             Command::ToggleAlwaysOnTop => self.ask_window(WindowRequest::ToggleAlwaysOnTop),
             Command::ToggleFullscreen => self.ask_window(WindowRequest::ToggleFullscreen),
             Command::NewWindow => self.ask_window(WindowRequest::NewWindow),
+            Command::OpenSettings => self.ask_window(WindowRequest::OpenSettings),
 
             Command::Quit => self.quit = true,
         }

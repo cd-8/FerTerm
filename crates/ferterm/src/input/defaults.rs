@@ -69,6 +69,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // has no keys: it is wanted once, and the palette has it.
     (ANY,    "f11",              "toggle_fullscreen"),
     (ANY,    "ctrl+shift+n",     "new_window"),
+    // The settings, on the chord that editors and browsers have for them.
+    // A comma is nothing to a shell, so the keys take nothing from it.
+    (ANY,    "ctrl+,",           "open_settings"),
 
     // Modes.
     (NORMAL, "i",                "enter_insert"),
@@ -248,6 +251,7 @@ mod tests {
     const WINDOW: &[(&str, Command)] = &[
         ("f11", Command::ToggleFullscreen),
         ("ctrl+shift+n", Command::NewWindow),
+        ("ctrl+,", Command::OpenSettings),
     ];
 
     /// Types a key sequence and returns the outcome of its last press, having
@@ -355,6 +359,7 @@ mod tests {
             ),
             (KeyPress::new(Key::F(11), Mods::empty()), WINDOW[0].1),
             (KeyPress::new(Key::Char('N'), ctrl_shift), WINDOW[1].1),
+            (KeyPress::new(Key::Char(','), Mods::CTRL), WINDOW[2].1),
             (
                 KeyPress::new(Key::Char('R'), ctrl_shift),
                 Command::ToggleRecording,
@@ -436,7 +441,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 23);
+        assert_eq!(taken.len(), 24);
 
         let named = [
             Key::Enter,
@@ -476,7 +481,7 @@ mod tests {
         // Each chord is met once per state of Shift where Shift is dropped
         // (the letters, `=`, `-`, `0`) and once where it is kept (space, and
         // F11, which Shift does not change).
-        assert_eq!(commands, 21 * 2 + 1 + 1);
+        assert_eq!(commands, 22 * 2 + 1 + 1);
     }
 
     #[test]

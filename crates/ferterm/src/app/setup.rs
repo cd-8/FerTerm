@@ -20,6 +20,7 @@ use super::window::{Options as WindowOptions, Side};
 use crate::config::{self, Binding, Colors, Dock, Scheme, Settings, Warning};
 use crate::hotkey::Hotkey;
 use crate::input::{KeyPress, Keymap};
+use crate::open;
 use crate::pty::Shell;
 use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
 
@@ -136,6 +137,37 @@ impl Setup {
         let message = format!("{why}; the platform's shell is run instead");
         self.warnings.push(warning(SHELL_PROGRAM, message));
         Ok(Shell::platform_default())
+    }
+
+    /// The config file the settings are from, or would be: the one the
+    /// command line names, or else the platform's place for it. `None` where
+    /// the command line names none and the platform has no place for one.
+    /// The file may not be there.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// Opens the config file in the user's editor, after making it from the
+    /// example, with its folder, if there is none: what the user has to
+    /// change is in front of them with what each setting takes.
+    ///
+    /// Nothing waits for the editor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no place for a config
+    /// file, it cannot be made, or no editor can be started.
+    pub fn open_file(&self) -> Result<(), String> {
+        let Some(file) = self.file() else {
+            return Err(
+                "this platform has no place for a config file: start the program \
+                        with --config and a file to have one"
+                    .to_owned(),
+            );
+        };
+        config::create_from_example(file)
+            .map_err(|error| format!("cannot make {}: {error}", file.display()))?;
+        open::config_file(file).map_err(|error| format!("cannot open {}: {error}", file.display()))
     }
 
     /// The grid a new window is sized for, in cells.
@@ -791,6 +823,76 @@ mod tests {
         assert_eq!(setup.problems(), [about, none]);
         assert_eq!(setup.grid(), Size::new(100, 30));
         assert_eq!(setup.theme(), scheme_theme(schemes::DEFAULT));
+    }
+
+    // The file that is opened.
+
+    #[test]
+    fn the_file_is_made_from_the_example_and_handed_to_the_editor() {
+        let file = TempFile::missing("opened-made");
+        let setup = Setup::read(Args::default(), || Some(file.0.clone()));
+        assert_eq!(setup.file(), Some(file.0.as_path()));
+        assert!(!file.0.exists());
+        setup.open_file().unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), EXAMPLE);
+        assert_eq!(open::opened_files(), [file.0.clone()]);
+    }
+
+    #[test]
+    fn a_file_that_is_there_is_handed_to_the_editor_as_it_is() {
+        let file = TempFile::holding("opened-there", "[font]\nsize = 20\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let setup = Setup::read(args, no_default);
+        setup.open_file().unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), "[font]\nsize = 20\n");
+        assert_eq!(open::opened_files(), [file.0.clone()]);
+    }
+
+    #[test]
+    fn the_folder_of_the_file_is_made_with_it() {
+        let file = TempFile::missing("opened-folder");
+        let folder = file.0.with_extension("");
+        let in_it = folder.join("ferterm").join("config.toml");
+        let setup = Setup::read(Args::default(), || Some(in_it.clone()));
+        setup.open_file().unwrap();
+        assert_eq!(fs::read_to_string(&in_it).unwrap(), EXAMPLE);
+        assert_eq!(open::opened_files(), [in_it.clone()]);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn there_is_nothing_to_open_where_there_is_no_place_for_the_file() {
+        let setup = without_a_file();
+        assert_eq!(setup.file(), None);
+        let said = setup.open_file().unwrap_err();
+        assert!(said.contains("no place for a config file"), "{said}");
+        assert_eq!(open::opened_files(), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn an_editor_that_cannot_be_started_is_a_message_for_the_user() {
+        let file = TempFile::missing("opened-failing");
+        let setup = Setup::read(Args::default(), || Some(file.0.clone()));
+        open::fail_next();
+        let said = setup.open_file().unwrap_err();
+        assert!(said.starts_with("cannot open "), "{said}");
+        assert!(said.contains(&file.0.display().to_string()), "{said}");
+        // The file is there for the editor the user opens it with.
+        assert!(file.0.exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_made_is_a_message_for_the_user() {
+        let file = TempFile::holding("opened-in-the-way", "");
+        // A file where the folder is to be.
+        let below = file.0.join("config.toml");
+        let setup = Setup::read(Args::default(), || Some(below.clone()));
+        let said = setup.open_file().unwrap_err();
+        assert!(said.starts_with("cannot make "), "{said}");
+        assert_eq!(open::opened_files(), [] as [PathBuf; 0]);
     }
 
     // The example file.

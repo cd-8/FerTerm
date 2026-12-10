@@ -242,7 +242,7 @@ scheme = "Tabby Default"
 #   new_tab next_tab previous_tab close_tab
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
-#   command_palette
+#   command_palette open_settings
 #   quit
 #
 # command_palette lists them all, each with what it does and the keys it has
@@ -288,6 +288,15 @@ scheme = "Tabby Default"
 # new_window starts FerTerm again, with the config file this one was
 # started with, in a window of its own that does not depend on this one: it
 # goes on when this one is closed. It is on ctrl+shift+n in every mode.
+#
+# open_settings opens this file in your editor, and makes it from this
+# example first, with its folder, if there is none. The editor is the
+# program that the system has set up for files called .toml, and Notepad
+# where there is none. It is on ctrl+, in every mode. FerTerm reads the
+# file again each time it is saved. The colours, the font, the window and
+# the key bindings are applied at once; the shell and the scrollback are
+# what the panes opened from then on start with. A file that is not valid
+# TOML is not applied at all, and the window says so until it is put right.
 #
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the
