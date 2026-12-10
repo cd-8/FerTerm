@@ -129,6 +129,13 @@ on_exit = "auto"
 # OpenSSH. Its keys, its agent and its known_hosts file are those it has at
 # any prompt, and FerTerm keeps no password.
 #
+# On the command line, `--profile <name>` opens the first tab with the
+# profile of that name in place of `profile` above, and `--cwd <folder>`
+# starts the first pane in that folder, whatever the profile says. A name
+# that nothing has, or a folder that is not one, is told in a notice and
+# ignored. `--cwd` is what the "Open in FerTerm" entry of the folder menu of
+# Explorer gives the folder it was used on.
+#
 # Each profile is a [[profiles]] table. There are none by default, so the
 # keys are shown here as comments, in two profiles that use every key
 # between them: one that runs a program, and one that makes a connection. A
@@ -347,7 +354,9 @@ bright_white = "#F2F2F2"    # 15
 # keyboard is in and start a shell in the new half, which is the one on
 # that side. They are on ctrl+shift+h, j, k and l in every mode. The new
 # half starts what the pane runs, which is its profile, in the directory
-# the pane was started in. A file that says split_horizontal or
+# that pane is in: the one its shell says it is in (a shell that writes
+# OSC 7 or OSC 9;9 in its prompt does, as PowerShell can be set up to), and
+# else the one the pane was started in. A file that says split_horizontal or
 # split_vertical, as split_down and split_right were called before, is read
 # as it was meant.
 #
@@ -379,8 +388,8 @@ bright_white = "#F2F2F2"    # 15
 # choose_profile is on ctrl+shift+t and on ctrl+shift+e in every mode.
 #
 # duplicate_tab opens a tab with the profile of the pane the keyboard is
-# in, in the directory that pane was started in. It is on ctrl+shift+d in
-# every mode. A pane that plays a recording has no profile, and its
+# in, in the directory that pane is in, as a split has it. It is on
+# ctrl+shift+d in every mode. A pane that plays a recording has no profile, and its
 # duplicate has the shell that new tabs have.
 #
 # restart_pane starts the program of the pane the keyboard is in again, in

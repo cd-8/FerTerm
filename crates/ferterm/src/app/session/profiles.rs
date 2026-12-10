@@ -1,9 +1,11 @@
 //! Profiles as the session has them: what opens a tab or a pane with one,
 //! and what the commands that go by profiles do.
 //!
-//! A pane that was started from a profile remembers it, with the directory
-//! it was started in ([`Pane::profile_here`](super::Pane::profile_here)).
-//! What a new pane starts with follows from that:
+//! A pane that was started from a profile remembers it, and knows the
+//! directory it is in, which is the one its program says if it says one and
+//! the one it was started in otherwise
+//! ([`Pane::profile_here`](super::Pane::profile_here)). What a new pane
+//! starts with follows from that:
 //!
 //! - A split starts the profile of the pane it divides, in the directory
 //!   that pane is in, so that a shell in a project stays in the project

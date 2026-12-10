@@ -72,7 +72,7 @@ impl Machine for ThisMachine {
 
     fn registry_text(&self, hive: Hive, key: &str, value: Option<&str>) -> Option<String> {
         let key = Key::open(hive, key)?;
-        let value: Option<Vec<u16>> = value.map(|name| wide(name));
+        let value: Option<Vec<u16>> = value.map(wide);
         let name = value.as_ref().map_or(ptr::null(), |name| name.as_ptr());
         let (mut kind, mut bytes) = (0, 0);
         // SAFETY: the key is open, `name` is null or ends in a NUL, and a

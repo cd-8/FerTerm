@@ -134,7 +134,7 @@ use self::setup::Setup;
 use self::window::{Request, View};
 use crate::command::Command;
 use crate::hotkey;
-use crate::profiles::{self, Profile};
+use crate::profiles::Profile;
 
 /// How long shell output is applied before other events get their turn.
 const SLICE: Duration = Duration::from_millis(4);
@@ -857,6 +857,7 @@ mod tests {
     };
     use super::recordings::tests::TempDir;
     use super::*;
+    use crate::profiles;
     use crate::pty::Shell;
 
     /// The grid the first shells of these tests are started for.

@@ -1,7 +1,8 @@
 //! Tests of reading the profiles and the `[shell]` keys about them.
 
 use super::*;
-use crate::config::{Connection, Kind, OnExit, Place, Profile, Shell};
+use crate::config::profile::{Connection, Place};
+use crate::config::{Kind, OnExit, Profile, Shell};
 
 /// The settings of a text that must read without a warning.
 fn settings(text: &str) -> Settings {
@@ -483,10 +484,14 @@ fn a_profile_is_the_same_wherever_in_the_file_it_is() {
     let moved = profiles("\n\n\n[[profiles]]\nname = \"a\"\nprogram = \"x\"\n");
     assert_ne!(one[0].place.0, moved[0].place.0);
     assert_eq!(one, moved);
-    let mut other = Settings::default();
-    other.profiles = one;
-    let mut again = Settings::default();
-    again.profiles = moved;
+    let other = Settings {
+        profiles: one,
+        ..Settings::default()
+    };
+    let again = Settings {
+        profiles: moved,
+        ..Settings::default()
+    };
     assert_eq!(other, again);
 }
 

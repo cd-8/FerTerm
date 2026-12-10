@@ -210,11 +210,18 @@ impl Pane {
         self.profile = Some(profile);
     }
 
-    /// The directory the pane was started in, if the profile it was started
-    /// from has one. It is kept here and not read from the profile, as a
-    /// pane that knows where its shell is will come to say another one.
+    /// The directory that the program of the pane is in, as far as is
+    /// known: the one it said it is in, by OSC 7 or OSC 9;9, if that is a
+    /// folder of this machine; otherwise the one the pane was started in, if
+    /// the profile it was started from has one.
+    ///
+    /// What a program says is not trusted: a path that is not a folder is
+    /// not a place to start another program in, and a shell in WSL says a
+    /// path that is its own and not this machine's.
     pub fn working_directory(&self) -> Option<PathBuf> {
-        self.directory.clone()
+        let said = self.terminal().working_directory();
+        let said = said.and_then(local_path).filter(|path| path.is_dir());
+        said.or_else(|| self.directory.clone())
     }
 
     /// The profile the pane was started from, as a pane that is made from
@@ -360,10 +367,10 @@ impl Pane {
                     .profile
                     .as_ref()
                     .is_some_and(|profile| profile.run.is_connection());
-                if connection || key == Key::Enter {
-                    if let Err(why) = self.restart() {
-                        self.news.push(why);
-                    }
+                if (connection || key == Key::Enter)
+                    && let Err(why) = self.restart()
+                {
+                    self.news.push(why);
                 }
             }
             Kind::Live(live) => {
@@ -597,6 +604,20 @@ impl Pane {
         let live = Live::around(pty, reader, terminal, thread_name(id), &wake)?;
         Ok(Pane::of(id, Kind::Live(Box::new(live)), wake))
     }
+}
+
+/// The path of this machine that a directory that a program said it is in
+/// is, if it is one.
+///
+/// What OSC 7 gives of `file:///C:/Users/me` is `/C:/Users/me`, which is
+/// `C:/Users/me`; what OSC 9;9 gives is the path as it is written. A path
+/// that has no drive, or is not a whole path, as `/home/me` of a shell in
+/// WSL, is none that this machine has.
+fn local_path(said: &str) -> Option<PathBuf> {
+    let bytes = said.as_bytes();
+    let drive = matches!(bytes, [b'/', letter, b':', ..] if letter.is_ascii_alphabetic());
+    let path = PathBuf::from(if drive { &said[1..] } else { said });
+    path.is_absolute().then_some(path)
 }
 
 /// What a pane that is kept says: that the program ended, with what code

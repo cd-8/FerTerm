@@ -2,6 +2,7 @@
 //! program has ended, and what starting that program again leaves.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
 use ferterm_core::{Key, Mods, Size};
@@ -317,4 +318,83 @@ fn what_a_pane_that_is_kept_says_names_the_code_in_the_way_windows_gives_it() {
         super::ended(false, None),
         "[Process exited. Press Enter to restart.]"
     );
+}
+
+// The directory.
+
+#[test]
+fn a_path_that_a_program_says_is_a_path_of_this_machine_or_it_is_none() {
+    use super::local_path;
+    use std::path::PathBuf;
+    // OSC 7 has the path of a URL, with a slash before the drive.
+    assert_eq!(
+        local_path("/C:/Users/me"),
+        Some(PathBuf::from("C:/Users/me"))
+    );
+    assert_eq!(local_path("/c:/"), Some(PathBuf::from("c:/")));
+    // OSC 9;9 has it as it is.
+    assert_eq!(
+        local_path(r"C:\Users\me"),
+        Some(PathBuf::from(r"C:\Users\me"))
+    );
+    assert_eq!(
+        local_path(r"\\server\share\dir"),
+        Some(PathBuf::from(r"\\server\share\dir"))
+    );
+    // A shell in WSL, a path that is not whole, and nothing.
+    for said in ["/home/me", "/", "relative/dir", "C:", "C:dir", ""] {
+        assert_eq!(local_path(said), None, "{said:?}");
+    }
+}
+
+#[test]
+fn a_pane_is_where_its_program_says_it_is_if_that_is_a_folder_and_else_where_it_started() {
+    let kept = "[Process exited. Press Enter to restart.]";
+    let started_in = std::env::temp_dir();
+    let profile = Profile {
+        directory: Some(started_in.clone()),
+        ..cmd(&[], OnExit::Keep)
+    };
+    let (mut pane, script, wakes) = scripted(SIZE);
+    pane.profile = Some(profile);
+    pane.directory = Some(started_in.clone());
+    assert_eq!(pane.working_directory(), Some(started_in.clone()));
+
+    // By OSC 7, which the shells of Unix and PowerShell prompts write.
+    feed(
+        &mut pane,
+        &script,
+        &wakes,
+        b"\x1b]7;file://pc/C:/Windows\x07",
+    );
+    assert_eq!(pane.working_directory(), Some(PathBuf::from("C:/Windows")));
+    // By OSC 9;9, in the quotes that some prompts put it in.
+    feed(
+        &mut pane,
+        &script,
+        &wakes,
+        b"\x1b]9;9;\"C:\\Windows\\System32\"\x07",
+    );
+    assert_eq!(
+        pane.working_directory(),
+        Some(PathBuf::from(r"C:\Windows\System32"))
+    );
+    // And what a pane made from this one is started in.
+    let here = pane.profile_here().unwrap();
+    assert_eq!(here.directory, Some(PathBuf::from(r"C:\Windows\System32")));
+
+    // A folder that is not there, and a path of another system, are not
+    // places to start a program in.
+    feed(
+        &mut pane,
+        &script,
+        &wakes,
+        b"\x1b]7;file://pc/C:/ferterm-no-such-folder\x07",
+    );
+    assert_eq!(pane.working_directory(), Some(started_in.clone()));
+    feed(&mut pane, &script, &wakes, b"\x1b]7;file://pc/home/me\x07");
+    assert_eq!(pane.working_directory(), Some(started_in));
+    drop(script);
+    wait_for_line(&mut pane, &wakes, kept, 1);
+    close(pane);
 }

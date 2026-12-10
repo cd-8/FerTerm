@@ -44,11 +44,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use self::catalog::{Catalog, Detect};
-pub use self::detect::{Hive, Machine, openssh, shells};
-pub use self::quick::{Quick, parse as quick_connect};
+pub use self::quick::parse as quick_connect;
 pub use self::ssh::Ssh;
 #[cfg(windows)]
-pub use self::windows::{detect, ssh_program, this_machine};
+pub use self::windows::{detect, ssh_program};
 
 /// A tab colour or any other: red, green and blue.
 pub type Rgb = [u8; 3];
