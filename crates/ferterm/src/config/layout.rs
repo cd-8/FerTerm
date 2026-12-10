@@ -34,6 +34,8 @@ pub(super) enum Takes {
     Count(RangeInclusive<i64>, fn(&mut Settings, i64)),
     /// A colour. The function gives the place it is kept.
     Color(fn(&mut Colors) -> &mut Rgb),
+    /// Either `true` or `false`.
+    Switch(fn(&mut Settings, bool)),
 }
 
 impl Takes {
@@ -58,6 +60,7 @@ impl Takes {
                 format!("a whole number from {} to {}", limits.start(), limits.end())
             }
             Takes::Color(_) => "a colour written as \"#RRGGBB\"".to_owned(),
+            Takes::Switch(_) => "true or false".to_owned(),
         }
     }
 }
@@ -77,6 +80,7 @@ pub(super) const ROOT: Keys = &[
     ("shell", Takes::Table(SHELL)),
     ("hints", Takes::Table(HINTS)),
     ("recordings", Takes::Table(RECORDINGS)),
+    ("tabs", Takes::Table(TABS)),
     ("colors", Takes::Table(COLORS)),
     (KEY_BINDINGS, Takes::Table(MODES)),
 ];
@@ -146,6 +150,17 @@ const RECORDINGS: Keys = &[(
         settings.recordings_dir = given(path).map(PathBuf::from);
     }),
 )];
+
+const TABS: Keys = &[
+    (
+        "show_index",
+        Takes::Switch(|settings, shown| settings.tabs.show_index = shown),
+    ),
+    (
+        "close_button",
+        Takes::Switch(|settings, shown| settings.tabs.close_button = shown),
+    ),
+];
 
 const COLORS: Keys = &[
     ("foreground", Takes::Color(|colors| &mut colors.foreground)),
@@ -285,6 +300,9 @@ pub(super) mod tests {
                 "hints.alphabet",
                 "recordings",
                 "recordings.directory",
+                "tabs",
+                "tabs.show_index",
+                "tabs.close_button",
                 "colors",
                 "colors.foreground",
                 "colors.background",
@@ -447,6 +465,7 @@ pub(super) mod tests {
             "a whole number from 0 to 100000"
         );
         assert_eq!(expected("colors.cursor"), "a colour written as \"#RRGGBB\"");
+        assert_eq!(expected("tabs.show_index"), "true or false");
     }
 
     /// The limits are of numbers that the settings can hold.

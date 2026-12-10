@@ -51,7 +51,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 pub use path::{default_path, default_recordings_dir};
-pub use settings::{Binding, Colors, Font, Rgb, Settings, Shell};
+pub use settings::{Binding, Colors, Font, Rgb, Settings, Shell, Tabs};
 pub use warning::Warning;
 
 /// The largest file that is read. A config file with every key set and a

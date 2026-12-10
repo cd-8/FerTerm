@@ -167,6 +167,11 @@ impl Setup {
         named.or_else(config::default_recordings_dir)
     }
 
+    /// What the tabs along the top of the window show.
+    pub fn tabs(&self) -> &config::Tabs {
+        &self.settings.tabs
+    }
+
     /// The colours everything is drawn in.
     pub fn theme(&self) -> Theme {
         theme(&self.settings.colors)

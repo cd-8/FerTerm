@@ -7,7 +7,7 @@ use ferterm_core::Size;
 use super::*;
 use crate::command::{Direction, Motion};
 use crate::config::layout::tests::every_key;
-use crate::config::settings::{Colors, Font, Shell};
+use crate::config::settings::{Colors, Font, Shell, Tabs};
 
 /// The settings of a text that must read without a warning.
 fn settings(text: &str) -> Settings {
@@ -58,7 +58,7 @@ fn a_text_that_sets_nothing_gives_the_defaults() {
         "",
         "\n\n",
         "# only a comment\n",
-        "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[recordings]\n[colors]\n[colors.ansi]\n",
+        "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[recordings]\n[tabs]\n[colors]\n[colors.ansi]\n",
         "[keys]\n[keys.insert]\n[keys.normal]\n[keys.visual]\n",
         "font = {}\nkeys = { normal = {} }\n",
     ];
@@ -90,6 +90,10 @@ alphabet = "aoeuidhtns"
 
 [recordings]
 directory = 'D:\Casts'
+
+[tabs]
+show_index = false
+close_button = false
 
 [colors]
 foreground = "#010203"
@@ -149,6 +153,10 @@ fn every_key_is_applied() {
         },
         hint_alphabet: "aoeuidhtns".to_owned(),
         recordings_dir: Some(PathBuf::from(r"D:\Casts")),
+        tabs: Tabs {
+            show_index: false,
+            close_button: false,
+        },
         colors: Colors {
             foreground: [1, 2, 3],
             background: [4, 5, 6],
@@ -240,6 +248,25 @@ fn the_folder_for_recordings_is_a_path_taken_as_it_is_written() {
         refused("[recordings]\nfolder = 'D:\\Casts'\n"),
         "line 2: recordings.folder: unknown key, ignored; the only one known here is directory"
     );
+}
+
+#[test]
+fn a_tab_setting_is_true_or_false() {
+    let read = settings("[tabs]\nshow_index = false\n");
+    assert!(!read.tabs.show_index && read.tabs.close_button);
+    let read = settings("[tabs]\nclose_button = false\nshow_index = true\n");
+    assert!(read.tabs.show_index && !read.tabs.close_button);
+
+    // Neither a number nor a word is a switch.
+    for (written, found) in [("1", "1"), ("\"true\"", "\"true\""), ("[true]", "an array")] {
+        assert_eq!(
+            refused(&format!("[tabs]\nshow_index = {written}\n")),
+            format!(
+                "line 2: tabs.show_index: expected true or false, found {found}; the default is \
+                 used"
+            )
+        );
+    }
 }
 
 #[test]
@@ -585,7 +612,7 @@ fn a_text_of_nothing_but_mistakes_is_read_like_any_other() {
         [
             format!(
                 "line 1: \"{cut}…\": unknown key, ignored; the known ones here are font, window, \
-                 scrollback, shell, hints, recordings, colors and keys"
+                 scrollback, shell, hints, recordings, tabs, colors and keys"
             ),
             format!(
                 "line 3: keys.normal.q: unknown command \"{}…, the binding is ignored",
@@ -605,7 +632,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("title = \"mine\"\n"),
         [
             "line 1: title: unknown key, ignored; the known ones here are font, window, \
-          scrollback, shell, hints, recordings, colors and keys"
+          scrollback, shell, hints, recordings, tabs, colors and keys"
         ]
     );
     assert_eq!(
@@ -657,7 +684,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("[\"my table\"]\n\"a key\" = 1\n"),
         [
             "line 1: \"my table\": unknown table, ignored; the known ones here are font, \
-          window, scrollback, shell, hints, recordings, colors and keys"
+          window, scrollback, shell, hints, recordings, tabs, colors and keys"
         ]
     );
 }
@@ -805,7 +832,7 @@ fn one_bad_key_among_good_ones_is_the_only_one_not_applied() {
 
 #[test]
 fn every_mistake_gets_its_own_warning_in_the_order_of_the_file() {
-    let text = "[font]\nsize = 200\nweight = \"bold\"\n\n[window]\ncolumns = 3\n\n[tabs]\n\
+    let text = "[font]\nsize = 200\nweight = \"bold\"\n\n[window]\ncolumns = 3\n\n[sidebar]\n\
                 position = \"bottom\"\n\n[colors]\ncursor = \"white\"\n\n[keys.normal]\n\
                 \"g x\" = \"explode\"\n";
     assert_eq!(
@@ -816,8 +843,8 @@ fn every_mistake_gets_its_own_warning_in_the_order_of_the_file() {
              and size",
             "line 6: window.columns: expected a whole number from 20 to 1000, found 3; the \
              default is used",
-            "line 8: tabs: unknown table, ignored; the known ones here are font, window, \
-             scrollback, shell, hints, recordings, colors and keys",
+            "line 8: sidebar: unknown table, ignored; the known ones here are font, window, \
+             scrollback, shell, hints, recordings, tabs, colors and keys",
             "line 12: colors.cursor: expected a colour written as \"#RRGGBB\", found \"white\"; \
              the default is used",
             "line 15: keys.normal.\"g x\": unknown command \"explode\", the binding is ignored",

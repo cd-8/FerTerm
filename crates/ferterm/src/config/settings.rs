@@ -34,6 +34,7 @@ pub struct Settings {
     ///
     /// [`default_recordings_dir`]: super::default_recordings_dir
     pub recordings_dir: Option<PathBuf>,
+    pub tabs: Tabs,
     pub colors: Colors,
     /// The changes to the built-in key bindings, in the order to make them:
     /// every removal comes before any binding, so that a prefix freed by
@@ -52,6 +53,7 @@ impl Default for Settings {
             // The home row, then the row above it, then the row below.
             hint_alphabet: "asdfghjklqwertyuiopzxcvbnm".to_owned(),
             recordings_dir: None,
+            tabs: Tabs::default(),
             colors: Colors::default(),
             keys: Vec::new(),
         }
@@ -100,6 +102,26 @@ pub struct Shell {
     /// The arguments passed to the program, one each. They are for the
     /// platform's default shell too when no program is named.
     pub args: Vec<String>,
+}
+
+/// What the tabs along the top of the window show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tabs {
+    /// Whether each tab shows its number, which is where it stands among
+    /// the tabs counted from one: the number that goes to it with the
+    /// keys that go to a tab by its number.
+    pub show_index: bool,
+    /// Whether the tab under the pointer shows a button to close it.
+    pub close_button: bool,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Tabs {
+            show_index: true,
+            close_button: true,
+        }
+    }
 }
 
 /// An opaque colour: red, green and blue.

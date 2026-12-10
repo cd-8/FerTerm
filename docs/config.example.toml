@@ -72,6 +72,15 @@ alphabet = "asdfghjklqwertyuiopzxcvbnm"
 #                    ~/.local/share/ferterm/recordings when that is not set
 directory = ""
 
+[tabs]
+# Whether each tab shows its number before its title, the number that
+# go_to_tab_1 to go_to_tab_10 go to it by: true or false.
+show_index = true
+# Whether the tab under the pointer shows a button at its right end that
+# closes it: true or false. The tab can be closed by the middle button and
+# by close_tab all the same.
+close_button = true
+
 # Each of these is a colour written as "#RRGGBB": two hexadecimal digits
 # each for red, green and blue.
 [colors]

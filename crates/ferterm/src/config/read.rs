@@ -148,6 +148,7 @@ impl<'a> Reader<'a> {
             (Takes::Color(place), Value::Text(text)) => {
                 *place(&mut self.settings.colors) = color(text).ok_or(item)?;
             }
+            (Takes::Switch(set), Value::Switch(on)) => set(&mut self.settings, *on),
             _ => return Err(item),
         }
         Ok(())
