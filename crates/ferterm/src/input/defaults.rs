@@ -21,7 +21,7 @@ const ANY: &[Mode] = &[Mode::Insert, Mode::Normal, Mode::Visual];
 const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // Insert mode leaves the keyboard to the shell. It takes only chords that
     // no terminal program expects to receive, so in particular not `esc`,
-    // and six that programs do have a use for, further down: the four that
+    // and some that programs do have a use for, further down: the keys that
     // go from pane to pane and the two that open and close a tab.
     (INSERT, "ctrl+shift+space", "enter_normal"),
     (INSERT, "ctrl+shift+c",     "copy"),
@@ -52,6 +52,20 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (ANY,    "alt+j",            "focus_pane_down"),
     (ANY,    "alt+k",            "focus_pane_up"),
     (ANY,    "alt+l",            "focus_pane_right"),
+    // And the next and the previous in reading order, on the brackets that
+    // point that way. On a keyboard where these need AltGr, which is
+    // typing, they are for the user to bind otherwise.
+    (ANY,    "alt+]",            "focus_next_pane"),
+    (ANY,    "alt+[",            "focus_previous_pane"),
+    // The line of the pane on that side moved, with the Shift that the
+    // splits have. Zoom on Enter, as the pane is made as large as it gets.
+    // Typing in all of them at once is on the `i` of input.
+    (ANY,    "alt+shift+h",      "resize_pane_left"),
+    (ANY,    "alt+shift+j",      "resize_pane_down"),
+    (ANY,    "alt+shift+k",      "resize_pane_up"),
+    (ANY,    "alt+shift+l",      "resize_pane_right"),
+    (ANY,    "ctrl+shift+enter", "toggle_pane_zoom"),
+    (ANY,    "ctrl+shift+i",     "toggle_broadcast"),
 
     // Tabs, on the chords that a browser has for them. A shell has a use
     // for both, and more often than for the four above: where a line is
@@ -222,6 +236,22 @@ mod tests {
         ("alt+l", Command::FocusPane(Direction::Right)),
     ];
 
+    /// The chords that go to the next and the previous pane, move the lines
+    /// between panes, zoom a pane and type in all of them, in every mode.
+    const ARRANGING: &[(&str, Command)] = &[
+        ("alt+]", Command::FocusNextPane),
+        ("alt+[", Command::FocusPreviousPane),
+        ("alt+shift+h", Command::ResizePane(Direction::Left)),
+        ("alt+shift+j", Command::ResizePane(Direction::Down)),
+        ("alt+shift+k", Command::ResizePane(Direction::Up)),
+        ("alt+shift+l", Command::ResizePane(Direction::Right)),
+        ("ctrl+shift+enter", Command::TogglePaneZoom),
+        ("ctrl+shift+i", Command::ToggleBroadcast),
+    ];
+
+    /// The commands that have no chord, to be found in the palette.
+    const KEYLESS: &[&str] = &["equalize_panes"];
+
     /// The chords that open a tab, close one and close a pane, in every
     /// mode as well.
     const TABS_AND_CLOSING: &[(&str, Command)] = &[
@@ -283,6 +313,9 @@ mod tests {
     #[test]
     fn every_command_has_a_default_binding() {
         for command in Command::ALL {
+            if KEYLESS.contains(&command.name()) {
+                continue;
+            }
             assert!(
                 BINDINGS.iter().any(|&(_, _, name)| name == command.name()),
                 "nothing is bound to `{}`",
@@ -308,6 +341,14 @@ mod tests {
             (KeyPress::new(Key::Char('j'), Mods::ALT), FOCUS[1].1),
             (KeyPress::new(Key::Char('k'), Mods::ALT), FOCUS[2].1),
             (KeyPress::new(Key::Char('l'), Mods::ALT), FOCUS[3].1),
+            (KeyPress::new(Key::Char(']'), Mods::ALT), ARRANGING[0].1),
+            (KeyPress::new(Key::Char('['), Mods::ALT), ARRANGING[1].1),
+            (KeyPress::new(Key::Char('H'), Mods::ALT), ARRANGING[2].1),
+            (KeyPress::new(Key::Char('J'), Mods::ALT), ARRANGING[3].1),
+            (KeyPress::new(Key::Char('K'), Mods::ALT), ARRANGING[4].1),
+            (KeyPress::new(Key::Char('L'), Mods::ALT), ARRANGING[5].1),
+            (KeyPress::new(Key::Enter, ctrl_shift), ARRANGING[6].1),
+            (KeyPress::new(Key::Char('I'), ctrl_shift), ARRANGING[7].1),
             (KeyPress::new(Key::Char('t'), Mods::CTRL), Command::NewTab),
             (KeyPress::new(Key::Char('w'), Mods::CTRL), Command::CloseTab),
             (
@@ -374,7 +415,7 @@ mod tests {
         );
     }
 
-    /// Every key under every set of modifiers: only the twenty-one chords
+    /// Every key under every set of modifiers: only the twenty-nine chords
     /// are taken.
     #[test]
     fn insert_mode_binds_nothing_else() {
@@ -391,10 +432,11 @@ mod tests {
         .chain(FONT_SIZE)
         .chain(SPLITS)
         .chain(FOCUS)
+        .chain(ARRANGING)
         .chain(TABS_AND_CLOSING)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 21);
+        assert_eq!(taken.len(), 29);
 
         let named = [
             Key::Enter,
@@ -432,8 +474,9 @@ mod tests {
             }
         }
         // Each chord is met once per state of Shift where Shift is dropped
-        // (the letters, `=`, `-`, `0`) and once where it is kept (space).
-        assert_eq!(commands, 20 * 2 + 1);
+        // (the letters, the brackets, `=`, `-`, `0`) and once where it is
+        // kept (space and Enter).
+        assert_eq!(commands, 27 * 2 + 2);
     }
 
     #[test]
@@ -605,7 +648,20 @@ mod tests {
         // under another modifier.
         let others = ["alt+b", "alt+f", "alt+d", "alt+.", "alt+enter", "alt+left"];
         assert_unbound(Mode::Insert, &others);
-        assert_unbound(Mode::Insert, &["alt+shift+h", "ctrl+alt+j", "alt+super+l"]);
+        assert_unbound(Mode::Insert, &["ctrl+alt+j", "alt+super+l"]);
+    }
+
+    /// The panes of a tab are read in turn, resized, zoomed and typed in
+    /// together in any mode, as they are moved between.
+    #[test]
+    fn the_panes_of_a_tab_are_arranged_by_the_same_chords_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, ARRANGING);
+        }
+        // Without Shift or the other modifier these are the shell's: Tab,
+        // the Enter key and the Alt chords that a shell reads as editing.
+        let others = ["ctrl+i", "alt+i", "ctrl+enter", "alt+enter", "alt+n", "alt+p", "ctrl+["];
+        assert_unbound(Mode::Insert, &others);
     }
 
     /// A tab is opened and closed, and a pane closed, from wherever the
