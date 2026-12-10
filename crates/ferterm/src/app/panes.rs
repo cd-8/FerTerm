@@ -92,6 +92,13 @@ impl Panes {
         }
     }
 
+    /// Has `spawn` make every pane to come, in place of the one that makes
+    /// them now. The panes that are open are as they were, with the shells
+    /// they were started with.
+    pub fn set_spawn(&mut self, spawn: Spawn) {
+        self.spawn = spawn;
+    }
+
     /// The id that [`Panes::start`] gives the next pane, for whoever has to
     /// name that pane before it is there. No pane has had it before.
     pub fn next_id(&self) -> PaneId {

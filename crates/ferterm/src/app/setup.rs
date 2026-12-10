@@ -31,6 +31,47 @@ const FONT_FILE: &str = "font.file";
 const SHELL_PROGRAM: &str = "shell.program";
 const GLOBAL_HOTKEY: &str = "window.global_hotkey";
 
+/// What is different in the settings after the config file was read again,
+/// by what each part of the running program is to be told.
+///
+/// A setting that the file leaves as it was is not in it: the part of the
+/// program that it is for is not touched, and keeps what it has made of it.
+/// So a user who has zoomed in with the keys does not lose that by saving
+/// the file with another colour in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The colour scheme, or the colours that are set in place of it.
+    pub colors: bool,
+    /// The font family or the font file: the fonts all text is drawn in.
+    pub fonts: bool,
+    /// The size of the terminals' text that the file asks for.
+    pub font_size: bool,
+    /// The changes to the key bindings.
+    pub keys: bool,
+    /// The keys that the labels of hint mode are made of.
+    pub hint_alphabet: bool,
+    /// The folder that recordings are made in.
+    pub recordings: bool,
+    /// What the window is asked to be: docked, above the others, how much
+    /// of it shows, and whether it goes off the screen with the keyboard.
+    pub window: bool,
+    /// The global hotkey.
+    pub hotkey: bool,
+    /// The program that every pane runs and the arguments it is given: for
+    /// the panes that are opened from then on.
+    pub shell: bool,
+    /// How many lines each pane keeps that have scrolled off its screen:
+    /// for the panes that are opened from then on.
+    pub scrollback: bool,
+}
+
+impl Changes {
+    /// Whether anything is different.
+    pub fn any(&self) -> bool {
+        *self != Changes::default()
+    }
+}
+
 /// The command line and the user's settings, as one account of how the
 /// program is to be set up.
 ///
@@ -168,6 +209,73 @@ impl Setup {
         config::create_from_example(file)
             .map_err(|error| format!("cannot make {}: {error}", file.display()))?;
         open::config_file(file).map_err(|error| format!("cannot open {}: {error}", file.display()))
+    }
+
+    /// Reads the config file again, as it is now that it was saved, and
+    /// keeps what it says in place of the settings. Returns what is
+    /// different, which is for the caller to apply: asking for what changed,
+    /// as [`Setup::fonts`], [`Setup::keymap`] and [`Setup::theme`] give it.
+    ///
+    /// A file that cannot be used at all is not read: it cannot be read, is
+    /// larger than a config file is, is not UTF-8 text or is not TOML, or it
+    /// has gone. The settings stay as they are then, nothing is different,
+    /// and the one warning in [`Setup::problems`] says why. A mistake in one
+    /// setting is a warning as at the start, and the rest of the file
+    /// applies.
+    ///
+    /// What the command line asked for stays what it was: the file cannot
+    /// undo it. Where there is no config file nothing is read.
+    ///
+    /// What was found out about the fonts, the shell and the hotkey at the
+    /// start is still true of them as long as they are the same, and their
+    /// warnings are kept. Ask for the fonts when they have changed, and for
+    /// the keymap, before asking for [`Setup::problems`].
+    pub fn reload(&mut self) -> Changes {
+        let Some(file) = self.file.clone() else {
+            return Changes::default();
+        };
+        let (settings, mut warnings) = match config::reload(&file) {
+            Ok(read) => read,
+            Err(whole) => {
+                self.warnings = self.derived_warnings(|_| true);
+                self.warnings.push(whole);
+                return Changes::default();
+            }
+        };
+        let old = std::mem::replace(&mut self.settings, settings);
+        let new = &self.settings;
+        let changes = Changes {
+            colors: old.colors != new.colors,
+            fonts: (&old.font.family, &old.font.file) != (&new.font.family, &new.font.file),
+            font_size: old.font.size != new.font.size,
+            keys: old.keys != new.keys,
+            hint_alphabet: old.hint_alphabet != new.hint_alphabet,
+            recordings: old.recordings_dir != new.recordings_dir,
+            window: old.window != new.window,
+            hotkey: old.window.global_hotkey != new.window.global_hotkey,
+            shell: old.shell != new.shell,
+            scrollback: old.scrollback != new.scrollback,
+        };
+        let carried = self.derived_warnings(|key| match key {
+            FONT_FAMILY | FONT_FILE => !changes.fonts,
+            SHELL_PROGRAM => !changes.shell,
+            GLOBAL_HOTKEY => !changes.hotkey,
+            _ => false,
+        });
+        warnings.extend(carried);
+        self.warnings = warnings;
+        changes
+    }
+
+    /// The warnings that were made here, from what turned out of the
+    /// settings and not from the file, for the keys that `keep` says to
+    /// keep.
+    fn derived_warnings(&self, keep: impl Fn(&str) -> bool) -> Vec<Warning> {
+        let derived = [FONT_FAMILY, FONT_FILE, SHELL_PROGRAM, GLOBAL_HOTKEY];
+        let kept = |warning: &&Warning| {
+            derived.contains(&warning.key.as_str()) && keep(warning.key.as_str())
+        };
+        self.warnings.iter().filter(kept).cloned().collect()
     }
 
     /// The grid a new window is sized for, in cells.
@@ -1004,6 +1112,329 @@ mod tests {
         assert_eq!(theme.foreground, scheme_theme(dracula).foreground);
         assert_ne!(theme, setup.theme());
         assert_eq!(setup.theme_for(setup.scheme()), setup.theme());
+    }
+
+    // The file read again.
+
+    /// The setup of a program started with `--config` and a file that holds
+    /// `text`, and the file, which is for the test to write again.
+    fn with_file(name: &str, text: &str) -> (Setup, TempFile) {
+        let file = TempFile::holding(name, text);
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        (Setup::read(args, no_default), file)
+    }
+
+    /// What `reload` finds different in the file when it is saved as `text`.
+    fn changed_by(was: &str, text: &str) -> Changes {
+        let (mut setup, file) = with_file("reload", was);
+        fs::write(&file.0, text).unwrap();
+        setup.reload()
+    }
+
+    #[test]
+    fn a_file_that_is_as_it_was_changes_nothing() {
+        let text = "[font]\nsize = 20\n[colors]\nscheme = \"Nord\"\n";
+        let (mut setup, _file) = with_file("reload-same", text);
+        let (theme, warnings) = (setup.theme(), setup.problems());
+        let changes = setup.reload();
+        assert_eq!(changes, Changes::default());
+        assert!(!changes.any());
+        assert_eq!((setup.theme(), setup.problems()), (theme, warnings));
+        // Nor does a file that has only changed its way of saying it.
+        assert!(
+            !changed_by(
+                text,
+                "# new\n[colors]\nscheme = 'nord'\n[font]\nsize = 20.0\n"
+            )
+            .any()
+        );
+    }
+
+    #[test]
+    fn each_setting_that_is_different_is_found_different_and_nothing_else() {
+        let none = Changes::default();
+        let cases = [
+            (
+                "[colors]\nscheme = \"Nord\"",
+                Changes {
+                    colors: true,
+                    ..none
+                },
+            ),
+            (
+                "[colors]\nbackground = \"#101010\"",
+                Changes {
+                    colors: true,
+                    ..none
+                },
+            ),
+            (
+                "[colors.ansi]\nred = \"#ff0000\"",
+                Changes {
+                    colors: true,
+                    ..none
+                },
+            ),
+            (
+                "[font]\nsize = 22",
+                Changes {
+                    font_size: true,
+                    ..none
+                },
+            ),
+            (
+                "[font]\nfamily = \"Times New Roman\"",
+                Changes {
+                    fonts: true,
+                    ..none
+                },
+            ),
+            (
+                "[font]\nfile = \"x.ttf\"",
+                Changes {
+                    fonts: true,
+                    ..none
+                },
+            ),
+            (
+                "[keys.normal]\n\"ctrl+g\" = \"quit\"",
+                Changes { keys: true, ..none },
+            ),
+            (
+                "[hints]\nalphabet = \"jkl\"",
+                Changes {
+                    hint_alphabet: true,
+                    ..none
+                },
+            ),
+            (
+                "[recordings]\ndirectory = \"somewhere\"",
+                Changes {
+                    recordings: true,
+                    ..none
+                },
+            ),
+            (
+                "[window]\nopacity = 0.8",
+                Changes {
+                    window: true,
+                    ..none
+                },
+            ),
+            (
+                "[window]\nalways_on_top = true",
+                Changes {
+                    window: true,
+                    ..none
+                },
+            ),
+            (
+                "[window]\nhide_on_focus_loss = true",
+                Changes {
+                    window: true,
+                    ..none
+                },
+            ),
+            (
+                "[window]\nglobal_hotkey = \"ctrl+`\"",
+                Changes {
+                    window: true,
+                    hotkey: true,
+                    ..none
+                },
+            ),
+            (
+                "[scrollback]\nlines = 500",
+                Changes {
+                    scrollback: true,
+                    ..none
+                },
+            ),
+            (
+                "[shell]\nprogram = \"pwsh.exe\"",
+                Changes {
+                    shell: true,
+                    ..none
+                },
+            ),
+            (
+                "[shell]\nargs = [\"-NoLogo\"]",
+                Changes {
+                    shell: true,
+                    ..none
+                },
+            ),
+        ];
+        for (text, expected) in cases {
+            let was = "# nothing set\n";
+            assert_eq!(changed_by(was, text), expected, "{text}");
+            // And back again: the same is different the other way.
+            assert_eq!(changed_by(text, was), expected, "{text}, back");
+        }
+    }
+
+    #[test]
+    fn what_the_file_says_is_what_the_setup_gives_after_it_is_read_again() {
+        let (mut setup, file) = with_file("reload-gives", "[colors]\nscheme = \"Nord\"\n");
+        assert_eq!(setup.scheme().name, "Nord");
+        fs::write(
+            &file.0,
+            "[font]\nsize = 21\n[colors]\nscheme = \"Dracula\"\nhint_alphabet = \"x\"\n\
+             [window]\nopacity = 0.5\n",
+        )
+        .unwrap();
+        let changes = setup.reload();
+        assert!(changes.colors && changes.font_size && changes.window);
+        assert_eq!(setup.scheme().name, "Dracula");
+        assert_eq!(setup.font_px(), 21.0);
+        assert_eq!(setup.window_options().opacity, 0.5);
+        assert_eq!(
+            setup.theme(),
+            scheme_theme(schemes::find("Dracula").unwrap())
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_leaves_the_settings_and_says_why() {
+        let text = "[font]\nsize = 20\n[colors]\nscheme = \"Nord\"\n";
+        let wrong = [
+            "[font\nsize = 1\n".to_owned(),
+            "size = = 1".to_owned(),
+            "x".repeat(5_000_000),
+        ];
+        for broken in wrong {
+            let (mut setup, file) = with_file("reload-broken", text);
+            let before = (setup.theme(), setup.font_px());
+            fs::write(&file.0, &broken).unwrap();
+            assert_eq!(setup.reload(), Changes::default());
+            assert_eq!((setup.theme(), setup.font_px()), before);
+            let lines = told(&setup);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            // Nothing is applied, whichever way the file cannot be used.
+            let says = |words: &str| lines[0].contains(words);
+            assert!(
+                says("not valid TOML") || says("are left as they are"),
+                "{lines:?}"
+            );
+
+            // Put right, it is read.
+            fs::write(&file.0, "[colors]\nscheme = \"Dracula\"\n").unwrap();
+            assert_eq!(
+                setup.reload(),
+                Changes {
+                    colors: true,
+                    font_size: true,
+                    ..Changes::default()
+                }
+            );
+            assert_eq!(setup.problems(), [] as [&str; 0]);
+        }
+        // A file that has gone.
+        let (mut setup, file) = with_file("reload-gone", text);
+        drop(file);
+        assert_eq!(setup.reload(), Changes::default());
+        assert_eq!(setup.scheme().name, "Nord");
+        let told = told(&setup);
+        assert!(told[0].contains("there is no file"), "{told:?}");
+    }
+
+    #[test]
+    fn what_is_wrong_in_the_file_is_told_each_time_it_is_read_and_not_when_put_right() {
+        let (mut setup, file) = with_file("reload-warns", "");
+        fs::write(&file.0, "[font]\nsize = -3\n").unwrap();
+        setup.reload();
+        let lines = told(&setup);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("line 2: font.size:"), "{lines:?}");
+        // Saved again with the mistake still there: told again.
+        fs::write(&file.0, "[font]\nsize = -3\n# more\n").unwrap();
+        setup.reload();
+        assert_eq!(told(&setup).len(), 1);
+        fs::write(&file.0, "[font]\nsize = 12\n").unwrap();
+        setup.reload();
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn what_was_found_wrong_with_the_fonts_stays_until_they_are_changed() {
+        let Some(_) = usual_fonts() else { return };
+        let (mut setup, file) = with_file(
+            "reload-fonts",
+            &format!("[font]\nfamily = \"{NO_FAMILY}\"\n"),
+        );
+        setup.fonts().unwrap();
+        assert_eq!(told(&setup).len(), 1);
+        // Something else changes: the fonts are not looked for again, and
+        // the file is still wrong about them.
+        fs::write(
+            &file.0,
+            format!("[font]\nfamily = \"{NO_FAMILY}\"\nsize = 20\n"),
+        )
+        .unwrap();
+        let changes = setup.reload();
+        assert!(!changes.fonts);
+        let told_now = told(&setup);
+        assert_eq!(told_now.len(), 1, "{told_now:?}");
+        assert!(told_now[0].contains(NO_FAMILY), "{told_now:?}");
+        // Another family: the old warning is gone, and it is looked for.
+        fs::write(&file.0, "[font]\nfamily = \"Consolas\"\n").unwrap();
+        assert!(setup.reload().fonts);
+        assert_eq!(told(&setup).len(), 0);
+        setup.fonts().unwrap();
+        assert_eq!(told(&setup).len(), 0);
+    }
+
+    #[test]
+    fn what_was_found_wrong_with_the_shell_and_the_hotkey_stays_until_they_are_changed() {
+        let text = "[shell]\nprogram = \"ferterm-no-such-program.exe\"\n\
+                    [window]\nglobal_hotkey = \"g\"\n";
+        let (mut setup, file) = with_file("reload-carried", text);
+        setup.fall_back("cannot start it".to_owned()).unwrap();
+        setup.global_hotkey();
+        assert_eq!(told(&setup).len(), 2);
+        fs::write(&file.0, format!("{text}[scrollback]\nlines = 5\n")).unwrap();
+        let changes = setup.reload();
+        assert!(changes.scrollback && !changes.shell && !changes.hotkey);
+        let told_now = told(&setup);
+        assert_eq!(told_now.len(), 2, "{told_now:?}");
+
+        // The shell is another one: that warning goes. The hotkey is
+        // another: so does that.
+        fs::write(&file.0, "[shell]\nprogram = \"cmd.exe\"\n").unwrap();
+        let changes = setup.reload();
+        assert!(changes.shell && changes.hotkey);
+        assert_eq!(told(&setup).len(), 0);
+    }
+
+    #[test]
+    fn a_setup_without_a_file_has_nothing_to_read_again() {
+        let mut setup = without_a_file();
+        assert_eq!(setup.reload(), Changes::default());
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn what_the_command_line_asked_for_is_not_undone_by_the_file() {
+        let file = TempFile::holding("reload-args", "");
+        let args = Args {
+            config: Some(file.0.clone()),
+            shell: Some(Shell {
+                program: "cmd.exe".into(),
+                args: vec!["/q".into()],
+                cwd: None,
+            }),
+            ..Args::default()
+        };
+        let mut setup = Setup::read(args, no_default);
+        fs::write(&file.0, "[shell]\nprogram = \"pwsh.exe\"\n").unwrap();
+        let changes = setup.reload();
+        // The file's shell is a different one, but the program is the one
+        // that was asked for.
+        assert!(changes.shell);
+        assert_eq!(setup.shell().program, std::ffi::OsString::from("cmd.exe"));
     }
 
     // The example file.

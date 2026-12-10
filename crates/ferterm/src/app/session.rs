@@ -25,6 +25,8 @@
 //!   do, and what a tab shows of a recording.
 //! - `scheme`: the colour scheme, which the window is shown in, and the
 //!   list of schemes that previews each as the selection moves.
+//! - `settings`: what a config file that was saved again changes in a
+//!   session that is running.
 //! - `window`: what the commands for the window leave to it to do, as
 //!   requests that it takes after each event.
 //!
@@ -91,6 +93,7 @@
 
 mod recording;
 mod scheme;
+mod settings;
 mod window;
 
 use std::mem;
@@ -981,6 +984,7 @@ mod tests {
     mod playing;
     mod recording;
     mod scheme;
+    mod settings;
     mod window;
 
     const NO_MODS: Mods = Mods::empty();
