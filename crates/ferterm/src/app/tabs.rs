@@ -118,6 +118,17 @@ impl Tab {
     }
 }
 
+/// The colours that a tab can be given, each by its name: those that Tabby
+/// has for its tabs. A tab can also have none.
+pub const TAB_COLORS: [(&str, Rgb); 6] = [
+    ("Blue", Rgb(0x02, 0x75, 0xd8)),
+    ("Green", Rgb(0x5c, 0xb8, 0x5c)),
+    ("Orange", Rgb(0xf0, 0xad, 0x4e)),
+    ("Purple", Rgb(0x61, 0x3d, 0x7c)),
+    ("Red", Rgb(0xd9, 0x53, 0x4f)),
+    ("Yellow", Rgb(0xff, 0xd5, 0x00)),
+];
+
 /// What a tab shows of itself besides the panes in it, for whoever draws the
 /// row of tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

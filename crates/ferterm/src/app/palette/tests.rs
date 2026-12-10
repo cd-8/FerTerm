@@ -184,8 +184,8 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
             "enter_visual_line",
         ],
     ),
-    // A word of names: all of them found alike, and so the shortest first.
-    ("tab", &["new_tab", "next_tab", "close_tab", "previous_tab"]),
+    // A word of names: the one that it starts first, and then the shortest.
+    ("tab", &["tab_menu", "new_tab", "next_tab", "close_tab"]),
     (
         "font",
         &[
@@ -262,7 +262,7 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
         ],
     ),
     ("hp", &["scroll_half_page_up", "scroll_half_page_down"]),
-    ("ml", &["move_left", "move_line_end", "move_line_start"]),
+    ("ml", &["move_left", "move_line_end", "move_tab_left"]),
     // A run of characters before the same characters apart.
     (
         "ins",
@@ -309,18 +309,37 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
-    // `tab` is a word of four names. Its letters are also, in their order,
-    // in what eleven other commands do: as a word in the first five of
-    // them, the one with the shorter name first, and further and further
+    // `tab` is a word of twenty-three names. Its letters are also, in their
+    // order, in what eleven other commands do: as a word in the first five
+    // of them, the one with the shorter name first, and further and further
     // apart in the rest, down to the `t` of `List`, the `a` of `command`
     // and the `b` of `by`.
     assert_eq!(
         listed("tab"),
         [
+            "tab_menu",
             "new_tab",
             "next_tab",
             "close_tab",
+            "rename_tab",
+            "go_to_tab_1",
+            "go_to_tab_2",
+            "go_to_tab_3",
+            "go_to_tab_4",
+            "go_to_tab_5",
+            "go_to_tab_6",
+            "go_to_tab_7",
+            "go_to_tab_8",
+            "go_to_tab_9",
             "previous_tab",
+            "go_to_tab_10",
+            "set_tab_color",
+            "move_tab_left",
+            "move_tab_right",
+            "toggle_last_tab",
+            "close_other_tabs",
+            "close_tabs_to_the_left",
+            "close_tabs_to_the_right",
             "quit",
             "play_recording",
             "equalize_panes",
@@ -422,7 +441,7 @@ fn the_characters_found_are_told_for_picking_out() {
     );
     assert_eq!(
         hits("tab"),
-        [("new_tab", vec![4, 5, 6]), ("next_tab", vec![5, 6, 7])]
+        [("tab_menu", vec![0, 1, 2]), ("new_tab", vec![4, 5, 6])]
     );
     // One for each character typed that is not a blank.
     assert_eq!(hits("s p l d")[0], ("split_down", vec![0, 1, 2, 6]));
@@ -674,22 +693,22 @@ fn whenever_what_is_typed_changes_the_best_find_is_selected() {
     assert_eq!(selected(&palette), Some("move_word_forward"));
 
     palette.type_text("tab");
-    assert_eq!(selected(&palette), Some("new_tab"));
-    assert_eq!(chosen(&palette), Some(Command::NewTab));
+    assert_eq!(selected(&palette), Some("tab_menu"));
+    assert_eq!(chosen(&palette), Some(Command::TabMenu));
     assert_eq!(
         names(&palette)[..4],
-        ["new_tab", "next_tab", "close_tab", "previous_tab"]
+        ["tab_menu", "new_tab", "next_tab", "close_tab"]
     );
 
     // Not the entry that was selected, though it is still listed.
     palette.select(Step::Down);
     palette.select(Step::Down);
-    assert_eq!(selected(&palette), Some("close_tab"));
+    assert_eq!(selected(&palette), Some("next_tab"));
     palette.type_text("q");
     assert!(listed("tabq").is_empty(), "nothing is found by that");
     assert_eq!(selected(&palette), None);
     assert!(palette.backspace());
-    assert_eq!(selected(&palette), Some("new_tab"));
+    assert_eq!(selected(&palette), Some("tab_menu"));
     palette.select(Step::Down);
     assert!(palette.backspace());
     assert_eq!(palette.query(), "ta");
@@ -800,4 +819,63 @@ fn whatever_is_typed_and_wherever_the_selection_goes_the_palette_is_sound() {
     }
     // Lists with entries were gone through, and the empty one too.
     assert!(emptied > 0 && emptied < 6000, "{emptied}");
+}
+
+// The entries of a tab.
+
+#[test]
+fn the_colours_of_a_tab_are_none_and_then_each_of_the_colours_it_can_have() {
+    let colors = tab_colors();
+    let (first, none) = &colors[0];
+    assert_eq!((first.name.as_ref(), *none), ("No colour", None));
+    assert_eq!(colors.len(), 1 + TAB_COLORS.len());
+    for ((entry, color), (name, own)) in colors[1..].iter().zip(TAB_COLORS) {
+        assert_eq!((entry.name.as_ref(), *color), (name, Some(own)));
+        assert!(entry.keys.is_empty());
+    }
+    // A colour is told by what to write for it in a file.
+    let described: Vec<&str> = colors[1..]
+        .iter()
+        .map(|(entry, _)| entry.description.as_ref())
+        .collect();
+    assert_eq!(
+        described,
+        [
+            "#0275d8", "#5cb85c", "#f0ad4e", "#613d7c", "#d9534f", "#ffd500"
+        ]
+    );
+}
+
+#[test]
+fn the_menu_of_a_tab_is_the_commands_of_its_table_with_the_keys_they_have() {
+    let bindings = Keymap::default().bindings(Mode::Normal);
+    let menu = tab_menu(&bindings);
+    assert_eq!(menu.len(), TAB_MENU.len());
+    for (entry, &(name, command)) in menu.iter().zip(TAB_MENU) {
+        assert_eq!(entry.name.as_ref(), name);
+        assert_eq!(entry.description.as_ref(), command.description());
+        assert_eq!(entry.keys, keys_of(command, &bindings), "{name}");
+    }
+    assert_eq!(menu[0].keys, ["g r"]);
+    assert_eq!(menu[2].keys, ["ctrl+shift+pageup"]);
+    // None of the keys of normal mode, in the menu of insert mode.
+    let insert = tab_menu(&Keymap::default().bindings(Mode::Insert));
+    assert!(insert[0].keys.is_empty());
+    assert_eq!(insert[2].keys, ["ctrl+shift+pageup"]);
+}
+
+#[test]
+fn the_menu_of_a_tab_has_every_command_that_can_be_done_to_a_tab_once() {
+    let commands: Vec<Command> = TAB_MENU.iter().map(|&(_, command)| command).collect();
+    let unique: HashSet<_> = commands.iter().map(|command| command.name()).collect();
+    assert_eq!(unique.len(), commands.len());
+    for command in commands {
+        assert!(Command::ALL.contains(&command), "{}", command.name());
+    }
+    // Duplicating a tab is the profiles' to put in it, not this list's.
+    assert!(
+        TAB_MENU
+            .iter()
+            .all(|&(name, _)| !name.contains("Duplicate"))
+    );
 }

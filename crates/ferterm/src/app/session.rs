@@ -88,6 +88,7 @@
 //! focus, whichever pane it is about.
 
 mod recording;
+mod tabs;
 mod window;
 
 use std::mem;
@@ -435,6 +436,19 @@ impl Session {
             Command::NextTab => self.change(|tabs, _| tabs.next_tab()),
             Command::PreviousTab => self.change(|tabs, _| tabs.previous_tab()),
             Command::CloseTab => self.change(|tabs, _| tabs.close_tab()),
+            Command::RenameTab => self.ask_tab_name(),
+            Command::SetTabColor => self.choose_tab_color(),
+            Command::MoveTabLeft => self.titles_stale |= self.tabs.move_tab_left(),
+            Command::MoveTabRight => self.titles_stale |= self.tabs.move_tab_right(),
+            Command::GoToTab(place) => {
+                let tab = usize::from(place).checked_sub(1);
+                self.change(|tabs, _| tab.map_or(Change::NONE, |tab| tabs.select_tab(tab)));
+            }
+            Command::ToggleLastTab => self.change(|tabs, _| tabs.toggle_last_tab()),
+            Command::CloseOtherTabs => self.change(|tabs, _| tabs.close_other_tabs()),
+            Command::CloseTabsToTheRight => self.change(|tabs, _| tabs.close_tabs_to_the_right()),
+            Command::CloseTabsToTheLeft => self.change(|tabs, _| tabs.close_tabs_to_the_left()),
+            Command::TabMenu => self.open_tab_menu(),
 
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
@@ -1019,6 +1033,15 @@ impl Session {
                 self.modal = None;
                 self.play(&file);
             }
+            modal::Outcome::RenameTab(name) => {
+                self.modal = None;
+                self.rename_active_tab(&name);
+                self.titles_stale = true;
+            }
+            modal::Outcome::TabColor(color) => {
+                self.modal = None;
+                self.color_active_tab(color);
+            }
         }
         // Whatever it was, the modal may show something else now.
         self.overlay_stale = true;
@@ -1126,6 +1149,7 @@ mod tests {
     mod panes;
     mod playing;
     mod recording;
+    mod tabs;
     mod window;
 
     const NO_MODS: Mods = Mods::empty();
