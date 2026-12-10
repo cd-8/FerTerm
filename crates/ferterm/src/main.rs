@@ -18,6 +18,7 @@ mod command;
 mod config;
 mod input;
 mod open;
+mod profiles;
 mod pty;
 mod record;
 mod render;
