@@ -14,11 +14,12 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
 use super::charset::{Charset, Charsets};
+use super::mouse::{MouseMode, MouseModes};
 use super::screen::Screen;
 use super::sgr::Pen;
 use super::tabs::TabStops;
-use super::{Cursor, CursorShape};
-use crate::{Cell, Size};
+use super::{Cursor, CursorShape, Progress, ProgressState};
+use crate::{Cell, MouseReporting, Size};
 
 /// The state that control functions act on, and the functions themselves.
 pub(super) struct Emulator {
@@ -30,12 +31,19 @@ pub(super) struct Emulator {
     pen: Pen,
     modes: Modes,
     shape: CursorShape,
+    /// Whether the cursor was asked to blink.
+    blinking: bool,
     /// What save-cursor last stored, for the main page and for the alternate
     /// page.
     saved: [Option<SavedCursor>; 2],
     /// The character printed most recently, which `repeat` prints again.
     last_printed: Option<char>,
     title: String,
+    /// The directory the shell last reported, if it did.
+    working_directory: Option<String>,
+    progress: Option<Progress>,
+    /// Whether the bell rang since it was last taken.
+    bell: bool,
     /// Bytes waiting to be sent to the child. Made only from the terminal's
     /// own state: nothing the child wrote is ever copied into them.
     replies: Vec<u8>,
@@ -105,6 +113,12 @@ struct Modes {
     cursor_visible: bool,
     application_cursor_keys: bool,
     bracketed_paste: bool,
+    /// The terminal tells the child when its window gains or loses focus.
+    focus_reporting: bool,
+    /// On the alternate screen, with no mouse reporting, the wheel stands in
+    /// for the arrow keys.
+    alternate_scroll: bool,
+    mouse: MouseModes,
 }
 
 impl Default for Modes {
@@ -116,6 +130,9 @@ impl Default for Modes {
             cursor_visible: true,
             application_cursor_keys: false,
             bracketed_paste: false,
+            focus_reporting: false,
+            alternate_scroll: true,
+            mouse: MouseModes::default(),
         }
     }
 }
@@ -132,6 +149,12 @@ pub(super) enum Mode {
     CursorVisible,
     /// Pasted text is to be wrapped in markers.
     BracketedPaste,
+    /// The child is told when the window gains or loses focus.
+    FocusReporting,
+    /// The wheel stands in for the arrow keys on the alternate screen.
+    AlternateScroll,
+    /// The child is told of the mouse, in one of the ways there are.
+    Mouse(MouseMode),
     /// Printing inserts instead of overwriting.
     Insert,
     /// Drawing happens on the alternate page.
@@ -170,20 +193,26 @@ impl Emulator {
             pen: Pen::default(),
             modes: Modes::default(),
             shape: CursorShape::default(),
+            blinking: true,
             saved: [None; 2],
             last_printed: None,
             title: String::new(),
+            working_directory: None,
+            progress: None,
+            bell: false,
             replies: Vec::new(),
             screen,
         }
     }
 
     /// Returns everything to the state of a new terminal of the same size,
-    /// scrollback included. Replies already queued are kept, and the lines
-    /// are numbered after those that were there.
+    /// scrollback included. Replies already queued and a bell not yet taken
+    /// are kept, as things that already happened, and the lines are numbered
+    /// after those that were there.
     pub fn reset(&mut self) {
         *self = Self {
             replies: mem::take(&mut self.replies),
+            bell: self.bell,
             ..Self::on(self.screen.successor())
         };
     }
@@ -209,6 +238,7 @@ impl Emulator {
             row: row.min(last) as u16,
             visible: self.modes.cursor_visible && row <= last,
             shape: self.shape,
+            blinking: self.blinking,
         }
     }
 
@@ -252,6 +282,28 @@ impl Emulator {
     /// Whether the child asked for pasted text to be wrapped in markers.
     pub fn bracketed_paste(&self) -> bool {
         self.modes.bracketed_paste
+    }
+
+    /// Whether the child asked to be told when the window gains or loses
+    /// focus.
+    pub fn focus_reporting(&self) -> bool {
+        self.modes.focus_reporting
+    }
+
+    /// Whether the wheel is to stand in for the arrow keys on the alternate
+    /// screen.
+    pub fn alternate_scroll(&self) -> bool {
+        self.modes.alternate_scroll
+    }
+
+    /// Which mouse events the child asked to be told of, and in what form.
+    pub fn mouse(&self) -> MouseModes {
+        self.modes.mouse
+    }
+
+    /// Which mouse events the child asked to be told of.
+    pub fn mouse_reporting(&self) -> MouseReporting {
+        self.modes.mouse.reporting()
     }
 
     /// Index of the page in use: 0 for the main page, 1 for the alternate one.
@@ -618,7 +670,9 @@ impl Emulator {
         }
     }
 
-    /// Forgets the lines that have scrolled off the screen.
+    /// Forgets the lines that have scrolled off the screen and brings the
+    /// viewport back to the live screen. The whole viewport counts as
+    /// changed.
     pub fn clear_scrollback(&mut self) {
         self.screen.clear_history();
     }
@@ -651,6 +705,9 @@ impl Emulator {
             }
             Mode::CursorVisible => self.modes.cursor_visible = on,
             Mode::BracketedPaste => self.modes.bracketed_paste = on,
+            Mode::FocusReporting => self.modes.focus_reporting = on,
+            Mode::AlternateScroll => self.modes.alternate_scroll = on,
+            Mode::Mouse(mode) => self.modes.mouse.set(mode, on),
             Mode::Insert => self.modes.insert = on,
             Mode::AlternateScreen(extras) => self.use_alternate_screen(on, extras),
         }
@@ -704,8 +761,10 @@ impl Emulator {
         self.cursor.wrap_pending = saved.position.wrap_pending && self.modes.autowrap;
     }
 
-    pub fn set_cursor_shape(&mut self, shape: CursorShape) {
+    /// Changes how the cursor is drawn: its shape, and whether it blinks.
+    pub fn set_cursor_style(&mut self, shape: CursorShape, blinking: bool) {
         self.shape = shape;
+        self.blinking = blinking;
     }
 
     /// Sets the window title. Control characters are left out, and a title
@@ -714,6 +773,56 @@ impl Emulator {
         self.title.clear();
         self.title
             .extend(title.chars().filter(|c| !c.is_control()).take(TITLE_LIMIT));
+    }
+
+    /// Records the directory the shell says it is in. The caller has seen to
+    /// it that this is a directory worth keeping: a path, not too long, with
+    /// no control characters in it.
+    pub fn set_working_directory(&mut self, directory: String) {
+        self.working_directory = Some(directory);
+    }
+
+    /// The directory the shell last said it is in.
+    pub fn working_directory(&self) -> Option<&str> {
+        self.working_directory.as_deref()
+    }
+
+    /// Records how far along the work of the child is. `None` takes the
+    /// indication away. `percent` is brought back to 100 if it is more.
+    ///
+    /// A report of an error or a pause that comes without a percent leaves
+    /// the percent as it was, so that the indication of the work that failed
+    /// or stopped still shows how far it had got. So does a report that the
+    /// work is indeterminate, which has no percent to give.
+    pub fn set_progress(&mut self, state: Option<ProgressState>, percent: u8) {
+        let previous = self.progress.map_or(0, |progress| progress.percent);
+        self.progress = state.map(|state| {
+            let percent = match state {
+                ProgressState::Normal => percent,
+                ProgressState::Error | ProgressState::Paused if percent > 0 => percent,
+                ProgressState::Error | ProgressState::Paused | ProgressState::Indeterminate => {
+                    previous
+                }
+            };
+            Progress {
+                state,
+                percent: percent.min(100),
+            }
+        });
+    }
+
+    pub fn progress(&self) -> Option<Progress> {
+        self.progress
+    }
+
+    /// Records that the bell rang.
+    pub fn ring_bell(&mut self) {
+        self.bell = true;
+    }
+
+    /// Whether the bell rang since the last call.
+    pub fn take_bell(&mut self) -> bool {
+        mem::take(&mut self.bell)
     }
 }
 

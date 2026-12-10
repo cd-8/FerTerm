@@ -63,6 +63,13 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // that make one.
     (ANY,    "ctrl+shift+w",     "close_pane"),
 
+    // The window, from every mode: full screen on the key that the other
+    // programs of the system have for it, and a window of its own on the
+    // chord that a browser has for one. Keeping the window above the others
+    // has no keys: it is wanted once, and the palette has it.
+    (ANY,    "f11",              "toggle_fullscreen"),
+    (ANY,    "ctrl+shift+n",     "new_window"),
+
     // Modes.
     (NORMAL, "i",                "enter_insert"),
     (NORMAL, "a",                "enter_insert"),
@@ -136,6 +143,13 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
 
     (NORMAL, "Z Z",              "quit"),
 ];
+
+/// The commands that have no keys of their own, and are found in the
+/// palette, which every mode reaches by the same chord: they are wanted
+/// rarely, and a key spent on each is one that the shell would lose. The
+/// tests that look for the keys of every command pass these by.
+#[cfg(test)]
+pub(super) const PALETTE_ONLY: &[&str] = &["toggle_always_on_top"];
 
 impl Default for Keymap {
     /// The built-in bindings.
@@ -230,6 +244,12 @@ mod tests {
         ("ctrl+shift+w", Command::ClosePane),
     ];
 
+    /// The chords of the window, in every mode as well.
+    const WINDOW: &[(&str, Command)] = &[
+        ("f11", Command::ToggleFullscreen),
+        ("ctrl+shift+n", Command::NewWindow),
+    ];
+
     /// Types a key sequence and returns the outcome of its last press, having
     /// checked that the presses before it were swallowed.
     fn type_keys(keymap: &mut Keymap, mode: Mode, keys: &str) -> Outcome {
@@ -279,16 +299,35 @@ mod tests {
         }
     }
 
-    /// Keyboard only: there is no other way to reach a command.
+    /// Keyboard only: there is no other way to reach a command, but the
+    /// palette for the few that have no keys.
     #[test]
     fn every_command_has_a_default_binding() {
         for command in Command::ALL {
+            if PALETTE_ONLY.contains(&command.name()) {
+                continue;
+            }
             assert!(
                 BINDINGS.iter().any(|&(_, _, name)| name == command.name()),
                 "nothing is bound to `{}`",
                 command.name()
             );
         }
+    }
+
+    #[test]
+    fn the_commands_for_the_palette_alone_are_commands_and_have_no_keys() {
+        for name in PALETTE_ONLY {
+            assert!(name.parse::<Command>().is_ok(), "`{name}` is no command");
+            assert!(
+                BINDINGS.iter().all(|&(_, _, bound)| bound != *name),
+                "`{name}` is bound"
+            );
+        }
+        // The way to them is bound in every mode.
+        assert_bound(Mode::Insert, &[("ctrl+shift+p", Command::Palette)]);
+        assert_bound(Mode::Normal, &[("ctrl+shift+p", Command::Palette)]);
+        assert_bound(Mode::Visual, &[("ctrl+shift+p", Command::Palette)]);
     }
 
     #[test]
@@ -314,6 +353,8 @@ mod tests {
                 KeyPress::new(Key::Char('W'), ctrl_shift),
                 Command::ClosePane,
             ),
+            (KeyPress::new(Key::F(11), Mods::empty()), WINDOW[0].1),
+            (KeyPress::new(Key::Char('N'), ctrl_shift), WINDOW[1].1),
             (
                 KeyPress::new(Key::Char('R'), ctrl_shift),
                 Command::ToggleRecording,
@@ -374,7 +415,7 @@ mod tests {
         );
     }
 
-    /// Every key under every set of modifiers: only the twenty-one chords
+    /// Every key under every set of modifiers: only the twenty-three chords
     /// are taken.
     #[test]
     fn insert_mode_binds_nothing_else() {
@@ -392,9 +433,10 @@ mod tests {
         .chain(SPLITS)
         .chain(FOCUS)
         .chain(TABS_AND_CLOSING)
+        .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 21);
+        assert_eq!(taken.len(), 23);
 
         let named = [
             Key::Enter,
@@ -432,8 +474,9 @@ mod tests {
             }
         }
         // Each chord is met once per state of Shift where Shift is dropped
-        // (the letters, `=`, `-`, `0`) and once where it is kept (space).
-        assert_eq!(commands, 20 * 2 + 1);
+        // (the letters, `=`, `-`, `0`) and once where it is kept (space, and
+        // F11, which Shift does not change).
+        assert_eq!(commands, 21 * 2 + 1 + 1);
     }
 
     #[test]
@@ -619,6 +662,21 @@ mod tests {
         // shell's under any other modifier.
         let others = ["ctrl+shift+t", "alt+t", "alt+w", "ctrl+alt+w", "t", "w"];
         assert_unbound(Mode::Insert, &others);
+    }
+
+    /// Full screen and a new window are asked for from wherever the
+    /// keyboard is, by one press each.
+    #[test]
+    fn the_window_is_asked_for_by_the_same_chords_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, WINDOW);
+        }
+        // Without Shift `n` is the shell's, and F11 is only the key by
+        // itself: Shift on it is another chord.
+        assert_unbound(
+            Mode::Insert,
+            &["ctrl+n", "alt+n", "ctrl+shift+f11", "shift+f11"],
+        );
     }
 
     #[test]

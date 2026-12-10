@@ -43,7 +43,8 @@
 //!   in pixels it is lent.
 //! - `window`: the window, the surface that lends the frame its pixels and
 //!   puts on the screen what was painted in them, and what the mouse does
-//!   to the window and asks for in it.
+//!   to the window and asks for in it. Also where it is put on the screen
+//!   and above what, how much of it shows, and another window.
 //!
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
@@ -67,14 +68,26 @@
 //! started at all: the first pane plays the recording, and a shell is
 //! started when a pane is opened for one.
 //!
+//! What a command asks of the window itself, as to keep it above the others
+//! or to open another one, the session cannot do: it has no window. It is
+//! left as a request, which is taken from it after each event and done here.
+//! The global hotkey, if the settings ask for one, is heard by a thread of
+//! its own that sleeps until it is pressed and then wakes the event loop,
+//! which shows or hides the window.
+//!
 //! ```text
 //! key press ─► keys::translate ─► Session::key_press ─► command, or the key to the
 //!                                                        focused pane: its shell's
 //!                                                        to read, or its player's
 //!
-//! threads of the panes ─► Wake(pane) ─┐
+//! threads of the panes ─► Wake::Pane ─┐
 //!                                     ├─► Session::pump, a slice at a time, ─► redraw, once
 //! Session::due, by the clock ─────────┘   the panes in turns                    per frame
+//!
+//! the thread of the hotkey ─► Wake::Hotkey ─► the window is shown or hidden
+//!
+//! Session::take_window_requests ─► the window is kept above others, fills the
+//!                                  screen, or another one is started
 //!
 //! mouse ─► View ─► a button or a tab of the strip, the window moved or resized,
 //!                  or a pane given the keyboard; never a shell
@@ -99,6 +112,7 @@ mod tabs;
 mod window;
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -106,7 +120,7 @@ use std::time::{Duration, Instant};
 use ferterm_core::Size;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, KeyEvent, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
@@ -115,10 +129,11 @@ use self::keys::Input;
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Source, Spawn};
 use self::recordings::Recordings;
-use self::session::Session;
+use self::session::{Session, WindowRequest};
 use self::setup::Setup;
 use self::window::{Request, View};
 use crate::command::Command;
+use crate::hotkey;
 use crate::profiles::{self, Profile};
 
 /// How long shell output is applied before other events get their turn.
@@ -137,12 +152,18 @@ const GATHER: Duration = Duration::from_millis(2);
 /// seconds for the last of it to be on the disk, in that same time.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(6);
 
-/// Sent to the event loop by one of a pane's threads: that pane has
-/// something to look at. Its shell has printed something or has exited, the
-/// recording it is to play has been read, or there is news of a recording
-/// that was made of it.
+/// Sent to the event loop by one of the threads that have news for it.
 #[derive(Clone, Copy, Debug)]
-struct Wake(PaneId);
+enum Wake {
+    /// From one of a pane's threads: that pane has something to look at.
+    /// Its shell has printed something or has exited, the recording it is
+    /// to play has been read, or there is news of a recording that was made
+    /// of it.
+    Pane(PaneId),
+    /// From the thread of the global hotkey: it was pressed, and the window
+    /// is to be shown or hidden.
+    Hotkey,
+}
 
 /// Runs the program until its window is closed or its last pane closes.
 /// `args` is the command line without the program's name.
@@ -159,6 +180,8 @@ struct Wake(PaneId);
 /// recording that cannot be played: the window says that.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let args = args::parse(args).map_err(|error| error.to_string())?;
+    // What another window is started with, if this one was started with it.
+    let config = args.config.clone();
     let mut setup = Setup::load(args);
     let starter = Starter {
         profile: setup.profile(),
@@ -178,14 +201,19 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         first,
         ui: None,
         failure: None,
+        launch: Launch {
+            config,
+            proxy: None,
+        },
     };
     let ran = match EventLoop::<Wake>::with_user_event().build() {
         Ok(event_loop) => {
             let proxy = event_loop.create_proxy();
+            app.launch.proxy = Some(proxy.clone());
             app.starter.waker.connect(move |pane| {
                 // Fails only once the event loop is gone, when nobody is
                 // left to wake.
-                let _ = proxy.send_event(Wake(pane));
+                let _ = proxy.send_event(Wake::Pane(pane));
             });
             let ran = event_loop.run_app(&mut app);
             ran.map_err(|error| format!("the event loop failed: {error}"))
@@ -202,7 +230,15 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     if let Some(first) = app.first {
         gone &= first.abandon(CLOSE_TIMEOUT);
     }
-    if let Some(Ui { session, view, .. }) = app.ui {
+    if let Some(Ui {
+        session,
+        view,
+        hotkey,
+        ..
+    }) = app.ui
+    {
+        // Not to be a hotkey that nothing answers while the shells end.
+        drop(hotkey);
         drop(view);
         gone &= session.close(CLOSE_TIMEOUT);
     }
@@ -360,6 +396,18 @@ struct App {
     ui: Option<Ui>,
     /// Why the program could not start.
     failure: Option<String>,
+    launch: Launch,
+}
+
+/// How the program was started, and the way to its event loop, which the
+/// running program needs besides its settings.
+struct Launch {
+    /// The config file named on the command line, which another window is
+    /// started with too.
+    config: Option<PathBuf>,
+    /// The way to wake the event loop from another thread. `None` until
+    /// there is an event loop.
+    proxy: Option<EventLoopProxy<Wake>>,
 }
 
 impl ApplicationHandler<Wake> for App {
@@ -372,6 +420,7 @@ impl ApplicationHandler<Wake> for App {
             &mut self.setup,
             &mut self.starter,
             &mut self.first,
+            &self.launch,
         ) {
             Ok(ui) => self.ui = Some(ui),
             Err(message) => {
@@ -381,9 +430,13 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, Wake(pane): Wake) {
-        if let Some(ui) = &mut self.ui {
-            ui.session.woken(pane);
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
+        let Some(ui) = &mut self.ui else {
+            return;
+        };
+        match wake {
+            Wake::Pane(pane) => ui.session.woken(pane),
+            Wake::Hotkey => ui.hotkey_pressed(),
         }
     }
 
@@ -413,6 +466,27 @@ fn spawner(starter: Starter, first: Pane) -> Spawn {
         }
         None => starter.pane(id, size, source),
     })
+}
+
+/// Registers the global hotkey that the settings of `setup` ask for, if they
+/// ask for one, and has it wake the event loop that `proxy` is the way to.
+/// A key that cannot be a hotkey, or that another program has taken, is told
+/// to `setup`, so that the user hears of it, and there is no hotkey.
+fn listen_for_hotkey(setup: &mut Setup, proxy: &EventLoopProxy<Wake>) -> Option<hotkey::Listener> {
+    let key = setup.global_hotkey()?;
+    let proxy = proxy.clone();
+    let pressed = move || {
+        // Fails only once the event loop is gone, when nobody is left to
+        // wake.
+        let _ = proxy.send_event(Wake::Hotkey);
+    };
+    match hotkey::listen(key, pressed) {
+        Ok(listener) => Some(listener),
+        Err(why) => {
+            setup.hotkey_refused(&why);
+            None
+        }
+    }
 }
 
 /// The earlier of two moments of which either may not be: none if neither
@@ -451,6 +525,13 @@ struct Ui {
     /// The window does not show the latest state and no redraw has been
     /// asked for yet.
     redraw_wanted: bool,
+    /// The global hotkey, while it is the program's.
+    hotkey: Option<hotkey::Listener>,
+    /// The window goes off the screen when it loses the keyboard.
+    hide_on_focus_loss: bool,
+    /// The config file that this program was started with, which another
+    /// window is started with too.
+    config: Option<PathBuf>,
 }
 
 impl Ui {
@@ -472,6 +553,10 @@ impl Ui {
     /// opens on a blank pane, which the recording comes to as soon as it
     /// has been read, or a notice that says why it cannot be played.
     ///
+    /// Where `setup` has a global hotkey, it is registered here, to wake
+    /// the event loop of `launch`. One that cannot be, since another
+    /// program has it, is a notice like what is wrong with the file.
+    ///
     /// # Errors
     ///
     /// Returns a message for the user if there is no font or no window to
@@ -483,9 +568,12 @@ impl Ui {
         setup: &mut Setup,
         starter: &mut Starter,
         first: &mut Option<FirstShell>,
+        launch: &Launch,
     ) -> Result<Ui, String> {
         let (fonts, font_px) = (setup.fonts()?, setup.font_px());
-        let mut view = View::open(event_loop, fonts, font_px, setup.theme(), setup.grid())?;
+        let options = setup.window_options();
+        let theme = setup.theme();
+        let mut view = View::open(event_loop, fonts, font_px, theme, setup.grid(), options)?;
         let grid = view.grid_size();
 
         let started = match (setup.recording(), first.take()) {
@@ -518,6 +606,10 @@ impl Ui {
         let recordings = Recordings::new(setup.recordings_dir());
         let alphabet = setup.hint_alphabet();
         let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
+        let hotkey = launch
+            .proxy
+            .as_ref()
+            .and_then(|proxy| listen_for_hotkey(setup, proxy));
         // Whatever the first shell printed before there was an event loop
         // to wake has asked for nothing, so it is looked for unasked. A
         // first pane that plays a recording is woken for its file like any
@@ -541,6 +633,9 @@ impl Ui {
             // behind another.
             active: false,
             redraw_wanted: false,
+            hotkey,
+            hide_on_focus_loss: setup.hide_on_focus_loss(),
+            config: launch.config.clone(),
         };
         // The first picture is put in the window as it comes on the screen,
         // and not left for the system to ask for: until it is there, the
@@ -590,7 +685,15 @@ impl Ui {
                 self.fit_panes();
             }
             WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::Focused(active) => self.active = active,
+            WindowEvent::Focused(active) => {
+                let lost = self.active && !active;
+                self.active = active;
+                // Only a window that had the keyboard loses it: one that was
+                // opened behind another never had it to lose.
+                if lost && self.hide_on_focus_loss {
+                    self.view.hide();
+                }
+            }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             // A synthetic press is winit's account of a key that was already
             // down when the window got the focus. Nobody typed it here.
@@ -601,6 +704,34 @@ impl Ui {
             } if event.state == ElementState::Pressed => self.key_pressed(&event),
             WindowEvent::Ime(Ime::Commit(text)) => self.session.type_text(&text),
             _ => {}
+        }
+    }
+
+    /// The global hotkey was pressed: the window goes off the screen if it
+    /// is in front, and otherwise comes to the front with the keyboard.
+    fn hotkey_pressed(&mut self) {
+        if self.view.toggle_visibility() {
+            // What was painted while it was away is not what it shows, and
+            // it may have another size.
+            self.fit_panes();
+            self.draw();
+        }
+    }
+
+    /// Does what commands asked of the window since the last time.
+    fn do_window_requests(&mut self) {
+        for request in self.session.take_window_requests() {
+            match request {
+                WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
+                WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
+                WindowRequest::NewWindow => {
+                    let started = window::relaunch::start(self.config.as_deref());
+                    if let Err(error) = started {
+                        let said = format!("cannot open another window: {error}");
+                        self.session.notify(vec![said]);
+                    }
+                }
+            }
         }
     }
 
@@ -648,6 +779,7 @@ impl Ui {
 
         // The window follows the session: its font size, which changes the
         // grid, its title, its tabs and its mode.
+        self.do_window_requests();
         self.view.set_font_px(self.session.font_px());
         self.fit_panes();
         self.view.set_title(self.session.title());

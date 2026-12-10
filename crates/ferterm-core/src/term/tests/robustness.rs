@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::{Cursor, Key, Mods};
+use crate::{Cursor, Key, Mods, MouseButton, MouseEvent, MouseKind, MouseReporting, Progress};
 
 /// A small linear congruential generator: enough to vary the input, and the
 /// same on every run.
@@ -82,7 +82,9 @@ fn random_fragment(rng: &mut Lcg, out: &mut Vec<u8>) {
         }
         // A private mode, set or reset.
         90..=93 => {
-            let mode = rng.pick(&[1, 4, 6, 7, 25, 47, 1047, 1049, 2004]);
+            let mode = rng.pick(&[
+                1, 4, 6, 7, 9, 25, 47, 1000, 1002, 1003, 1004, 1006, 1007, 1015, 1047, 1049, 2004,
+            ]);
             let marker = if rng.below(4) == 0 { "" } else { "?" };
             let action = rng.pick(b"hl") as char;
             out.extend_from_slice(format!("\x1b[{marker}{mode}{action}").as_bytes());
@@ -98,10 +100,29 @@ fn random_fragment(rng: &mut Lcg, out: &mut Vec<u8>) {
         // A string command, sometimes left open.
         _ => {
             out.push(0x1b);
-            out.push(rng.pick(b"]]]P^_X"));
-            out.extend_from_slice(rng.below(60).to_string().as_bytes());
-            for _ in 0..rng.below(20) {
-                out.push(rng.pick(b";;?abc 0123\xe4\xb8\x96\x9c"));
+            if rng.below(3) == 0 {
+                // What a shell reports, as it is written and as it is not.
+                out.extend_from_slice(rng.pick(&[
+                    &b"]7;file://pc/caf%C3%A9;x/"[..],
+                    b"]7;file:///%zz%FF%0a",
+                    b"]7;file:///home/me",
+                    b"]7;http://",
+                    b"]9;9;\"C:\\a b\"",
+                    b"]9;9;",
+                    b"]9;4;1;",
+                    b"]9;4;2;",
+                    b"]9;4;3;",
+                    b"]9;4;4;",
+                    b"]9;4;0",
+                    b"]9;4;",
+                ]));
+                out.extend_from_slice(rng.below(150).to_string().as_bytes());
+            } else {
+                out.push(rng.pick(b"]]]P^_X"));
+                out.extend_from_slice(rng.below(60).to_string().as_bytes());
+                for _ in 0..rng.below(20) {
+                    out.push(rng.pick(b";;?abc 0123\xe4\xb8\x96\x9c"));
+                }
             }
             match rng.below(4) {
                 0 => out.push(0x07),
@@ -152,6 +173,48 @@ fn assert_drawable(term: &Terminal) {
     let cursor = term.cursor();
     assert!(cursor.col < size.cols && cursor.row < size.rows);
     assert!(!term.title().chars().any(char::is_control));
+    if let Some(directory) = term.working_directory() {
+        assert!(!directory.is_empty() && directory.len() < 1024);
+        assert!(!directory.chars().any(char::is_control));
+    }
+    if let Some(progress) = term.progress() {
+        assert!(progress.percent <= 100);
+    }
+}
+
+/// Something the mouse did, of any kind and anywhere, or off the screen.
+fn random_mouse_event(rng: &mut Lcg) -> MouseEvent {
+    let button = rng.pick(&[MouseButton::Left, MouseButton::Middle, MouseButton::Right]);
+    let kind = match rng.below(8) {
+        0 => MouseKind::Press(button),
+        1 => MouseKind::Release(button),
+        2 => MouseKind::Motion(Some(button)),
+        3 => MouseKind::Motion(None),
+        4 => MouseKind::WheelUp,
+        5 => MouseKind::WheelDown,
+        6 => MouseKind::WheelLeft,
+        _ => MouseKind::WheelRight,
+    };
+    let place = |rng: &mut Lcg| rng.pick(&[0, 1, 5, 40, 222, 223, 224, 1000, u16::MAX]);
+    MouseEvent {
+        kind,
+        col: place(rng),
+        row: place(rng),
+        mods: Mods::from_bits_truncate(rng.next() as u8),
+    }
+}
+
+/// Checks what the terminal sends for `event`: nothing, unless the child asked
+/// to be told of the mouse, and then a short control sequence.
+fn assert_mouse_reported_sanely(term: &Terminal, event: MouseEvent) {
+    let sent = term.encode_mouse(event);
+    if term.mouse_reporting() == MouseReporting::Off {
+        assert!(sent.is_empty(), "{event:?}");
+    }
+    assert!(
+        sent.is_empty() || sent.starts_with(b"\x1b[") && sent.len() <= 24,
+        "{event:?}: {sent:?}"
+    );
 }
 
 /// Drives a terminal with random output and random use of the rest of its
@@ -184,7 +247,12 @@ fn torture(seed: u64, size: Size, scrollback: usize, steps: u32) {
             }
             78..=85 => term.scroll_viewport(rng.below(61) as i32 - 30),
             86..=87 => term.scroll_viewport(rng.pick(&[i32::MIN, i32::MAX])),
-            88..=89 => term.scroll_to_bottom(),
+            88 => term.scroll_to_bottom(),
+            89 => {
+                term.clear_scrollback();
+                // Nothing is left above the screen.
+                assert_eq!(term.lines().start, term.viewport_top());
+            }
             90..=94 => {
                 let damage = term.take_damage();
                 let rows: Vec<u16> = damage.rows().collect();
@@ -211,6 +279,10 @@ fn torture(seed: u64, size: Size, scrollback: usize, steps: u32) {
                 let mods = Mods::from_bits_truncate(rng.next() as u8);
                 term.encode_key(key, mods);
                 term.encode_paste("pasted\r\ntext \x1b[201~");
+                assert_mouse_reported_sanely(&term, random_mouse_event(&mut rng));
+                let focus = term.encode_focus(rng.below(2) == 0);
+                assert!(focus.is_empty() || focus == b"\x1b[I" || focus == b"\x1b[O");
+                term.take_bell();
             }
         }
         assert_drawable(&term);
@@ -734,9 +806,17 @@ struct Snapshot {
     views: Vec<Vec<(Vec<Cell>, bool)>>,
     cursor: Cursor,
     title: String,
+    working_directory: Option<String>,
+    progress: Option<Progress>,
+    bell: bool,
     replies: Vec<u8>,
     /// What an arrow key and a paste send, which shows two of the modes.
     input: Vec<u8>,
+    /// What the mouse and focus send for events of every kind, which shows
+    /// the modes that are about them, and what the wheel is to do.
+    mouse: Vec<Vec<u8>>,
+    alternate_screen: bool,
+    alternate_scroll: bool,
 }
 
 fn snapshot(term: &mut Terminal) -> Snapshot {
@@ -755,12 +835,24 @@ fn snapshot(term: &mut Terminal) -> Snapshot {
 
     let mut input = term.encode_key(Key::Up, Mods::empty());
     input.extend(term.encode_paste("x"));
+    let mut rng = Lcg(5);
+    let mut mouse: Vec<Vec<u8>> = (0..16)
+        .map(|_| term.encode_mouse(random_mouse_event(&mut rng)))
+        .collect();
+    mouse.push(term.encode_focus(true));
+    mouse.push(term.encode_focus(false));
     Snapshot {
         views,
         cursor,
         title: term.title().to_string(),
+        working_directory: term.working_directory().map(str::to_string),
+        progress: term.progress(),
+        bell: term.take_bell(),
         replies: term.take_replies(),
         input,
+        mouse,
+        alternate_screen: term.is_alternate_screen(),
+        alternate_scroll: term.alternate_scroll(),
     }
 }
 
@@ -812,6 +904,8 @@ const SESSION: &str = concat!(
     "\x1b(0lqqk\x1b(B \x0eso\x0f \x1b)0\x0ex\x0f",
     "\x1b[?1049h\x1b[2J\x1b[Halternate screen\x1b[6n\x1b[?1049l",
     "\x1b[5n\x1b[c\x1b[?25l\x1b[?25h\x1b[?1h\x1b[?2004h\x1b[5 q",
+    "\x1b]7;file://pc/home/me%20x/caf%C3%A9\x07\x1b]9;4;2;40\x1b\\\x07",
+    "\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?1007l",
     "\x1bP1$r0m\x1b\\\x1b]2;final title\x1b\\\x1b[3g\x1bH",
     "a\x1b[5b\x1b[2S\x1b[T\x1b[J\x1b[1J\x1b[H",
     "line 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5\r\nline 6\r\nline 7\r\nline 8\r\n",
@@ -830,6 +924,21 @@ fn a_session_gives_the_same_result_however_it_is_cut() {
     assert_eq!(after.replies, b"\x1b[1;17R\x1b[0n\x1b[?6c");
     assert_eq!(after.input, b"\x1bOA\x1b[200~x\x1b[201~");
     assert_eq!(after.cursor.shape, crate::CursorShape::Bar);
+    assert!(after.cursor.blinking);
+    assert_eq!(after.working_directory.as_deref(), Some("/home/me x/café"));
+    assert_eq!(
+        after
+            .progress
+            .map(|progress| (progress.state, progress.percent)),
+        Some((crate::ProgressState::Error, 40))
+    );
+    assert!(after.bell);
+    assert!(!after.alternate_screen);
+    assert!(!after.alternate_scroll);
+    // The mouse is told of with the SGR form and the focus is reported.
+    assert!(after.mouse.iter().any(|sent| sent.starts_with(b"\x1b[<")));
+    assert_eq!(after.mouse[16], b"\x1b[I");
+    assert_eq!(after.mouse[17], b"\x1b[O");
     let text = |view: &[(Vec<Cell>, bool)], row: usize| -> String {
         let cells = view[row].0.iter();
         let text: String = cells

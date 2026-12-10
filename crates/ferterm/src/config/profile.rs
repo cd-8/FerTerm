@@ -30,19 +30,12 @@ pub enum OnExit {
 }
 
 impl OnExit {
-    /// The words the file has for each, in the order of the variants.
-    pub(super) const WORDS: &'static [&'static str] = &["close", "keep", "auto", "reconnect"];
+    /// Every one, in the order of the words of the file.
+    pub(super) const ALL: [OnExit; 4] =
+        [OnExit::Close, OnExit::Keep, OnExit::Auto, OnExit::Reconnect];
 
-    /// The one that `word` names.
-    pub(super) fn from_word(word: &str) -> Option<OnExit> {
-        match word {
-            "close" => Some(OnExit::Close),
-            "keep" => Some(OnExit::Keep),
-            "auto" => Some(OnExit::Auto),
-            "reconnect" => Some(OnExit::Reconnect),
-            _ => None,
-        }
-    }
+    /// The words the file has for each, in the order of [`OnExit::ALL`].
+    pub(super) const WORDS: &'static [&'static str] = &["close", "keep", "auto", "reconnect"];
 }
 
 /// The line of the file that a thing is on, counted from one, for a
@@ -124,6 +117,11 @@ pub struct Connection {
     pub keepalive: Option<u32>,
 }
 
+impl Kind {
+    /// Every one, in the order of the words of [`KINDS`].
+    pub(super) const ALL: [Kind; 2] = [Kind::Program, Kind::Ssh];
+}
+
 impl Settings {
     /// The profile that is being read. The reader starts one with every
     /// `[[profiles]]` table before the keys of that table are, so the last
@@ -170,13 +168,7 @@ pub(super) const PROFILE: Keys = &[
     ("name", Takes::Text(|s, name| s.row().name = name)),
     (
         "type",
-        Takes::OneOf(KINDS, |s, word| {
-            s.row().kind = if word == "ssh" {
-                Kind::Ssh
-            } else {
-                Kind::Program
-            };
-        }),
+        Takes::Choice(KINDS, |s, word| s.row().kind = Kind::ALL[word]),
     ),
     (
         "program",
@@ -198,8 +190,8 @@ pub(super) const PROFILE: Keys = &[
     ),
     (
         "on_exit",
-        Takes::OneOf(OnExit::WORDS, |s, word| {
-            s.row().on_exit = OnExit::from_word(word);
+        Takes::Choice(OnExit::WORDS, |s, word| {
+            s.row().on_exit = Some(OnExit::ALL[word]);
         }),
     ),
     ("host", Takes::Text(|s, host| s.row().ssh.host = host)),
@@ -262,15 +254,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_words_for_what_happens_on_exit_are_the_variants() {
-        let all = [OnExit::Close, OnExit::Keep, OnExit::Auto, OnExit::Reconnect];
-        assert_eq!(OnExit::WORDS.len(), all.len());
-        for (word, exit) in OnExit::WORDS.iter().zip(all) {
-            assert_eq!(OnExit::from_word(word), Some(exit), "{word}");
+    fn the_words_for_what_happens_on_exit_are_the_variants_in_order() {
+        assert_eq!(OnExit::WORDS.len(), OnExit::ALL.len());
+        let expected = ["Close", "Keep", "Auto", "Reconnect"];
+        for ((word, exit), name) in OnExit::WORDS.iter().zip(OnExit::ALL).zip(expected) {
+            assert_eq!(format!("{exit:?}").to_lowercase(), *word, "{name}");
         }
-        assert_eq!(OnExit::from_word("Close"), None);
-        assert_eq!(OnExit::from_word(""), None);
         assert_eq!(OnExit::default(), OnExit::Auto);
+        assert_eq!(KINDS.len(), Kind::ALL.len());
+        assert_eq!(Kind::ALL, [Kind::Program, Kind::Ssh]);
     }
 
     #[test]
@@ -369,7 +361,7 @@ mod tests {
                 Takes::Flag(set) => set(&mut settings, true),
                 Takes::Pairs(set) => set(&mut settings, vec![("A".to_owned(), "b".to_owned())]),
                 Takes::Tint(set) => set(&mut settings, [1, 2, 3]),
-                Takes::OneOf(words, set) => set(&mut settings, words[words.len() - 1]),
+                Takes::Choice(words, set) => set(&mut settings, words.len() - 1),
                 _ => panic!("`{name}` takes something this test has no value for"),
             }
             let [profile] = &settings.profiles[..] else {

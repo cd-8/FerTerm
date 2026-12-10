@@ -9,7 +9,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use super::profile::{OnExit, PROFILE};
-use super::settings::{Colors, Font, Rgb, Settings};
+use super::settings::{Colors, Dock, Font, Rgb, Settings, Window};
 use crate::command::Mode;
 
 /// The keys of one table, in the order the example file lists them.
@@ -33,19 +33,19 @@ pub(super) enum Takes {
     Number(RangeInclusive<f32>, fn(&mut Settings, f32)),
     /// A whole number between two limits.
     Count(RangeInclusive<i64>, fn(&mut Settings, i64)),
+    /// `true` or `false`.
+    Flag(fn(&mut Settings, bool)),
+    /// One of a few words. The function is given the place of the word
+    /// that was written in the list.
+    Choice(&'static [&'static str], fn(&mut Settings, usize)),
     /// A colour. The function gives the place it is kept.
     Color(fn(&mut Colors) -> &mut Rgb),
     /// A colour that is not one of the `colors` table's: it is given to the
     /// function, which keeps it where it belongs.
     Tint(fn(&mut Settings, Rgb)),
-    /// `true` or `false`.
-    Flag(fn(&mut Settings, bool)),
     /// A table whose values are all strings: names and what they are set
     /// to, in the order the file has them.
     Pairs(fn(&mut Settings, Vec<(String, String)>)),
-    /// One of these words, written as a string. The function is given the
-    /// word.
-    OneOf(&'static [&'static str], fn(&mut Settings, &str)),
     /// An array of tables, written as `[[name]]` one after another, each
     /// with the keys given. A table that is not valid is left out and the
     /// others are read. What it means for the table to be valid is for the
@@ -68,28 +68,29 @@ impl Takes {
             Takes::Number(limits, _) => {
                 // As `f64`: the program has the code that writes those in
                 // it already, and would take on as much again for `f32`.
-                let (least, most) = (f64::from(*limits.start()), f64::from(*limits.end()));
+                // Rounded, or the 0.1 of a limit is written as the
+                // 0.10000000149011612 that an `f32` has for it.
+                let written = |limit: f32| (f64::from(limit) * 10_000.0).round() / 10_000.0;
+                let (least, most) = (written(*limits.start()), written(*limits.end()));
                 format!("a number from {least} to {most}")
             }
             Takes::Count(limits, _) => {
                 format!("a whole number from {} to {}", limits.start(), limits.end())
             }
-            Takes::Color(_) | Takes::Tint(_) => "a colour written as \"#RRGGBB\"".to_owned(),
             Takes::Flag(_) => "true or false".to_owned(),
+            Takes::Choice(words, _) => {
+                let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
+                match quoted.split_last() {
+                    Some((last, rest)) if !rest.is_empty() => {
+                        format!("one of {} or {last}", rest.join(", "))
+                    }
+                    _ => format!("one of {}", quoted.join("")),
+                }
+            }
+            Takes::Color(_) | Takes::Tint(_) => "a colour written as \"#RRGGBB\"".to_owned(),
             Takes::Pairs(_) => "a table of strings".to_owned(),
-            Takes::OneOf(words, _) => one_of(words),
             Takes::Rows(_) => "an array of tables".to_owned(),
         }
-    }
-}
-
-/// The words a key takes, as `"a", "b" or "c"`.
-fn one_of(words: &[&str]) -> String {
-    let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
-    match quoted.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("one of {} or {last}", rest.join(", ")),
-        Some((only, _)) => format!("the word {only}"),
-        None => "no word at all".to_owned(),
     }
 }
 
@@ -141,6 +142,36 @@ const WINDOW: Keys = &[
         "rows",
         Takes::Count(5..=500, |settings, rows| settings.grid.rows = rows as u16),
     ),
+    (
+        "global_hotkey",
+        Takes::Text(|settings, keys| settings.window.global_hotkey = given(keys)),
+    ),
+    (
+        "dock",
+        Takes::Choice(&Dock::NAMES, |settings, choice| {
+            settings.window.dock = Dock::ALL[choice];
+        }),
+    ),
+    (
+        "dock_size",
+        Takes::Number(Window::DOCK_SIZES, |settings, size| {
+            settings.window.dock_size = size;
+        }),
+    ),
+    (
+        "hide_on_focus_loss",
+        Takes::Flag(|settings, hide| settings.window.hide_on_focus_loss = hide),
+    ),
+    (
+        "always_on_top",
+        Takes::Flag(|settings, on_top| settings.window.always_on_top = on_top),
+    ),
+    (
+        "opacity",
+        Takes::Number(Window::OPACITIES, |settings, opacity| {
+            settings.window.opacity = opacity;
+        }),
+    ),
 ];
 
 // Every pane keeps its own lines, each at the width of the pane: at a
@@ -171,8 +202,8 @@ const SHELL: Keys = &[
     ),
     (
         "on_exit",
-        Takes::OneOf(OnExit::WORDS, |settings, word| {
-            settings.shell.on_exit = OnExit::from_word(word).unwrap_or_default();
+        Takes::Choice(OnExit::WORDS, |settings, word| {
+            settings.shell.on_exit = OnExit::ALL[word];
         }),
     ),
 ];
@@ -327,6 +358,12 @@ pub(super) mod tests {
                 "window",
                 "window.columns",
                 "window.rows",
+                "window.global_hotkey",
+                "window.dock",
+                "window.dock_size",
+                "window.hide_on_focus_loss",
+                "window.always_on_top",
+                "window.opacity",
                 "scrollback",
                 "scrollback.lines",
                 "shell",
@@ -496,6 +533,14 @@ pub(super) mod tests {
         assert_eq!(expected("font.size"), "a number from 6 to 72");
         assert_eq!(expected("window.columns"), "a whole number from 20 to 1000");
         assert_eq!(expected("window.rows"), "a whole number from 5 to 500");
+        assert_eq!(expected("window.global_hotkey"), "a string");
+        assert_eq!(
+            expected("window.dock"),
+            "one of \"none\", \"top\", \"bottom\", \"left\" or \"right\""
+        );
+        assert_eq!(expected("window.dock_size"), "a number from 0.1 to 1");
+        assert_eq!(expected("window.opacity"), "a number from 0.1 to 1");
+        assert_eq!(expected("window.always_on_top"), "true or false");
         assert_eq!(
             expected("scrollback.lines"),
             "a whole number from 0 to 100000"
@@ -518,16 +563,32 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_words_a_key_takes_are_said_in_order() {
-        assert_eq!(one_of(&["a"]), "the word \"a\"");
-        assert_eq!(one_of(&["a", "b"]), "one of \"a\" or \"b\"");
-        assert_eq!(one_of(&["a", "b", "c"]), "one of \"a\", \"b\" or \"c\"");
-        assert_eq!(one_of(&[]), "no word at all");
+    fn the_other_kinds_of_value_are_said_in_words() {
         assert_eq!(Takes::Pairs(|_, _| {}).expected(), "a table of strings");
         assert_eq!(
             Takes::Tint(|_, _| {}).expected(),
             "a colour written as \"#RRGGBB\""
         );
+        assert_eq!(Takes::Rows(&[]).expected(), "an array of tables");
+    }
+
+    /// Each word of a choice sets the choice it names, and no other.
+    #[test]
+    fn every_dock_is_set_by_its_own_name() {
+        let all = every_key(ROOT);
+        let (_, takes) = all
+            .iter()
+            .find(|(path, _)| path.join(".") == "window.dock")
+            .unwrap();
+        let Takes::Choice(words, set) = takes else {
+            panic!("`window.dock` is not a choice");
+        };
+        assert_eq!(*words, Dock::NAMES);
+        let mut settings = Settings::default();
+        for (index, word) in words.iter().enumerate() {
+            set(&mut settings, index);
+            assert_eq!(settings.window.dock, Dock::ALL[index], "{word}");
+        }
     }
 
     /// The limits are of numbers that the settings can hold.

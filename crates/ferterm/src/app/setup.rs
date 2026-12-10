@@ -30,8 +30,10 @@ use std::path::{Path, PathBuf};
 use ferterm_core::Size;
 
 use super::args::Args;
-use crate::config::{self, Binding, Colors, Settings, Warning};
-use crate::input::Keymap;
+use super::window::{Options as WindowOptions, Side};
+use crate::config::{self, Binding, Colors, Dock, Settings, Warning};
+use crate::hotkey::Hotkey;
+use crate::input::{KeyPress, Keymap};
 use crate::profiles::{self, Catalog, Detect, Profile, Run, Ssh};
 use crate::pty::Shell;
 use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
@@ -42,6 +44,7 @@ const FONT_FAMILY: &str = "font.family";
 const FONT_FILE: &str = "font.file";
 const SHELL_PROGRAM: &str = "shell.program";
 const SHELL_PROFILE: &str = "shell.profile";
+const GLOBAL_HOTKEY: &str = "window.global_hotkey";
 
 /// How far the first pane has fallen back: which of the places that a
 /// profile can come from it was last started with.
@@ -368,6 +371,62 @@ impl Setup {
         self.settings.grid
     }
 
+    /// What the window is asked to be besides its size: docked to an edge
+    /// of the screen or not, above the others, and how much of it shows.
+    pub fn window_options(&self) -> WindowOptions {
+        let window = &self.settings.window;
+        let side = match window.dock {
+            Dock::None => None,
+            Dock::Top => Some(Side::Top),
+            Dock::Bottom => Some(Side::Bottom),
+            Dock::Left => Some(Side::Left),
+            Dock::Right => Some(Side::Right),
+        };
+        WindowOptions {
+            dock: side.map(|side| (side, window.dock_size)),
+            always_on_top: window.always_on_top,
+            opacity: window.opacity,
+        }
+    }
+
+    /// Whether the window goes off the screen when it loses the keyboard.
+    pub fn hide_on_focus_loss(&self) -> bool {
+        self.settings.window.hide_on_focus_loss
+    }
+
+    /// The key press that shows and hides the window from whichever program
+    /// has the keyboard: the one the settings name, if they name one that
+    /// can be a hotkey. `None` where they name none, which is no mistake,
+    /// and where what they name is not a key press in the notation of the
+    /// key bindings, or is not one that can be taken from every other
+    /// program, which is a warning.
+    ///
+    /// Ask once, and before [`Setup::problems`].
+    pub fn global_hotkey(&mut self) -> Option<Hotkey> {
+        let written = self.settings.window.global_hotkey.clone()?;
+        let hotkey = written
+            .parse::<KeyPress>()
+            .map_err(|error| error.to_string())
+            .and_then(|press| Hotkey::new(press.key(), press.mods()));
+        match hotkey {
+            Ok(hotkey) => Some(hotkey),
+            Err(problem) => {
+                let message = format!("{written:?}: {problem}; there is no global hotkey");
+                self.warnings.push(warning(GLOBAL_HOTKEY, message));
+                None
+            }
+        }
+    }
+
+    /// Notes that the hotkey of [`Setup::global_hotkey`] could not be
+    /// registered, which `why` says, for the user. It becomes a warning, and
+    /// there is no hotkey.
+    pub fn hotkey_refused(&mut self, why: &str) {
+        let written = self.settings.window.global_hotkey.as_deref().unwrap_or("");
+        let message = format!("{written:?} cannot be a hotkey: {why}; there is none");
+        self.warnings.push(warning(GLOBAL_HOTKEY, message));
+    }
+
     /// How many lines that have scrolled off the top of its screen the
     /// terminal of each pane keeps.
     pub fn scrollback(&self) -> usize {
@@ -621,7 +680,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::{env, fs, process};
 
-    use ferterm_core::{Cell, Terminal};
+    use ferterm_core::{Cell, Key, Mods, Terminal};
 
     use super::super::hints;
     use super::super::strip::tests::{font_file, usual_fonts};
@@ -789,6 +848,141 @@ mod tests {
             [
                 "line 2: hints.alphabet: expected a string of 2 to 64 different characters, none \
               of them a blank, found \"jj\"; the default is used"
+            ]
+        );
+    }
+
+    // The window.
+
+    #[test]
+    fn a_window_that_is_asked_nothing_is_a_plain_one() {
+        let mut setup = without_a_file();
+        assert_eq!(setup.window_options(), WindowOptions::default());
+        assert!(!setup.hide_on_focus_loss());
+        // Nothing is taken from other programs unless it is asked for.
+        assert_eq!(setup.global_hotkey(), None);
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_window_is_docked_to_the_side_the_file_names_and_as_big_as_it_says() {
+        for (name, side) in [
+            ("top", Side::Top),
+            ("bottom", Side::Bottom),
+            ("left", Side::Left),
+            ("right", Side::Right),
+        ] {
+            let text = format!("[window]\ndock = \"{name}\"\ndock_size = 0.3\n");
+            let setup = from_text("dock", &text);
+            assert_eq!(setup.window_options().dock, Some((side, 0.3)), "{name}");
+            assert_eq!(setup.problems(), [] as [&str; 0]);
+        }
+        // Half of the screen is what a docked window takes without a size.
+        let setup = from_text("dock-size", "[window]\ndock = \"top\"\n");
+        assert_eq!(setup.window_options().dock, Some((Side::Top, 0.5)));
+        // A size without a side is a size for no side.
+        let setup = from_text("no-dock", "[window]\ndock_size = 0.3\n");
+        assert_eq!(setup.window_options().dock, None);
+        assert_eq!(
+            from_text("none", "[window]\ndock = \"none\"\n").window_options(),
+            WindowOptions::default()
+        );
+    }
+
+    #[test]
+    fn the_window_is_above_the_others_see_through_and_hidden_as_the_file_says() {
+        let text = "[window]\nalways_on_top = true\nopacity = 0.7\nhide_on_focus_loss = true\n";
+        let setup = from_text("look", text);
+        let options = setup.window_options();
+        assert!(options.always_on_top);
+        assert_eq!(options.opacity, 0.7);
+        assert_eq!(options.dock, None);
+        assert!(setup.hide_on_focus_loss());
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    fn hotkey(key: Key, mods: Mods) -> Option<Hotkey> {
+        Some(Hotkey::new(key, mods).unwrap())
+    }
+
+    #[test]
+    fn a_hotkey_is_written_as_the_keys_of_a_binding_are() {
+        let ctrl_alt = Mods::CTRL | Mods::ALT;
+        for (written, expected) in [
+            ("ctrl+`", hotkey(Key::Char('`'), Mods::CTRL)),
+            ("super+f12", hotkey(Key::F(12), Mods::SUPER)),
+            ("ctrl+alt+t", hotkey(Key::Char('t'), ctrl_alt)),
+            ("alt+ctrl+t", hotkey(Key::Char('t'), ctrl_alt)),
+            ("ctrl+shift+n", hotkey(Key::Char('N'), Mods::CTRL)),
+            ("f9", hotkey(Key::F(9), Mods::empty())),
+            ("ctrl+space", hotkey(Key::Char(' '), Mods::CTRL)),
+        ] {
+            let text = format!("[window]\nglobal_hotkey = \"{written}\"\n");
+            let mut setup = from_text("hotkey", &text);
+            assert_eq!(setup.global_hotkey(), expected, "{written}");
+            assert_eq!(setup.problems(), [] as [&str; 0], "{written}");
+        }
+    }
+
+    #[test]
+    fn a_hotkey_that_is_empty_is_none_and_no_warning() {
+        let mut setup = from_text("no-hotkey", "[window]\nglobal_hotkey = \"\"\n");
+        assert_eq!(setup.global_hotkey(), None);
+        assert_eq!(setup.problems(), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_hotkey_that_is_no_key_press_is_a_warning_and_there_is_none() {
+        let cases = [
+            (
+                "ctrl+foo",
+                "window.global_hotkey: \"ctrl+foo\": unknown key `foo`: expected a key name \
+                 such as `enter` or a single character, after any of `ctrl+`, `shift+`, \
+                 `alt+`, `super+`, all in lower case; there is no global hotkey",
+            ),
+            (
+                "ctrl+a b",
+                "window.global_hotkey: \"ctrl+a b\": unknown key `a b`: expected a key name \
+                 such as `enter` or a single character, after any of `ctrl+`, `shift+`, \
+                 `alt+`, `super+`, all in lower case; there is no global hotkey",
+            ),
+            (
+                "g",
+                "window.global_hotkey: \"g\": `g` would be taken from every program for the \
+                 typing of it: put ctrl+, alt+ or super+ in front of it; there is no global \
+                 hotkey",
+            ),
+            (
+                "shift+tab",
+                "window.global_hotkey: \"shift+tab\": `tab` would be taken from every \
+                 program for the typing of it: put ctrl+, alt+ or super+ in front of it; there \
+                 is no global hotkey",
+            ),
+            (
+                "ctrl+é",
+                "window.global_hotkey: \"ctrl+é\": `é` is not a key that can be a hotkey; \
+                 there is no global hotkey",
+            ),
+        ];
+        for (written, warning) in cases {
+            let text = format!("[window]\nglobal_hotkey = \"{written}\"\n");
+            let mut setup = from_text("bad-hotkey", &text);
+            assert_eq!(setup.global_hotkey(), None, "{written}");
+            assert_eq!(told(&setup), [warning], "{written}");
+        }
+    }
+
+    #[test]
+    fn a_hotkey_that_another_program_has_is_a_warning_and_there_is_none() {
+        let mut setup = from_text("taken", "[window]\nglobal_hotkey = \"ctrl+`\"\n");
+        assert!(setup.global_hotkey().is_some());
+        assert_eq!(told(&setup), [] as [&str; 0]);
+        setup.hotkey_refused("another program has taken it");
+        assert_eq!(
+            told(&setup),
+            [
+                "window.global_hotkey: \"ctrl+`\" cannot be a hotkey: another program has \
+              taken it; there is none"
             ]
         );
     }

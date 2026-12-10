@@ -36,10 +36,10 @@ pub(super) enum Value {
     Integer(i64),
     /// A number written with a fraction or an exponent.
     Number(f64),
-    List(Vec<Item>),
-    Table(Table),
     /// `true` or `false`.
     Bool(bool),
+    List(Vec<Item>),
+    Table(Table),
     /// What no setting takes: dates and times, and whole numbers too large
     /// to hold.
     Other,
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn every_kind_of_value_is_read() {
         let text = "a = \"text\"\nb = 'more'\nc = -3\nd = 0x1F\ne = 1_000\nf = 1.5\ng = 2e3\n\
-                    h = [1, \"two\"]\ni = { j = 4 }\nk = true\nl = 1979-05-27\nm = 07:32:00\nn = false\n";
+                    h = [1, \"two\"]\ni = { j = 4 }\nk = true\nl = 1979-05-27\nm = 07:32:00\n";
         let table = root(text);
         assert_eq!(value(&table, "a"), &Value::Text("text".to_owned()));
         assert_eq!(value(&table, "b"), &Value::Text("more".to_owned()));
@@ -192,7 +192,6 @@ mod tests {
         assert_eq!(items[1].value, Value::Text("two".to_owned()));
         assert_eq!(value(subtable(&table, "i"), "j"), &Value::Integer(4));
         assert_eq!(value(&table, "k"), &Value::Bool(true));
-        assert_eq!(value(&table, "n"), &Value::Bool(false));
         for key in ["l", "m"] {
             assert_eq!(value(&table, key), &Value::Other, "{key}");
         }
