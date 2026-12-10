@@ -61,6 +61,7 @@ fn a_text_that_sets_nothing_gives_the_defaults() {
         "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[recordings]\n[colors]\n[colors.ansi]\n",
         "[keys]\n[keys.insert]\n[keys.normal]\n[keys.visual]\n",
         "font = {}\nkeys = { normal = {} }\n",
+        "profiles = []\n",
     ];
     for text in nothing {
         assert_eq!(settings(text), Settings::default(), "{text:?}");
@@ -90,6 +91,9 @@ lines = 2000
 [shell]
 program = "pwsh.exe"
 args = ["-NoLogo", "-NoProfile"]
+profile = "Work"
+detect = false
+on_exit = "keep"
 
 [hints]
 alphabet = "aoeuidhtns"
@@ -160,7 +164,11 @@ fn every_key_is_applied() {
         shell: Shell {
             program: Some("pwsh.exe".to_owned()),
             args: vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
+            profile: Some("Work".to_owned()),
+            detect: false,
+            on_exit: crate::config::OnExit::Keep,
         },
+        profiles: Vec::new(),
         hint_alphabet: "aoeuidhtns".to_owned(),
         recordings_dir: Some(PathBuf::from(r"D:\Casts")),
         colors: Colors {
@@ -684,7 +692,7 @@ fn a_text_of_nothing_but_mistakes_is_read_like_any_other() {
         [
             format!(
                 "line 1: \"{cut}…\": unknown key, ignored; the known ones here are font, window, \
-                 scrollback, shell, hints, recordings, colors and keys"
+                 scrollback, shell, profiles, hints, recordings, colors and keys"
             ),
             format!(
                 "line 3: keys.normal.q: unknown command \"{}…, the binding is ignored",
@@ -704,7 +712,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("title = \"mine\"\n"),
         [
             "line 1: title: unknown key, ignored; the known ones here are font, window, \
-          scrollback, shell, hints, recordings, colors and keys"
+          scrollback, shell, profiles, hints, recordings, colors and keys"
         ]
     );
     assert_eq!(
@@ -756,7 +764,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("[\"my table\"]\n\"a key\" = 1\n"),
         [
             "line 1: \"my table\": unknown table, ignored; the known ones here are font, \
-          window, scrollback, shell, hints, recordings, colors and keys"
+          window, scrollback, shell, profiles, hints, recordings, colors and keys"
         ]
     );
 }
@@ -765,11 +773,11 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
 /// for each of its keys.
 #[test]
 fn an_unknown_table_is_one_warning_whatever_it_holds() {
-    let text = "[profiles.work]\nsize = 1\ncolumns = 2\n[profiles.home]\nsize = 3\n";
+    let text = "[themes.work]\nsize = 1\ncolumns = 2\n[themes.home]\nsize = 3\n";
     let found = warnings(text);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
-        found[0].starts_with("line 1: profiles: unknown table, ignored"),
+        found[0].starts_with("line 1: themes: unknown table, ignored"),
         "{found:?}"
     );
 }
@@ -916,7 +924,7 @@ fn every_mistake_gets_its_own_warning_in_the_order_of_the_file() {
             "line 6: window.columns: expected a whole number from 20 to 1000, found 3; the \
              default is used",
             "line 8: tabs: unknown table, ignored; the known ones here are font, window, \
-             scrollback, shell, hints, recordings, colors and keys",
+             scrollback, shell, profiles, hints, recordings, colors and keys",
             "line 12: colors.cursor: expected a colour written as \"#RRGGBB\", found \"white\"; \
              the default is used",
             "line 15: keys.normal.\"g x\": unknown command \"explode\", the binding is ignored",
@@ -929,7 +937,7 @@ fn every_mistake_gets_its_own_warning_in_the_order_of_the_file() {
 #[test]
 fn a_file_for_a_newer_version_applies_as_far_as_it_is_understood() {
     let text = "version = 2\n\n[font]\nsize = 14\nfamily = [\"Iosevka\", \"Consolas\"]\n\
-                ligatures = true\n\n[[profiles]]\nname = \"work\"\nstarted = 2027-01-01\n\n\
+                ligatures = true\n\n[[themes]]\nname = \"work\"\nstarted = 2027-01-01\n\n\
                 [keys.normal]\n\"g h\" = \"open_hints\"\n\"Z Z\" = \"unbind\"\n\n\
                 [keys.hint]\n\"esc\" = \"cancel\"\n";
     let (read, found) = read(text);
@@ -947,7 +955,7 @@ fn a_file_for_a_newer_version_applies_as_far_as_it_is_understood() {
             (Some(1), "version"),
             (Some(5), "font.family"),
             (Some(6), "font.ligatures"),
-            (Some(8), "profiles"),
+            (Some(8), "themes"),
             (Some(13), "keys.normal.\"g h\""),
             (Some(16), "keys.hint"),
         ]

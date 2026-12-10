@@ -20,6 +20,14 @@
 //! of both right where the terminal is fed them, and of nothing else: what
 //! is typed never passes there.
 //!
+//! # Starting again
+//!
+//! A pane can start its program again, in the same terminal: [`Live::restart`]
+//! gives it a new PTY and a new reader thread and leaves everything that the
+//! terminal holds, the scrollback and a recording that is going among it.
+//! The thread of the old program is read to its end as that of a pane that
+//! has been ended is, and is waited for by [`Live::end`].
+//!
 //! # Ending
 //!
 //! [`Live::end`] tells the shell to go and returns at once, with an
@@ -30,6 +38,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
+use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
@@ -40,7 +49,7 @@ use ferterm_core::{Size, Terminal};
 
 use super::super::recordings::{Bytes, Recordings};
 use super::tap::Tap;
-use super::{RECORDING, UNTITLED, Wake};
+use super::{RECORDING, Wake};
 use crate::pty::{Pty, Shell};
 
 /// The most output one read takes from the PTY, and so the size of the largest
@@ -68,7 +77,31 @@ pub struct Live {
     /// Records what the terminal is fed, while a recording is being made.
     tap: Tap,
     exited: bool,
+    /// When the program was started, and how long it ran, once it has
+    /// exited.
+    started: Instant,
+    ran: Duration,
+    /// The reader threads of the programs that were left behind by
+    /// [`Live::restart`], each as `reader_over` is, those that are over
+    /// among them dropped as new ones are added.
+    gone: Vec<Receiver<()>>,
 }
+
+/// How a program ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exit {
+    /// The code it exited with, if that can be told.
+    pub code: Option<u32>,
+    /// How long it ran, from its start to the end of its output.
+    pub ran: Duration,
+}
+
+/// What a terminal is brought back to before a program is started in it
+/// again, or a line is written that the program has ended: the look of the
+/// text, the modes that a program can leave on, the scroll region and the
+/// character sets. What the pane shows stays where it is. See
+/// [`Live::reset`], which also brings back the main screen.
+const RESET: &[u8] = b"\x1b[0m\x1b[?1l\x1b[?6l\x1b[?7h\x1b[?2004l\x1b[4l\x1b[r\x1b(B\x1b[?25h";
 
 impl Live {
     /// Starts `shell` in a terminal of `size` cells that keeps `scrollback`
@@ -108,25 +141,11 @@ impl Live {
         name: String,
         wake: &Wake,
     ) -> io::Result<Live> {
-        let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
-        let (reading, reader_over): (Sender<()>, _) = mpsc::channel();
-        let notified = Arc::new(AtomicBool::new(false));
-        let asked = Arc::clone(&notified);
-        let wake = Arc::clone(wake);
-        thread::Builder::new().name(name).spawn(move || {
-            forward(reader, queue, || {
-                if !asked.swap(true, Ordering::AcqRel) {
-                    wake();
-                }
-            });
-            // The queue has lost its sending end, which is how the pane
-            // learns that the output is over. This wake is not held back:
-            // the pane may have looked just before that happened.
-            wake();
-            // Given up last of all: whoever waits for the shell to be
-            // gone is waiting for this.
-            drop(reading);
-        })?;
+        let Reading {
+            output,
+            over: reader_over,
+            notified,
+        } = read_in_thread(reader, name, wake)?;
         Ok(Live {
             terminal,
             pty,
@@ -135,6 +154,99 @@ impl Live {
             notified,
             tap: Tap::default(),
             exited: false,
+            started: Instant::now(),
+            ran: Duration::ZERO,
+            gone: Vec::new(),
+        })
+    }
+
+    /// Ends the program, if it is still there, and starts `shell` in its
+    /// place, in the terminal that the pane has: its scrollback and the
+    /// recording that is being made of it stay as they are. The terminal is
+    /// brought back to a state a program can start in ([`RESET`]), and what
+    /// the screen shows is moved up into the scrollback, as a program that
+    /// printed lines to the end of it would have moved it: the console
+    /// that the new program is started in clears the screen it is given,
+    /// and would otherwise write over what the old program left.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the program cannot be started, or the reader thread cannot
+    /// be created. The program that was there is left as it was.
+    pub fn restart(&mut self, shell: &Shell, name: String, wake: &Wake) -> io::Result<()> {
+        let (pty, reader) = Pty::spawn(shell, self.terminal.size())?;
+        // If this fails, `pty` goes with the return, and the program with it.
+        let reading = read_in_thread(reader, name, wake)?;
+        self.reset();
+        self.scroll_screen_away();
+        // The old program is told to go by dropping its half. Its thread
+        // reads on to the end of its output and drops what it reads, as that
+        // of a pane that was ended does, and is waited for by `end`.
+        drop(mem::replace(&mut self.pty, pty));
+        self.gone
+            .retain(|over| !matches!(over.try_recv(), Err(TryRecvError::Disconnected)));
+        self.gone
+            .push(mem::replace(&mut self.reader_over, reading.over));
+        self.output = reading.output;
+        self.notified = reading.notified;
+        self.exited = false;
+        self.started = Instant::now();
+        self.ran = Duration::ZERO;
+        Ok(())
+    }
+
+    /// Brings the terminal back to a state that a program can start in, or
+    /// that a line can be written in: the main screen is shown, if the
+    /// program left the other one up, and what [`RESET`] says. The cursor
+    /// is where it was, in the main screen: leaving a screen that is not up
+    /// would take it to where it was saved, and setting the scroll region
+    /// and the origin mode take it home.
+    pub fn reset(&mut self) {
+        if self.terminal.is_alternate_screen() {
+            self.say(b"\x1b[?1049l");
+        }
+        let cursor = self.terminal.cursor();
+        self.say(RESET);
+        let back = format!("\x1b[{};{}H", cursor.row + 1, cursor.col + 1);
+        self.say(back.as_bytes());
+    }
+
+    /// Moves what the screen shows, down to its last row that has text or
+    /// the cursor, up into the scrollback, by printing the lines that
+    /// would. The screen is left blank, and a screen that was blank is left
+    /// as it was.
+    fn scroll_screen_away(&mut self) {
+        let rows = self.terminal.size().rows;
+        // The screen is the last `rows` lines held, wherever the viewport is.
+        let top = self.terminal.lines().end.saturating_sub(u64::from(rows));
+        let text = |row: u16| {
+            let line = self.terminal.line(top + u64::from(row));
+            line.iter().any(|cell| cell.ch != ' ')
+        };
+        let last_text = (0..rows).rev().find(|&row| text(row));
+        let cursor = self.terminal.cursor().row;
+        let used = last_text.map_or(0, |row| row + 1).max(cursor + 1);
+        // A cursor alone, on a screen that is blank, has nothing to move.
+        if last_text.is_none() && self.terminal.cursor().col == 0 {
+            return;
+        }
+        let mut moving = format!("\x1b[{rows};1H").into_bytes();
+        moving.resize(moving.len() + usize::from(used), b'\n');
+        self.say(&moving);
+    }
+
+    /// Feeds the terminal `bytes` as if the program had printed them, and
+    /// records them as it records what is printed.
+    pub fn say(&mut self, bytes: &[u8]) {
+        self.terminal.advance(bytes);
+        self.tap.output(bytes);
+    }
+
+    /// How the program ended, once it has.
+    pub fn exit(&self) -> Option<Exit> {
+        self.exited.then(|| Exit {
+            code: self.pty.exit_code(),
+            ran: self.ran,
         })
     }
 
@@ -171,7 +283,10 @@ impl Live {
                 }
                 Err(TryRecvError::Empty) => return (false, fed),
                 Err(TryRecvError::Disconnected) => {
-                    self.exited = true;
+                    if !self.exited {
+                        self.exited = true;
+                        self.ran = self.started.elapsed();
+                    }
                     return (false, fed);
                 }
             }
@@ -211,14 +326,15 @@ impl Live {
     }
 
     /// Adds to `title` what a tab is to call the pane: the title that the
-    /// shell has set, or the program's name. While a recording is being
-    /// made, that follows the mark of one and the size of its file so far.
-    pub fn title(&self, title: &mut String) {
+    /// shell has set, or `unset` where it has set none. While a recording
+    /// is being made, that follows the mark of one and the size of its file
+    /// so far.
+    pub fn title(&self, title: &mut String, unset: &str) {
         if let Some(bytes) = self.tap.bytes() {
             let _ = write!(title, "{RECORDING} {} ", Bytes(bytes));
         }
         let set = self.terminal.title();
-        title.push_str(if set.is_empty() { UNTITLED } else { set });
+        title.push_str(if set.is_empty() { unset } else { set });
     }
 
     /// True while what the terminal is fed is being recorded.
@@ -252,6 +368,7 @@ impl Live {
             pty,
             reader_over,
             tap,
+            gone,
             ..
         } = self;
         // Ends the session, without blocking. The rest goes when this
@@ -259,6 +376,7 @@ impl Live {
         // thread that nobody takes what it reads any more.
         drop(pty);
         let (told, mut over) = tap.end();
+        over.extend(gone);
         over.push(reader_over);
         Ending { over, told }
     }
@@ -305,6 +423,50 @@ impl Ending {
         };
         self.over.iter().all(is_over)
     }
+}
+
+/// What a reader thread leaves for the pane that started it.
+struct Reading {
+    /// What it read, in chunks.
+    output: Receiver<Vec<u8>>,
+    /// Disconnects when the thread is over.
+    over: Receiver<()>,
+    /// Set when it asks for a wake, cleared by the pane when it looks.
+    notified: Arc<AtomicBool>,
+}
+
+/// Starts the thread that moves what `reader` gives to the queue of the
+/// pane, and asks `wake` for a wake as the pane needs one: see
+/// [`Live::around`].
+fn read_in_thread(
+    reader: impl Read + Send + 'static,
+    name: String,
+    wake: &Wake,
+) -> io::Result<Reading> {
+    let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
+    let (reading, over): (Sender<()>, _) = mpsc::channel();
+    let notified = Arc::new(AtomicBool::new(false));
+    let asked = Arc::clone(&notified);
+    let wake = Arc::clone(wake);
+    thread::Builder::new().name(name).spawn(move || {
+        forward(reader, queue, || {
+            if !asked.swap(true, Ordering::AcqRel) {
+                wake();
+            }
+        });
+        // The queue has lost its sending end, which is how the pane
+        // learns that the output is over. This wake is not held back:
+        // the pane may have looked just before that happened.
+        wake();
+        // Given up last of all: whoever waits for the shell to be
+        // gone is waiting for this.
+        drop(reading);
+    })?;
+    Ok(Reading {
+        output,
+        over,
+        notified,
+    })
 }
 
 /// The reader thread's whole job: moves the shell's output from the PTY into

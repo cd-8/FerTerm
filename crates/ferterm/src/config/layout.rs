@@ -8,6 +8,7 @@
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
+use super::profile::{OnExit, PROFILE};
 use super::settings::{Colors, Dock, Font, Rgb, Settings, Window};
 use crate::command::Mode;
 
@@ -39,6 +40,17 @@ pub(super) enum Takes {
     Choice(&'static [&'static str], fn(&mut Settings, usize)),
     /// A colour. The function gives the place it is kept.
     Color(fn(&mut Colors) -> &mut Rgb),
+    /// A colour that is not one of the `colors` table's: it is given to the
+    /// function, which keeps it where it belongs.
+    Tint(fn(&mut Settings, Rgb)),
+    /// A table whose values are all strings: names and what they are set
+    /// to, in the order the file has them.
+    Pairs(fn(&mut Settings, Vec<(String, String)>)),
+    /// An array of tables, written as `[[name]]` one after another, each
+    /// with the keys given. A table that is not valid is left out and the
+    /// others are read. What it means for the table to be valid is for the
+    /// reader to say.
+    Rows(Keys),
 }
 
 impl Takes {
@@ -75,7 +87,9 @@ impl Takes {
                     _ => format!("one of {}", quoted.join("")),
                 }
             }
-            Takes::Color(_) => "a colour written as \"#RRGGBB\"".to_owned(),
+            Takes::Color(_) | Takes::Tint(_) => "a colour written as \"#RRGGBB\"".to_owned(),
+            Takes::Pairs(_) => "a table of strings".to_owned(),
+            Takes::Rows(_) => "an array of tables".to_owned(),
         }
     }
 }
@@ -93,6 +107,7 @@ pub(super) const ROOT: Keys = &[
     ("window", Takes::Table(WINDOW)),
     ("scrollback", Takes::Table(SCROLLBACK)),
     ("shell", Takes::Table(SHELL)),
+    ("profiles", Takes::Rows(PROFILE)),
     ("hints", Takes::Table(HINTS)),
     ("recordings", Takes::Table(RECORDINGS)),
     ("colors", Takes::Table(COLORS)),
@@ -176,6 +191,20 @@ const SHELL: Keys = &[
     (
         "args",
         Takes::Texts(|settings, args| settings.shell.args = args),
+    ),
+    (
+        "profile",
+        Takes::Text(|settings, name| settings.shell.profile = given(name)),
+    ),
+    (
+        "detect",
+        Takes::Flag(|settings, detect| settings.shell.detect = detect),
+    ),
+    (
+        "on_exit",
+        Takes::Choice(OnExit::WORDS, |settings, word| {
+            settings.shell.on_exit = OnExit::ALL[word];
+        }),
     ),
 ];
 
@@ -281,7 +310,9 @@ pub(super) mod tests {
     use std::collections::HashSet;
 
     /// The path to every key of `keys` and of the tables below it, with
-    /// what the key takes.
+    /// what the key takes. The keys of an array of tables are not among
+    /// them, nor is the array: it is written out in full, and the example
+    /// shows one only in a comment. `PROFILE` has its own tests.
     pub fn every_key(keys: Keys) -> Vec<(Vec<&'static str>, &'static Takes)> {
         fn collect(
             keys: Keys,
@@ -289,6 +320,9 @@ pub(super) mod tests {
             all: &mut Vec<(Vec<&'static str>, &'static Takes)>,
         ) {
             for (name, takes) in keys {
+                if matches!(takes, Takes::Rows(_)) {
+                    continue;
+                }
                 path.push(name);
                 all.push((path.clone(), takes));
                 if let Takes::Table(inner) = takes {
@@ -335,6 +369,9 @@ pub(super) mod tests {
                 "shell",
                 "shell.program",
                 "shell.args",
+                "shell.profile",
+                "shell.detect",
+                "shell.on_exit",
                 "hints",
                 "hints.alphabet",
                 "recordings",
@@ -509,6 +546,30 @@ pub(super) mod tests {
             "a whole number from 0 to 100000"
         );
         assert_eq!(expected("colors.cursor"), "a colour written as \"#RRGGBB\"");
+        assert_eq!(expected("shell.profile"), "a string");
+        assert_eq!(expected("shell.detect"), "true or false");
+        assert_eq!(
+            expected("shell.on_exit"),
+            "one of \"close\", \"keep\", \"auto\" or \"reconnect\""
+        );
+    }
+
+    #[test]
+    fn the_profiles_are_an_array_of_tables_that_the_lists_of_keys_leave_out() {
+        let (_, takes) = ROOT.iter().find(|(name, _)| *name == "profiles").unwrap();
+        assert_eq!(takes.expected(), "an array of tables");
+        assert!(matches!(takes, Takes::Rows(keys) if std::ptr::eq(*keys, PROFILE)));
+        assert!(paths().iter().all(|path| !path.starts_with("profiles")));
+    }
+
+    #[test]
+    fn the_other_kinds_of_value_are_said_in_words() {
+        assert_eq!(Takes::Pairs(|_, _| {}).expected(), "a table of strings");
+        assert_eq!(
+            Takes::Tint(|_, _| {}).expected(),
+            "a colour written as \"#RRGGBB\""
+        );
+        assert_eq!(Takes::Rows(&[]).expected(), "an array of tables");
     }
 
     /// Each word of a choice sets the choice it names, and no other.

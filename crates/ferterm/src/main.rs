@@ -19,6 +19,7 @@ mod config;
 mod hotkey;
 mod input;
 mod open;
+mod profiles;
 mod pty;
 mod record;
 mod render;

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use ferterm_core::Size;
 
+use super::profile::{OnExit, Profile};
 use crate::command::{Command, Mode};
 
 /// Everything a user can set.
@@ -27,6 +28,9 @@ pub struct Settings {
     /// pane keeps. With zero, none are kept.
     pub scrollback: usize,
     pub shell: Shell,
+    /// The profiles that a tab can be opened with, in the order the file
+    /// has them. No two have the same name, ignoring case.
+    pub profiles: Vec<Profile>,
     /// The keys that the labels of hint mode are made of, the ones to use
     /// first coming first. In settings that were loaded, at least two of
     /// its characters are different ones that show.
@@ -53,6 +57,7 @@ impl Default for Settings {
             window: Window::default(),
             scrollback: 10_000,
             shell: Shell::default(),
+            profiles: Vec::new(),
             // The home row, then the row above it, then the row below.
             hint_alphabet: "asdfghjklqwertyuiopzxcvbnm".to_owned(),
             recordings_dir: None,
@@ -164,8 +169,8 @@ impl Dock {
     pub const NAMES: [&'static str; 5] = ["none", "top", "bottom", "left", "right"];
 }
 
-/// The program that runs in every pane.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What runs in a pane that was not opened with a profile of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shell {
     /// The executable: a path, or a file name to search for the way the
     /// platform does. `None` means the platform's default shell, which is
@@ -174,6 +179,29 @@ pub struct Shell {
     /// The arguments passed to the program, one each. They are for the
     /// platform's default shell too when no program is named.
     pub args: Vec<String>,
+    /// The name of the profile that new tabs are opened with. `None` means
+    /// `program` and `args`, or the platform's default shell where there is
+    /// no program. Whether there is a profile of that name is for the app
+    /// to find out and say.
+    pub profile: Option<String>,
+    /// Whether the shells that the machine has are listed with the
+    /// profiles, and can be named as `profile`.
+    pub detect: bool,
+    /// What becomes of a pane when its program has ended, for every
+    /// profile that does not say.
+    pub on_exit: OnExit,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Shell {
+            program: None,
+            args: Vec::new(),
+            profile: None,
+            detect: true,
+            on_exit: OnExit::default(),
+        }
+    }
 }
 
 /// An opaque colour: red, green and blue.
@@ -298,6 +326,10 @@ mod tests {
         assert_eq!(settings.scrollback, 10_000);
         assert_eq!(settings.shell.program, None);
         assert!(settings.shell.args.is_empty());
+        assert_eq!(settings.shell.profile, None);
+        assert!(settings.shell.detect);
+        assert_eq!(settings.shell.on_exit, OnExit::Auto);
+        assert!(settings.profiles.is_empty());
         assert_eq!(settings.hint_alphabet, "asdfghjklqwertyuiopzxcvbnm");
         assert_eq!(settings.recordings_dir, None);
         assert!(settings.keys.is_empty());
@@ -373,6 +405,7 @@ mod tests {
         assert_eq!(before.window, after.window);
         assert_eq!(before.scrollback, after.scrollback);
         assert_eq!(before.shell, after.shell);
+        assert_eq!(before.profiles, after.profiles);
         assert_eq!(before.hint_alphabet, after.hint_alphabet);
         assert_eq!(before.recordings_dir, after.recordings_dir);
         assert_ne!(before.colors, after.colors);
