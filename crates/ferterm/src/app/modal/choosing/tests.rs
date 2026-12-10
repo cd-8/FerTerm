@@ -718,35 +718,35 @@ fn the_palette_is_drawn_on_its_rows_alone_and_a_key_repaints_what_it_changed() {
     assert!(all(&cell(&frame, 0, 2), chosen_row));
 
     // A character repaints what is typed and the rows of the list, and
-    // leaves the rows below the list alone. Four commands have `focus_`
-    // in them: the rows below those four are the shell's again.
+    // leaves the rows below the list alone. Six commands have `focus_`
+    // in them: the rows below those six are the shell's again.
     type_text(&mut choosing, "focus_");
-    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 4);
+    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 6);
     mark_everything(&mut frame);
     draw_list(&mut frame, &mut terminal, &mut choosing);
     assert_eq!(repainted_rows(&frame), (0..11).collect::<Vec<u32>>());
     let as_before = |row: &u32| row_pixels(&frame, *row) == row_in(&before, &frame, *row);
     assert_eq!(
         (0..11).filter(as_before).collect::<Vec<u32>>(),
-        (5..11).collect::<Vec<u32>>()
+        (7..11).collect::<Vec<u32>>()
     );
-    // One character more, with the same four commands found: what is
+    // One character more, with the same six commands found: what is
     // typed is painted again, and the rows where another character is
     // set apart, and not one row below the list.
     type_text(&mut choosing, "p");
-    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 4);
+    assert_eq!(listed(&mut choosing, &terminal).len(), 1 + 6);
     mark_everything(&mut frame);
     draw_list(&mut frame, &mut terminal, &mut choosing);
     let repainted = repainted_rows(&frame);
     assert!(
-        repainted.contains(&0) && repainted.iter().all(|&row| row < 5),
+        repainted.contains(&0) && repainted.iter().all(|&row| row < 7),
         "{repainted:?}"
     );
 
     // Closed, it leaves the rows it had as they were before it.
     mark_everything(&mut frame);
     draw(&mut frame, &mut terminal, &Overlay::default());
-    assert_eq!(repainted_rows(&frame), [0, 1, 2, 3, 4]);
+    assert_eq!(repainted_rows(&frame), [0, 1, 2, 3, 4, 5, 6]);
     let as_before = |(now, then): (&u32, &u32)| *now == MARK || now == then;
     assert!(frame.pixels.iter().zip(&before).all(as_before));
 }

@@ -372,7 +372,7 @@ impl Command {
             ResizePane(Direction::Down) => "Move the pane's line down",
             ResizePane(Direction::Up) => "Move the pane's line up",
             ResizePane(Direction::Right) => "Move the pane's line to the right",
-            EqualizePanes => "Give the panes of the tab equal room",
+            EqualizePanes => "Give each pane of the tab the same room",
             ToggleBroadcast => "Type in every pane of the tab at once, or in one",
             ClosePane => "Close the focused pane and end its shell",
 
