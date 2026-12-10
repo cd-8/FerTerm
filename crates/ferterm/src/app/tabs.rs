@@ -472,6 +472,24 @@ impl Tabs {
         }
     }
 
+    /// Closes the tab at `index`, whether or not it is the active one, with
+    /// every pane in it, which the change lists as closed. If it is not the
+    /// active tab, that stays active and what is on show stays as it is.
+    /// Does nothing if there is no such tab.
+    pub fn close_tab_at(&mut self, index: usize) -> Change {
+        if index == self.active {
+            return self.close_tab();
+        }
+        if index >= self.tabs.len() {
+            return Change::NONE;
+        }
+        let tab = self.remove_tab(index);
+        Change {
+            closed: tab.splits.panes(),
+            ..Change::NONE
+        }
+    }
+
     /// Closes the active tab with every pane in it, which the change lists
     /// as closed. The tab after it becomes active, or the tab before it if
     /// there is none after; the last tab leaves the model empty, and in an

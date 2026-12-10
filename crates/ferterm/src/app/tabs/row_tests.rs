@@ -344,6 +344,69 @@ fn closing_tabs_by_their_place_keeps_the_way_back_where_it_still_goes() {
 }
 
 #[test]
+fn a_tab_closed_by_its_place_leaves_the_tab_on_show_on_show() {
+    let mut tabs = tabs_of(5);
+    let _ = tabs.select_tab(3);
+    // One to the left of it, and then one to the right: the same tab is on
+    // show, in whichever place it has come to.
+    assert_eq!(tabs.close_tab_at(1), closed_apart(&[1]));
+    assert_eq!(
+        (row(&tabs), tabs.active(), shown(&tabs)),
+        (vec![0, 2, 3, 4], Some(2), Some(3))
+    );
+    assert_eq!(tabs.close_tab_at(3), closed_apart(&[4]));
+    assert_eq!(
+        (row(&tabs), tabs.active(), shown(&tabs)),
+        (vec![0, 2, 3], Some(2), Some(3))
+    );
+
+    // The one on show is closed as the command closes it.
+    assert_eq!(
+        tabs.close_tab_at(2),
+        Change {
+            closed: vec![pane(3)],
+            ..Change::SHOWN
+        }
+    );
+    assert_eq!((row(&tabs), shown(&tabs)), (vec![0, 2], Some(2)));
+
+    // No tab, no change.
+    for missing in [2, 3, usize::MAX] {
+        assert_eq!(tabs.close_tab_at(missing), Change::NONE, "{missing}");
+    }
+    assert_eq!(row(&tabs), [0, 2]);
+    // The last tab leaves nothing, and nothing is left to close.
+    let _ = tabs.close_tab_at(0);
+    let _ = tabs.close_tab_at(0);
+    assert!(tabs.is_empty());
+    assert_eq!(tabs.close_tab_at(0), Change::NONE);
+}
+
+#[test]
+fn closing_a_tab_by_its_place_closes_all_its_panes_and_keeps_the_way_back() {
+    let mut tabs = Tabs::new(pane(0));
+    let _ = tabs.new_tab(pane(1));
+    let _ = tabs.split(Direction::Right, pane(2));
+    let _ = tabs.new_tab(pane(3));
+    let _ = tabs.select_tab(0);
+    let _ = tabs.select_tab(2);
+    let layout = tabs.layout(Size::new(20, 8));
+    assert_eq!(tabs.close_tab_at(1), closed_apart(&[1, 2]));
+    assert_eq!(tabs.layout(Size::new(20, 8)), layout);
+    // The tab shown before the one that is shown now is still the one that
+    // is gone back to, in its new place.
+    assert_eq!(tabs.toggle_last_tab(), Change::SHOWN);
+    assert_eq!(shown(&tabs), Some(0));
+
+    // One that was gone back to is not.
+    let mut tabs = tabs_of(3);
+    let _ = tabs.select_tab(0);
+    let _ = tabs.select_tab(2);
+    assert_eq!(tabs.close_tab_at(0), closed_apart(&[0]));
+    assert_eq!(tabs.toggle_last_tab(), Change::NONE);
+}
+
+#[test]
 fn a_tab_that_is_not_shown_has_activity_where_one_of_its_panes_printed() {
     let mut tabs = Tabs::new(pane(0));
     let _ = tabs.new_tab(pane(1));
@@ -416,7 +479,7 @@ fn every_way_of_showing_a_tab_has_it_seen() {
     let _ = tabs.close_tab();
     assert_eq!(shown(&tabs), Some(2));
     assert!(!on_show(&tabs));
-    assert_eq!(tabs.tab_marks().next().unwrap().activity, true);
+    assert!(tabs.tab_marks().next().unwrap().activity);
 
     // By the last pane of the tab on show closing, which comes to the same.
     let mut tabs = tabs_of(3);
@@ -431,7 +494,7 @@ fn every_way_of_showing_a_tab_has_it_seen() {
     marked(&mut tabs, &[1]);
     let _ = tabs.new_tab(pane(2));
     assert!(!on_show(&tabs));
-    assert_eq!(tabs.tab_marks().nth(2).unwrap().activity, true);
+    assert!(tabs.tab_marks().nth(2).unwrap().activity);
 }
 
 /// The row of tabs as a plain account, to compare the model with: for each
