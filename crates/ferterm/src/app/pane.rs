@@ -6,10 +6,13 @@
 //! says that something is due, draws its terminal, hands it the keys that
 //! no binding takes, and closes it once it has ended.
 //!
-//! - `live`: a shell runs in the pane. What the shell prints feeds the
-//!   terminal, the keys go to the shell, and the pane has ended when the
-//!   shell has exited. What its terminal is fed can be recorded, which is
-//!   the work of `tap`.
+//! - `live`: a shell runs in the pane, or a Telnet connection or a serial
+//!   port is open in it. What the shell prints, or the other end sends,
+//!   feeds the terminal, the keys go to the shell or to the other end, and
+//!   the pane has ended when the shell has exited or the connection is over.
+//!   What feeds the pane is `feed`'s to say, and what a serial profile does
+//!   to what goes through its port is `shape`'s. What its terminal is fed
+//!   can be recorded, which is the work of `tap`.
 //! - `replay`: a recording is played in the pane. The recording feeds the
 //!   terminal as time passes, the keys work the player, and the pane has
 //!   ended when the user has closed it.
@@ -22,10 +25,14 @@
 //! the owner to look at: output of its shell, the end of that shell, a
 //! recording that was opened, news of a recording that was made.
 
+#[cfg(test)]
+mod connection_tests;
+mod feed;
 mod live;
 #[cfg(test)]
 mod profile_tests;
 mod replay;
+mod shape;
 mod tap;
 
 use std::io;
@@ -36,11 +43,12 @@ use std::time::{Duration, Instant};
 
 use ferterm_core::{Key, Mods, Size, Terminal};
 
+use self::feed::Start;
 pub use self::live::Ending;
 use self::live::{Exit, Live};
 use self::replay::Replay;
 use super::recordings::Recordings;
-use crate::profiles::{Invocation, Profile, Then};
+use crate::profiles::{Profile, Run, Then};
 use crate::pty::Shell;
 
 /// What a pane is called until its shell sets a title.
@@ -134,7 +142,14 @@ impl Pane {
 
     /// Starts what `profile` says in a terminal of `size` cells that keeps
     /// `scrollback` lines of what scrolls off its top: its program, in its
-    /// directory, with its variables. `wake` is as [`Pane::spawn`] has it.
+    /// directory, with its variables; or its Telnet connection or serial
+    /// port. `wake` is as [`Pane::spawn`] has it.
+    ///
+    /// A connection is made on a thread of its own, and the pane is there
+    /// before it is: it says that the connection is being made, and what
+    /// comes of that, which is either what the other end sends or why there
+    /// is none. Nothing that is typed in the meantime is sent. So this does
+    /// not wait for the network, or for a port to open.
     ///
     /// The pane remembers the profile, to start it again where it is
     /// ([`Pane::restart`]) and for a pane that is made from this one
@@ -153,8 +168,8 @@ impl Pane {
         wake: impl Fn(PaneId) + Send + Sync + 'static,
     ) -> io::Result<Pane> {
         let wake = waking(id, wake);
-        let shell = shell_of(profile, profile.directory.as_deref());
-        let live = Live::spawn(&shell, size, scrollback, thread_name(id), &wake)?;
+        let start = Start::of(profile, profile.directory.as_deref());
+        let live = Live::start(start, size, scrollback, thread_name(id), &wake)?;
         let mut pane = Pane::of(id, Kind::Live(Box::new(live)), wake);
         pane.directory.clone_from(&profile.directory);
         pane.profile = Some(profile.clone());
@@ -248,11 +263,11 @@ impl Pane {
         let (Some(profile), Kind::Live(live)) = (&self.profile, &mut self.kind) else {
             return Err("this pane has no program to start again".to_owned());
         };
-        let shell = shell_of(profile, self.directory.as_deref());
-        live.restart(&shell, thread_name(self.id), &self.wake)
+        let start = Start::of(profile, self.directory.as_deref());
+        live.restart(start, thread_name(self.id), &self.wake)
             .map_err(|error| {
-                let program = shell.program.to_string_lossy();
-                format!("cannot start {program}: {error}")
+                let program = profile.run.starts();
+                format!("cannot start {}: {error}", program.to_string_lossy())
             })?;
         self.kept = false;
         self.settled = false;
@@ -567,7 +582,7 @@ impl Pane {
         let (Some(profile), Kind::Live(live)) = (&self.profile, &mut self.kind) else {
             return;
         };
-        let line = ended(profile.run.is_connection(), exit.code);
+        let line = ended(&profile.run, exit.code);
         live.reset();
         if live.terminal().cursor().col != 0 {
             live.say(b"\r\n");
@@ -586,8 +601,27 @@ impl Pane {
         }
         self.scroll_to_bottom();
         if let Kind::Live(live) = &mut self.kind {
-            live.write(bytes);
+            live.typed(bytes);
         }
+    }
+
+    /// The pane of `profile`, a Telnet connection or a serial port, that is
+    /// made by `connection` and not by what the profile says: for a test
+    /// that has no port, or wants to say when the connection is made.
+    #[cfg(test)]
+    fn connected_by(
+        id: PaneId,
+        profile: &Profile,
+        connection: feed::Connection,
+        size: Size,
+        wake: impl Fn(PaneId) + Send + Sync + 'static,
+    ) -> io::Result<Pane> {
+        let wake = waking(id, wake);
+        let start = Start::Connection(connection);
+        let live = Live::start(start, size, tests::SCROLLBACK, thread_name(id), &wake)?;
+        let mut pane = Pane::of(id, Kind::Live(Box::new(live)), wake);
+        pane.profile = Some(profile.clone());
+        Ok(pane)
     }
 
     /// The pane of a shell that has been started: `pty` is its controlling
@@ -620,12 +654,14 @@ fn local_path(said: &str) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// What a pane that is kept says: that the program ended, with what code
-/// where that is known, and what starts it again.
-fn ended(connection: bool, code: Option<u32>) -> String {
-    let (what, key) = match connection {
-        true => ("Connection closed", "any key to reconnect"),
-        false => ("Process exited", "Enter to restart"),
+/// What a pane that is kept says: that the program ended, or the connection
+/// or the port is closed, with what code where that is known, and what
+/// starts it again.
+fn ended(run: &Run, code: Option<u32>) -> String {
+    let (what, key) = match run {
+        Run::Program { .. } => ("Process exited", "Enter to restart"),
+        Run::Ssh(_) | Run::Telnet(_) => ("Connection closed", "any key to reconnect"),
+        Run::Serial(_) => ("Port closed", "any key to reconnect"),
     };
     match code {
         // Codes that Windows gives are numbers of 32 bits, which are read
@@ -633,17 +669,6 @@ fn ended(connection: bool, code: Option<u32>) -> String {
         Some(code) if code > 0xFFFF => format!("[{what} with code {code:#010X}. Press {key}.]"),
         Some(code) => format!("[{what} with code {code}. Press {key}.]"),
         None => format!("[{what}. Press {key}.]"),
-    }
-}
-
-/// What `profile` is started as, in the directory `directory`.
-fn shell_of(profile: &Profile, directory: Option<&Path>) -> Shell {
-    let Invocation { program, args } = profile.run.invocation();
-    Shell {
-        program,
-        args,
-        cwd: directory.map(Path::to_path_buf),
-        env: profile.env.clone(),
     }
 }
 

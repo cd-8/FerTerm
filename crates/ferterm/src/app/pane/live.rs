@@ -1,13 +1,17 @@
-//! A shell that runs in a pane: the terminal it draws on, the PTY it is
-//! attached to and the thread that reads what it prints.
+//! A shell, a Telnet connection or a serial port that feeds a pane: the
+//! terminal it draws on, what feeds it and takes what is typed, and the
+//! thread that reads what it sends.
 //!
 //! ```text
 //! shell ─► PTY ─► reader thread ─(bounded queue)─► Live::pump ─► Terminal
 //!                       └─ wake() ─► the thread that owns the pane
 //! ```
 //!
-//! The reader thread only moves bytes from the PTY into the queue. Everything
-//! else, the terminal above all, belongs to the thread that owns the pane.
+//! The reader thread only moves bytes from the PTY, the connection or the
+//! port into the queue. Everything else, the terminal above all, belongs to
+//! the thread that owns the pane. What the pane is fed by is a [`Feed`],
+//! which `feed` says more of: a connection is made on the reader thread, and
+//! the pane is there, with a line that says so, before it is.
 //!
 //! The queue is bounded on purpose. When the owner falls behind, the reader
 //! blocks, the PTY fills up and the shell itself has to wait, so a program
@@ -20,13 +24,22 @@
 //! of both right where the terminal is fed them, and of nothing else: what
 //! is typed never passes there.
 //!
+//! # What is typed
+//!
+//! [`Live::typed`] is for what the user types, and does with it what the
+//! profile says of a serial port: sends the new lines as it says, and shows
+//! what was typed if the device does not send it back. [`Live::write`] is
+//! for what the terminal itself answers a program with, which nothing is done
+//! to.
+//!
 //! # Starting again
 //!
 //! A pane can start its program again, in the same terminal: [`Live::restart`]
-//! gives it a new PTY and a new reader thread and leaves everything that the
+//! gives it a new feed and a new reader thread and leaves everything that the
 //! terminal holds, the scrollback and a recording that is going among it.
 //! The thread of the old program is read to its end as that of a pane that
-//! has been ended is, and is waited for by [`Live::end`].
+//! has been ended is, and is waited for by [`Live::end`]. A connection is
+//! made again the same way.
 //!
 //! # Ending
 //!
@@ -34,10 +47,13 @@
 //! [`Ending`] to wait for it by. The reader thread is what the wait is for:
 //! it reads on, dropping what it reads, until the output ends, which is when
 //! the processes behind the terminal are gone. A recording that was going
-//! is stopped, and the wait is for its file to be complete as well.
+//! is stopped, and the wait is for its file to be complete as well. A
+//! connection that is still being made is not waited for: there is no
+//! process behind it, and a name that is being looked up cannot be told to
+//! stop. The thread ends by itself when it is done, and closes what it made.
 
 use std::fmt::Write as _;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +64,8 @@ use std::time::{Duration, Instant};
 use ferterm_core::{Size, Terminal};
 
 use super::super::recordings::{Bytes, Recordings};
+use super::feed::{Feed, Start, grey};
+use super::shape::Typing;
 use super::tap::Tap;
 use super::{RECORDING, Wake};
 use crate::pty::{Pty, Shell};
@@ -61,10 +79,14 @@ const CHUNK_BYTES: usize = 16 * 1024;
 /// about what the owner applies in one of its time slices.
 pub(super) const QUEUED_CHUNKS: usize = 16;
 
-/// A shell, the terminal it draws on and the plumbing between them.
+/// A shell, a connection or a port, the terminal it draws on and the
+/// plumbing between them.
 pub struct Live {
     terminal: Terminal,
-    pty: Pty,
+    /// What takes what is typed, and is told the size of the terminal.
+    feed: Feed,
+    /// What is done to what is typed.
+    typing: Typing,
     /// The output the reader thread has read, in order. It disconnects when
     /// the reader thread has seen the end of the output.
     output: Receiver<Vec<u8>>,
@@ -125,9 +147,37 @@ impl Live {
         name: String,
         wake: &Wake,
     ) -> io::Result<Live> {
-        let (pty, reader) = Pty::spawn(shell, size)?;
-        let terminal = Terminal::with_scrollback(size, scrollback);
-        Live::around(pty, reader, terminal, name, wake)
+        Live::start(Start::Shell(shell.clone()), size, scrollback, name, wake)
+    }
+
+    /// Starts `start`, a shell or a connection, as [`Live::spawn`] starts a
+    /// shell. A connection is not made when this returns: it is being made,
+    /// and the terminal says so. Whether it was is told by what the terminal
+    /// is fed next.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a shell cannot be started or the reader thread cannot be
+    /// created. A connection that cannot be made is not an error here: the
+    /// pane says why, and ends.
+    pub fn start(
+        start: Start,
+        size: Size,
+        scrollback: usize,
+        name: String,
+        wake: &Wake,
+    ) -> io::Result<Live> {
+        let Begun {
+            feed,
+            reading,
+            typing,
+            greeting,
+        } = begin(start, size, name, wake)?;
+        let mut terminal = Terminal::with_scrollback(size, scrollback);
+        if let Some(greeting) = greeting {
+            terminal.advance(greeting.as_bytes());
+        }
+        Ok(Live::with(terminal, feed, reading, typing))
     }
 
     /// A shell that has been started: `pty` is its controlling half,
@@ -141,14 +191,25 @@ impl Live {
         name: String,
         wake: &Wake,
     ) -> io::Result<Live> {
+        let reading = read_in_thread(name, wake, move |queue, notify| {
+            // How the output ended is no news for a shell.
+            let _ = forward(reader, queue, notify);
+        })?;
+        Ok(Live::with(terminal, Feed::Pty(pty), reading, Typing::default()))
+    }
+
+    /// A pane that is fed by `feed`, and whose output is read by the thread
+    /// that `reading` is of.
+    fn with(terminal: Terminal, feed: Feed, reading: Reading, typing: Typing) -> Live {
         let Reading {
             output,
             over: reader_over,
             notified,
-        } = read_in_thread(reader, name, wake)?;
-        Ok(Live {
+        } = reading;
+        Live {
             terminal,
-            pty,
+            feed,
+            typing,
             output,
             reader_over,
             notified,
@@ -157,10 +218,10 @@ impl Live {
             started: Instant::now(),
             ran: Duration::ZERO,
             gone: Vec::new(),
-        })
+        }
     }
 
-    /// Ends the program, if it is still there, and starts `shell` in its
+    /// Ends the program, if it is still there, and starts `start` in its
     /// place, in the terminal that the pane has: its scrollback and the
     /// recording that is being made of it stay as they are. The terminal is
     /// brought back to a state a program can start in ([`RESET`]), and what
@@ -173,22 +234,36 @@ impl Live {
     ///
     /// Fails if the program cannot be started, or the reader thread cannot
     /// be created. The program that was there is left as it was.
-    pub fn restart(&mut self, shell: &Shell, name: String, wake: &Wake) -> io::Result<()> {
-        let (pty, reader) = Pty::spawn(shell, self.terminal.size())?;
-        // If this fails, `pty` goes with the return, and the program with it.
-        let reading = read_in_thread(reader, name, wake)?;
+    pub fn restart(&mut self, start: Start, name: String, wake: &Wake) -> io::Result<()> {
+        // If this fails, what was started goes with the return, and the
+        // program with it.
+        let Begun {
+            feed,
+            reading,
+            typing,
+            greeting,
+        } = begin(start, self.terminal.size(), name, wake)?;
         self.reset();
         self.scroll_screen_away();
+        if let Some(greeting) = greeting {
+            self.say(greeting.as_bytes());
+        }
         // The old program is told to go by dropping its half. Its thread
         // reads on to the end of its output and drops what it reads, as that
-        // of a pane that was ended does, and is waited for by `end`.
-        drop(mem::replace(&mut self.pty, pty));
+        // of a pane that was ended does, and is waited for by `end`: but not
+        // that of a connection that was never made.
+        let mut old = mem::replace(&mut self.feed, feed);
+        let made = old.is_ready();
+        drop(old);
         self.gone
             .retain(|over| !matches!(over.try_recv(), Err(TryRecvError::Disconnected)));
-        self.gone
-            .push(mem::replace(&mut self.reader_over, reading.over));
+        let over = mem::replace(&mut self.reader_over, reading.over);
+        if made {
+            self.gone.push(over);
+        }
         self.output = reading.output;
         self.notified = reading.notified;
+        self.typing = typing;
         self.exited = false;
         self.started = Instant::now();
         self.ran = Duration::ZERO;
@@ -245,7 +320,7 @@ impl Live {
     /// How the program ended, once it has.
     pub fn exit(&self) -> Option<Exit> {
         self.exited.then(|| Exit {
-            code: self.pty.exit_code(),
+            code: self.feed.exit_code(),
             ran: self.ran,
         })
     }
@@ -268,6 +343,7 @@ impl Live {
         // Cleared before the queue is looked at, so that a chunk queued from
         // here on asks for a wake of its own.
         self.notified.store(false, Ordering::Release);
+        self.ready();
         let deadline = Instant::now() + budget;
         let mut fed = false;
         loop {
@@ -285,7 +361,11 @@ impl Live {
                 Err(TryRecvError::Disconnected) => {
                     if !self.exited {
                         self.exited = true;
-                        self.ran = self.started.elapsed();
+                        // A connection that was never made did not run.
+                        self.ran = match self.ready() {
+                            true => self.started.elapsed(),
+                            false => Duration::ZERO,
+                        };
                     }
                     return (false, fed);
                 }
@@ -310,19 +390,54 @@ impl Live {
         self.terminal.resize(size);
         self.tap.resize(size);
         // Fails only if the shell is on its way out, which `pump` reports.
-        let _ = self.pty.resize(size);
+        // A connection that is not made yet is told when it is.
+        self.feed.resize(size);
         true
+    }
+
+    /// Whether the feed is made, which a connection is some time after the
+    /// pane is. A feed that has just been made is given the size that the
+    /// terminal has by now, which it may have been resized to meanwhile, and
+    /// is what the time that the program has run is counted from.
+    fn ready(&mut self) -> bool {
+        let waiting = matches!(self.feed, Feed::Pending(_));
+        let ready = self.feed.is_ready();
+        if waiting && ready {
+            self.started = Instant::now();
+            self.feed.resize(self.terminal.size());
+        }
+        ready
     }
 
     /// Writes to the shell's input.
     ///
     /// This never blocks, however much is written and whether or not the
     /// shell is reading its input: the PTY keeps the bytes in memory until
-    /// the shell takes them. A paste may be written whole.
+    /// the shell takes them. A paste may be written whole. What is written
+    /// before a connection is made is dropped.
     pub fn write(&mut self, bytes: &[u8]) {
-        // Cannot fail. Input for a shell that has exited is dropped, and
-        // `pump` reports the exit.
-        let _ = self.pty.write_all(bytes);
+        if self.ready() {
+            self.feed.write(bytes);
+        }
+    }
+
+    /// Writes what the user typed, or pasted, as [`Live::write`] does, with
+    /// what the profile does to it: the new lines are sent as it says, and
+    /// what was typed is shown as well, if the device does not send it back.
+    /// What is shown is shown as the terminal is fed what the shell prints,
+    /// and recorded as that is.
+    ///
+    /// Nothing is typed to a connection before it is made: it is dropped,
+    /// and not shown either, as what is not sent is not what the device
+    /// would have echoed.
+    pub fn typed(&mut self, typed: &[u8]) {
+        if !self.ready() {
+            return;
+        }
+        self.feed.write(&self.typing.sent(typed));
+        if let Some(shown) = self.typing.shown(typed) {
+            self.say(&shown);
+        }
     }
 
     /// Adds to `title` what a tab is to call the pane: the title that the
@@ -365,19 +480,23 @@ impl Live {
     /// doing, and stops a recording that is going.
     pub fn end(self) -> Ending {
         let Live {
-            pty,
+            mut feed,
             reader_over,
             tap,
             gone,
             ..
         } = self;
+        // A connection that is not made is not waited for.
+        let made = feed.is_ready();
         // Ends the session, without blocking. The rest goes when this
         // returns, the queue of output with it, which tells the reader
         // thread that nobody takes what it reads any more.
-        drop(pty);
+        drop(feed);
         let (told, mut over) = tap.end();
         over.extend(gone);
-        over.push(reader_over);
+        if made {
+            over.push(reader_over);
+        }
         Ending { over, told }
     }
 }
@@ -435,13 +554,57 @@ struct Reading {
     notified: Arc<AtomicBool>,
 }
 
-/// Starts the thread that moves what `reader` gives to the queue of the
-/// pane, and asks `wake` for a wake as the pane needs one: see
-/// [`Live::around`].
+/// What starting a shell or a connection makes.
+struct Begun {
+    feed: Feed,
+    reading: Reading,
+    typing: Typing,
+    /// What the pane says as it begins, if it has something to say.
+    greeting: Option<String>,
+}
+
+/// Starts what `start` says, for a terminal of `size` cells. The thread that
+/// reads is called `name`, and asks `wake` for a wake as the pane needs one.
+fn begin(start: Start, size: Size, name: String, wake: &Wake) -> io::Result<Begun> {
+    match start {
+        Start::Shell(shell) => {
+            let (pty, reader) = Pty::spawn(&shell, size)?;
+            let reading = read_in_thread(name, wake, move |queue, notify| {
+                // How the output ended is no news for a shell.
+                let _ = forward(reader, queue, notify);
+            })?;
+            Ok(Begun {
+                feed: Feed::Pty(pty),
+                reading,
+                typing: Typing::default(),
+                greeting: None,
+            })
+        }
+        Start::Connection(connection) => {
+            let (made, arrives) = mpsc::channel();
+            let typing = connection.typing;
+            let greeting = Some(grey(&connection.opening));
+            let reading = read_in_thread(name, wake, move |queue, notify| {
+                connection.run(size, made, queue, notify);
+            })?;
+            Ok(Begun {
+                feed: Feed::Pending(arrives),
+                reading,
+                typing,
+                greeting,
+            })
+        }
+    }
+}
+
+/// Starts the thread that does `run`, which is to move what a shell, a
+/// connection or a port sends to the queue of the pane, and asks `wake` for
+/// a wake as the pane needs one: see [`Live::around`]. `run` is given the
+/// queue, and what to call after each chunk it puts in it.
 fn read_in_thread(
-    reader: impl Read + Send + 'static,
     name: String,
     wake: &Wake,
+    run: impl FnOnce(SyncSender<Vec<u8>>, &dyn Fn()) + Send + 'static,
 ) -> io::Result<Reading> {
     let (queue, output) = mpsc::sync_channel(QUEUED_CHUNKS);
     let (reading, over): (Sender<()>, _) = mpsc::channel();
@@ -449,7 +612,7 @@ fn read_in_thread(
     let asked = Arc::clone(&notified);
     let wake = Arc::clone(wake);
     thread::Builder::new().name(name).spawn(move || {
-        forward(reader, queue, || {
+        run(queue, &|| {
             if !asked.swap(true, Ordering::AcqRel) {
                 wake();
             }
@@ -477,11 +640,22 @@ fn read_in_thread(
 /// gone and not before, which is what an [`Ending`] goes by.
 ///
 /// Returning drops `queue`, which tells a pane that is still there that the
-/// output is over.
-fn forward(mut reader: impl Read, queue: SyncSender<Vec<u8>>, notify: impl Fn()) {
+/// output is over. The result says how it ended: `Ok` where the reader says
+/// that there is no more, and the error where it failed. A shell's reader
+/// fails when the shell is gone, which is no news; that of a connection or a
+/// port does not, and the error says what became of it.
+pub(super) fn forward(
+    mut reader: impl Read,
+    queue: SyncSender<Vec<u8>>,
+    notify: impl Fn(),
+) -> io::Result<()> {
     let mut buffer = vec![0; CHUNK_BYTES];
     let mut queue = Some(queue);
-    while let Ok(read @ 1..) = reader.read(&mut buffer) {
+    loop {
+        let read = match reader.read(&mut buffer)? {
+            0 => return Ok(()),
+            read => read,
+        };
         let Some(open) = &queue else {
             continue;
         };
@@ -572,7 +746,7 @@ pub(super) mod tests {
         // The output ends, and the queue with it once it has been emptied.
         flood.over.store(true, Ordering::SeqCst);
         assert_eq!(output.iter().count(), QUEUED_CHUNKS + 1);
-        reader.join().unwrap();
+        reader.join().unwrap().unwrap();
     }
 
     #[test]
@@ -591,7 +765,7 @@ pub(super) mod tests {
 
         // And it is over when the output is.
         flood.over.store(true, Ordering::SeqCst);
-        reader.join().unwrap();
+        reader.join().unwrap().unwrap();
     }
 
     #[test]

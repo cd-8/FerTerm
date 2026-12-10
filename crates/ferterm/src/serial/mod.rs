@@ -56,6 +56,8 @@ mod windows;
 #[cfg(windows)]
 #[allow(unused_imports)]
 pub use windows::{Serial, SerialReader};
+#[cfg(all(windows, test))]
+pub(crate) use windows::tests::pipe;
 
 #[cfg(not(windows))]
 compile_error!(
