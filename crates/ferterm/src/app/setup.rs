@@ -105,7 +105,7 @@ impl Setup {
         if let Some(asked_for) = &self.program {
             return asked_for.clone();
         }
-        let config::Shell { program, args } = &self.settings.shell;
+        let config::Shell { program, args, .. } = &self.settings.shell;
         let usual = || Shell::platform_default().program;
         Shell {
             program: program.as_ref().map_or_else(usual, Into::into),

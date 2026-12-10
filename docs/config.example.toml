@@ -54,6 +54,127 @@ program = ""
 # What is passed to the program: an array of strings, one for each
 # argument, as in ["-NoLogo", "-NoProfile"].
 args = []
+# The profile that the first tab and every tab that new_tab opens runs, by
+# its name: a string, which is the name of a [[profiles]] table below or of
+# a shell that FerTerm found (see detect). The case of the name does not
+# matter. Empty means the program and arguments above. A name that nothing
+# has gets a warning, and the program above is run instead.
+profile = ""
+# Whether FerTerm looks for the shells that are installed on this machine,
+# and lists them after the profiles in choose_profile, where `profile` and
+# `--profile` can name them: true or false. On Windows they are Windows
+# PowerShell, PowerShell 7, the command prompt, each distribution of WSL,
+# Git Bash, the environments of MSYS2 and Cygwin. They are looked for the
+# first time they are wanted, when the list is opened, and never before.
+detect = true
+# What becomes of a pane when its program has ended, for each profile that
+# does not say it for itself: one of "close", "keep", "auto" or
+# "reconnect". on_exit under [[profiles]] says what each does.
+on_exit = "auto"
+
+# Profiles.
+#
+# A profile is what a tab can be opened with: a program, or a connection
+# made through SSH, with the folder it starts in, the variables it has and
+# what becomes of its pane when its program has ended. choose_profile lists
+# the profiles, and the shells that FerTerm found on this machine after
+# them, to choose one by typing. A split and duplicate_tab start the profile
+# that the pane has, and restart_pane starts it again. Typed text that looks
+# like user@host:port, or an address that starts with ssh://, is offered at
+# the top of the list as a connection to open.
+#
+# A connection is made by the ssh program of the system, which Windows has as
+# OpenSSH. Its keys, its agent and its known_hosts file are those it has at
+# any prompt, and FerTerm keeps no password.
+#
+# Each profile is a [[profiles]] table. There are none by default, so the
+# keys are shown here as comments, in two profiles that use every key
+# between them: one that runs a program, and one that makes a connection. A
+# profile needs a name, and either a program or, with type = "ssh", a host.
+# A profile that is not valid gets a warning and is left out, and the others
+# are read all the same. A profile whose name another has, ignoring case, is
+# left out.
+#
+# [[profiles]]
+# What the profile is called, in the list and for `profile` above and
+# `--profile`: a string.
+# name = "WSL Ubuntu"
+# Whether the profile runs a program or makes a connection: one of "local"
+# or "ssh". Without this key it is "local".
+# type = "local"
+# The program to run: a string, either a path or a file name to look for on
+# the PATH. A profile that is not "ssh" needs one.
+# program = 'C:\Windows\System32\wsl.exe'
+# What is passed to the program: an array of strings, one for each
+# argument. In a profile that is "ssh" these are more arguments for ssh
+# itself, put before the host, as in ["-v"].
+# args = ["-d", "Ubuntu"]
+# The folder the program starts in: a string, a path. Without it, the
+# folder that FerTerm was started in. A split and duplicate_tab start in
+# the folder that the pane they are made from was started in.
+# directory = '\\wsl$\Ubuntu\home\me'
+# Variables that the program has on top of those it inherits: a table of
+# strings. A variable with the name of an inherited one, ignoring case,
+# replaces it. A name that is empty or has an = in it, and a value that has
+# a NUL character in it, are left out with a warning.
+# env = { EDITOR = "nvim" }
+# The colour of the tab of this profile: a colour written as "#RRGGBB".
+# tab_color = "#E95420"
+# The name of the colour scheme that the panes of this profile are drawn
+# in: a string. Without it, the colours of [colors].
+# color_scheme = "Solarized"
+# What becomes of the pane when its program has ended: one of "close",
+# "keep", "auto" or "reconnect". "close" closes the pane. "keep" leaves the
+# pane with what it showed and a line that says that the program ended, and
+# with what code, and Enter starts the program again (any key does, in a
+# profile that is "ssh"). "auto" closes the pane when the code was 0 and
+# keeps it when it was not, and keeps the pane of a profile that is "ssh"
+# whatever the code. "reconnect" starts the program again at once, unless it
+# ended within five seconds of being started, which keeps the pane instead:
+# a program that cannot get going is not started without end. Without this
+# key it is the on_exit of [shell].
+# on_exit = "reconnect"
+#
+# [[profiles]]
+# name = "Work"
+# type = "ssh"
+# The host to connect to: a string, a name or an address. An IPv6 address is
+# written without brackets. A profile that is "ssh" needs one.
+# host = "build.example.com"
+# The port, where it is not the one that ssh has for the host: a whole
+# number from 1 to 65535.
+# port = 22
+# The user to log in as, where it is not the one that ssh has for the host:
+# a string.
+# user = "me"
+# A private key to log in with, as ssh -i takes it: a string, the path of a
+# file.
+# identity_file = '~\.ssh\work'
+# The host to go through to reach this one, as ssh -J takes it: a string,
+# written as user@host:port, with commas between several.
+# jump_host = "me@bastion.example.com:2200"
+# Ports of this machine that lead to ports behind the host, as ssh -L takes
+# them: an array of strings, each written as
+# [bind_address:]port:host:hostport.
+# local_forwards = ["8080:localhost:80"]
+# Ports of the host that lead back to ports on this side, as ssh -R takes
+# them: an array of strings, each written as
+# [bind_address:]port:host:hostport.
+# remote_forwards = ["9000:localhost:9000"]
+# Ports of this machine that are SOCKS proxies through the host, as ssh -D
+# takes them: an array of strings, each written as [bind_address:]port.
+# dynamic_forwards = ["1080"]
+# Whether the host may use the keys of the ssh agent of this machine, as ssh
+# -A has it: true or false.
+# agent_forwarding = true
+# Whether the host may open windows on the X display of this machine, as ssh
+# -X has it: true or false.
+# x11 = false
+# How often, in seconds, ssh asks the host whether it is still there, which
+# keeps a connection that is idle from being dropped on the way, as ssh -o
+# ServerAliveInterval has it: a whole number from 1 to 3600. Without it, the
+# settings of ssh.
+# keepalive = 30
 
 [hints]
 # The keys that the labels of hint_copy and hint_open are made of: a string

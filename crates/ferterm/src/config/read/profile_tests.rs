@@ -1,0 +1,565 @@
+//! Tests of reading the profiles and the `[shell]` keys about them.
+
+use super::*;
+use crate::config::{Connection, Kind, OnExit, Place, Profile, Shell};
+
+/// The settings of a text that must read without a warning.
+fn settings(text: &str) -> Settings {
+    let (settings, warnings) = read(text);
+    let said: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(said, [] as [&str; 0], "{text:?}");
+    settings
+}
+
+/// What a text was warned of.
+fn warnings(text: &str) -> Vec<String> {
+    read(text).1.iter().map(ToString::to_string).collect()
+}
+
+/// The profiles of a text that must read without a warning.
+fn profiles(text: &str) -> Vec<Profile> {
+    let (settings, warnings) = read(text);
+    let said: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(said, [] as [&str; 0], "{text:?}");
+    settings.profiles
+}
+
+/// The profiles of a text and what it was warned of.
+fn read_profiles(text: &str) -> (Vec<Profile>, Vec<String>) {
+    let (settings, warnings) = read(text);
+    (
+        settings.profiles,
+        warnings.iter().map(ToString::to_string).collect(),
+    )
+}
+
+/// The names of the profiles of `text`.
+fn names(text: &str) -> Vec<String> {
+    read_profiles(text)
+        .0
+        .into_iter()
+        .map(|profile| profile.name)
+        .collect()
+}
+
+fn program(name: &str, program: &str) -> Profile {
+    Profile {
+        name: name.to_owned(),
+        program: Some(program.to_owned()),
+        ..Profile::default()
+    }
+}
+
+// --- What is applied ---
+
+#[test]
+fn a_profile_that_runs_a_program_is_read_with_every_key_it_has() {
+    let text = r##"
+[[profiles]]
+name = "Ubuntu"
+program = 'C:\Windows\System32\wsl.exe'
+args = ["-d", "Ubuntu"]
+directory = '\\wsl$\Ubuntu\home\me'
+env = { TERM = "xterm-256color", EDITOR = "nvim" }
+tab_color = "#E95420"
+color_scheme = "Solarized"
+on_exit = "reconnect"
+"##;
+    let expected = Profile {
+        place: Place(Some(2)),
+        name: "Ubuntu".to_owned(),
+        kind: Kind::Program,
+        program: Some(r"C:\Windows\System32\wsl.exe".to_owned()),
+        args: vec!["-d".to_owned(), "Ubuntu".to_owned()],
+        directory: Some(r"\\wsl$\Ubuntu\home\me".to_owned()),
+        env: vec![
+            ("TERM".to_owned(), "xterm-256color".to_owned()),
+            ("EDITOR".to_owned(), "nvim".to_owned()),
+        ],
+        tab_color: Some([0xE9, 0x54, 0x20]),
+        color_scheme: Some("Solarized".to_owned()),
+        on_exit: Some(OnExit::Reconnect),
+        ssh: Connection::default(),
+    };
+    assert_eq!(profiles(text), [expected]);
+}
+
+#[test]
+fn a_profile_that_connects_is_read_with_every_key_it_has() {
+    let text = r##"
+[[profiles]]
+name = "Work"
+type = "ssh"
+host = "build.example.com"
+port = 2222
+user = "me"
+identity_file = '~\.ssh\work'
+jump_host = "me@bastion:2200"
+local_forwards = ["8080:localhost:80", "5432:db:5432"]
+remote_forwards = ["9000:localhost:9000"]
+dynamic_forwards = ["1080"]
+agent_forwarding = true
+x11 = true
+keepalive = 30
+args = ["-v"]
+tab_color = "#0A0B0C"
+color_scheme = "Dark"
+directory = "ignored by ssh, kept for the profile"
+on_exit = "close"
+"##;
+    let found = profiles(text);
+    let [work] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(work.kind, Kind::Ssh);
+    assert_eq!(work.program, None);
+    assert_eq!(work.args, ["-v"]);
+    assert_eq!(work.on_exit, Some(OnExit::Close));
+    assert_eq!(work.tab_color, Some([10, 11, 12]));
+    assert_eq!(
+        work.ssh,
+        Connection {
+            host: "build.example.com".to_owned(),
+            port: Some(2222),
+            user: Some("me".to_owned()),
+            identity_file: Some(r"~\.ssh\work".to_owned()),
+            jump_host: Some("me@bastion:2200".to_owned()),
+            local_forwards: vec!["8080:localhost:80".to_owned(), "5432:db:5432".to_owned()],
+            remote_forwards: vec!["9000:localhost:9000".to_owned()],
+            dynamic_forwards: vec!["1080".to_owned()],
+            agent_forwarding: true,
+            x11: true,
+            keepalive: Some(30),
+        }
+    );
+}
+
+#[test]
+fn what_a_profile_leaves_out_is_not_set() {
+    let found = profiles("[[profiles]]\nname = \"a\"\nprogram = \"cmd.exe\"\n");
+    assert_eq!(found, [program("a", "cmd.exe")]);
+    let found = profiles("[[profiles]]\nname = \"b\"\ntype = \"ssh\"\nhost = \"h\"\n");
+    let [ssh] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(
+        ssh.ssh,
+        Connection {
+            host: "h".to_owned(),
+            ..Connection::default()
+        }
+    );
+    assert_eq!(
+        (
+            ssh.on_exit,
+            ssh.tab_color,
+            &ssh.color_scheme,
+            &ssh.directory
+        ),
+        (None, None, &None, &None)
+    );
+    assert!(ssh.env.is_empty() && ssh.args.is_empty());
+}
+
+#[test]
+fn the_profiles_come_in_the_order_of_the_file_whatever_is_between_them() {
+    let text = "[[profiles]]\nname = \"one\"\nprogram = \"a\"\n[window]\nrows = 40\n\
+                [[profiles]]\nname = \"two\"\nprogram = \"b\"\n[[profiles]]\nname = \"three\"\n\
+                program = \"c\"\n";
+    let (settings, warnings) = read(text);
+    assert_eq!(warnings, []);
+    let names: Vec<&str> = settings
+        .profiles
+        .iter()
+        .map(|profile| profile.name.as_str())
+        .collect();
+    assert_eq!(names, ["one", "two", "three"]);
+    assert_eq!(settings.grid.rows, 40);
+}
+
+#[test]
+fn profiles_can_be_written_as_inline_tables_too() {
+    let text = "profiles = [{ name = \"a\", program = \"x\" }, { name = \"b\", program = \"y\", \
+                args = [\"1\"] }]\n";
+    let found = profiles(text);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[1].args, ["1"]);
+}
+
+#[test]
+fn the_line_a_profile_starts_on_is_where_its_table_begins() {
+    let text = "# a profile\n\n[[profiles]]\nname = \"a\"\nprogram = \"x\"\n\n[[profiles]]\n\
+                name = \"b\"\nprogram = \"y\"\n";
+    let found = profiles(text);
+    let lines: Vec<Option<usize>> = found.iter().map(|profile| profile.place.0).collect();
+    // The parser gives a table of an array a place that is on its first line.
+    assert_eq!(lines, [Some(3), Some(7)]);
+}
+
+#[test]
+fn the_name_of_a_profile_is_as_written_without_the_blanks_around_it() {
+    assert_eq!(
+        names("[[profiles]]\nname = \"  My shell \"\nprogram = \"x\"\n"),
+        ["My shell"]
+    );
+}
+
+// --- What is not ---
+
+#[test]
+fn a_profile_without_a_name_is_left_out() {
+    let (found, warnings) = read_profiles("[[profiles]]\nprogram = \"x\"\n");
+    assert!(found.is_empty());
+    assert_eq!(
+        warnings,
+        ["line 1: profiles: a profile has no `name`; it is ignored"]
+    );
+    let (found, warnings) = read_profiles("[[profiles]]\nname = \"   \"\nprogram = \"x\"\n");
+    assert!(found.is_empty());
+    assert_eq!(warnings.len(), 1);
+}
+
+#[test]
+fn a_profile_with_nothing_to_run_is_left_out() {
+    let (found, warnings) = read_profiles("[[profiles]]\nname = \"a\"\n");
+    assert!(found.is_empty());
+    assert_eq!(
+        warnings,
+        [
+            "line 1: profiles: profile \"a\": it has no `program`, and is not `type = \"ssh\"`; \
+          the profile is ignored"
+        ]
+    );
+    // An empty program is none.
+    assert!(
+        read_profiles("[[profiles]]\nname = \"a\"\nprogram = \"\"\n")
+            .0
+            .is_empty()
+    );
+    let (found, warnings) = read_profiles("[[profiles]]\nname = \"a\"\ntype = \"ssh\"\n");
+    assert!(found.is_empty());
+    assert_eq!(
+        warnings,
+        [
+            "line 1: profiles: profile \"a\": it is `type = \"ssh\"` and has no `host`; the profile \
+          is ignored"
+        ]
+    );
+}
+
+#[test]
+fn a_second_profile_of_one_name_is_left_out_whatever_its_case() {
+    let text = "[[profiles]]\nname = \"Work\"\nprogram = \"a\"\n[[profiles]]\nname = \"work\"\n\
+                program = \"b\"\n[[profiles]]\nname = \"WORK \"\nprogram = \"c\"\n";
+    let (found, warnings) = read_profiles(text);
+    assert_eq!(found, [program("Work", "a")]);
+    assert_eq!(
+        warnings,
+        [
+            "line 4: profiles: profile \"work\": another profile has the name, ignoring case; the \
+             profile is ignored",
+            "line 7: profiles: profile \"WORK\": another profile has the name, ignoring case; the \
+             profile is ignored",
+        ]
+    );
+}
+
+#[test]
+fn a_key_for_the_other_kind_of_profile_is_ignored_with_a_warning() {
+    let text = "[[profiles]]\nname = \"a\"\nprogram = \"x\"\nhost = \"h\"\nport = 22\n\
+                [[profiles]]\nname = \"b\"\ntype = \"ssh\"\nhost = \"h\"\nprogram = \"x\"\n";
+    let (found, warnings) = read_profiles(text);
+    assert_eq!(found.len(), 2);
+    // Nothing of the other kind is kept.
+    assert_eq!(found[0].ssh, Connection::default());
+    assert_eq!(found[1].program, None);
+    assert_eq!(found[1].ssh.host, "h");
+    assert_eq!(
+        warnings,
+        [
+            "line 4: profiles.host: only `type = \"ssh\"` has this; it is ignored",
+            "line 5: profiles.port: only `type = \"ssh\"` has this; it is ignored",
+            "line 10: profiles.program: only a profile that is not `type = \"ssh\"` has this; it \
+             is ignored",
+        ]
+    );
+}
+
+#[test]
+fn a_key_that_a_profile_does_not_have_is_warned_of_with_what_it_may_be() {
+    let (found, warnings) = read_profiles(
+        "[[profiles]]\nname = \"a\"\nprogram = \"x\"\ndirectry = \"C:\\\\\"\ncolour = 1\n",
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(warnings.len(), 2);
+    assert!(
+        warnings[0].starts_with(
+            "line 4: profiles.directry: unknown key, ignored; did you mean `directory`?"
+        )
+    );
+    assert!(warnings[1].starts_with("line 5: profiles.colour: unknown key, ignored;"));
+}
+
+#[test]
+fn a_value_that_is_not_what_its_key_takes_leaves_the_key_unset_and_keeps_the_profile() {
+    let text = r##"
+[[profiles]]
+name = "a"
+type = "ssh"
+host = "h"
+port = 70000
+keepalive = 0
+tab_color = "red"
+on_exit = "sometimes"
+agent_forwarding = "yes"
+x11 = 1
+local_forwards = "8080:h:80"
+args = [1]
+env = ["A=b"]
+directory = 5
+"##;
+    let (found, warnings) = read_profiles(text);
+    let [only] = &found[..] else {
+        panic!("{found:?}");
+    };
+    // All of it as if the keys had not been there.
+    let expected = Profile {
+        place: Place(Some(2)),
+        name: "a".to_owned(),
+        kind: Kind::Ssh,
+        ssh: Connection {
+            host: "h".to_owned(),
+            ..Connection::default()
+        },
+        ..Profile::default()
+    };
+    assert_eq!(only, &expected);
+    assert_eq!(
+        warnings,
+        [
+            "line 6: profiles.port: expected a whole number from 1 to 65535, found 70000; the \
+             default is used",
+            "line 7: profiles.keepalive: expected a whole number from 1 to 3600, found 0; the \
+             default is used",
+            "line 8: profiles.tab_color: expected a colour written as \"#RRGGBB\", found \"red\"; \
+             the default is used",
+            "line 9: profiles.on_exit: expected one of \"close\", \"keep\", \"auto\" or \
+             \"reconnect\", found \"sometimes\"; the default is used",
+            "line 10: profiles.agent_forwarding: expected true or false, found \"yes\"; the \
+             default is used",
+            "line 11: profiles.x11: expected true or false, found 1; the default is used",
+            "line 12: profiles.local_forwards: expected an array of strings, found \
+             \"8080:h:80\"; the default is used",
+            "line 13: profiles.args: expected an array of strings, found 1; the default is used",
+            "line 14: profiles.env: expected a table of strings, found an array; the default is \
+             used",
+            "line 15: profiles.directory: expected a string, found 5; the default is used",
+        ]
+    );
+}
+
+#[test]
+fn a_type_that_is_neither_local_nor_ssh_is_not_taken() {
+    let (found, warnings) =
+        read_profiles("[[profiles]]\nname = \"a\"\ntype = \"telnet\"\nprogram = \"x\"\n");
+    assert_eq!(found, [program("a", "x")]);
+    assert_eq!(
+        warnings,
+        [
+            "line 3: profiles.type: expected one of \"local\" or \"ssh\", found \"telnet\"; the \
+          default is used"
+        ]
+    );
+    assert_eq!(
+        profiles("[[profiles]]\nname = \"a\"\ntype = \"local\"\nprogram = \"x\"\n").len(),
+        1
+    );
+}
+
+#[test]
+fn an_env_value_that_is_not_a_string_is_a_mistake_and_leaves_the_table_unset() {
+    let (found, warnings) =
+        read_profiles("[[profiles]]\nname = \"a\"\nprogram = \"x\"\nenv = { A = \"1\", B = 2 }\n");
+    assert!(found[0].env.is_empty());
+    assert_eq!(
+        warnings,
+        ["line 4: profiles.env: expected a table of strings, found 2; the default is used"]
+    );
+}
+
+#[test]
+fn a_variable_that_cannot_be_passed_on_is_dropped_and_the_others_stay() {
+    let text = "[[profiles]]\nname = \"a\"\nprogram = \"x\"\n\
+                env = { GOOD = \"1\", \"A=B\" = \"2\", \"\" = \"3\", NUL = \"a\\u0000b\", FINE = \"\" }\n";
+    let (found, warnings) = read_profiles(text);
+    let kept: Vec<&str> = found[0].env.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(kept, ["GOOD", "FINE"]);
+    assert_eq!(warnings.len(), 3);
+    assert!(
+        warnings[0].starts_with("line 4: profiles.env: "),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning.ends_with("the variable is ignored"))
+    );
+}
+
+#[test]
+fn a_row_that_is_not_a_table_is_left_out_and_the_rest_are_read() {
+    let (found, warnings) =
+        read_profiles("profiles = [\"nonsense\", { name = \"a\", program = \"x\" }, 3]\n");
+    assert_eq!(found, [program("a", "x")]);
+    assert_eq!(
+        warnings,
+        [
+            "line 1: profiles: expected a table, found \"nonsense\"; it is ignored",
+            "line 1: profiles: expected a table, found 3; it is ignored",
+        ]
+    );
+}
+
+#[test]
+fn profiles_that_are_not_an_array_are_ignored() {
+    let (found, warnings) = read_profiles("profiles = 3\n");
+    assert!(found.is_empty());
+    assert_eq!(
+        warnings,
+        ["line 1: profiles: expected an array of tables, found 3; it is ignored"]
+    );
+    let (found, warnings) = read_profiles("[profiles]\nname = \"a\"\nprogram = \"x\"\n");
+    assert!(found.is_empty());
+    assert_eq!(
+        warnings,
+        ["line 1: profiles: expected an array of tables, found a table; it is ignored"]
+    );
+}
+
+#[test]
+fn good_and_bad_profiles_together_keep_the_good_ones_and_name_the_lines_of_the_bad() {
+    let text = r##"
+[[profiles]]
+name = "Good one"
+program = "pwsh.exe"
+
+[[profiles]]
+program = "no-name.exe"
+
+[[profiles]]
+name = "Good two"
+type = "ssh"
+host = "example.com"
+port = "twenty"
+
+[[profiles]]
+name = "No host"
+type = "ssh"
+
+[[profiles]]
+name = "good one"
+program = "dup.exe"
+
+[[profiles]]
+name = "Good three"
+program = "cmd.exe"
+tab_color = "#123456"
+"##;
+    let (found, warnings) = read_profiles(text);
+    let names: Vec<&str> = found.iter().map(|profile| profile.name.as_str()).collect();
+    assert_eq!(names, ["Good one", "Good two", "Good three"]);
+    assert_eq!(found[1].ssh.port, None);
+    assert_eq!(found[2].tab_color, Some([0x12, 0x34, 0x56]));
+    let lines: Vec<&str> = warnings
+        .iter()
+        .map(|warning| &warning[..warning.find(':').unwrap()])
+        .collect();
+    assert_eq!(lines, ["line 6", "line 13", "line 15", "line 19"]);
+}
+
+#[test]
+fn a_profile_is_the_same_wherever_in_the_file_it_is() {
+    let one = profiles("[[profiles]]\nname = \"a\"\nprogram = \"x\"\n");
+    let moved = profiles("\n\n\n[[profiles]]\nname = \"a\"\nprogram = \"x\"\n");
+    assert_ne!(one[0].place.0, moved[0].place.0);
+    assert_eq!(one, moved);
+    let mut other = Settings::default();
+    other.profiles = one;
+    let mut again = Settings::default();
+    again.profiles = moved;
+    assert_eq!(other, again);
+}
+
+// --- The keys of [shell] ---
+
+#[test]
+fn the_shell_can_name_a_profile_and_say_what_becomes_of_its_pane() {
+    let (settings, warnings) =
+        read("[shell]\nprofile = \"Ubuntu\"\ndetect = false\non_exit = \"close\"\n");
+    assert_eq!(warnings, []);
+    assert_eq!(settings.shell.profile.as_deref(), Some("Ubuntu"));
+    assert!(!settings.shell.detect);
+    assert_eq!(settings.shell.on_exit, OnExit::Close);
+}
+
+#[test]
+fn an_empty_profile_is_none_and_the_other_defaults_are_what_the_program_does_without_a_file() {
+    let settings = settings("[shell]\nprofile = \"\"\n");
+    assert_eq!(settings.shell, Shell::default());
+    assert!(settings.shell.detect);
+    assert_eq!(settings.shell.on_exit, OnExit::Auto);
+}
+
+#[test]
+fn the_keys_of_shell_about_profiles_say_what_is_wrong_with_a_value() {
+    let said = warnings("[shell]\ndetect = \"yes\"\non_exit = \"never\"\nprofile = 4\n");
+    assert_eq!(
+        said,
+        [
+            "line 2: shell.detect: expected true or false, found \"yes\"; the default is used",
+            "line 3: shell.on_exit: expected one of \"close\", \"keep\", \"auto\" or \
+             \"reconnect\", found \"never\"; the default is used",
+            "line 4: shell.profile: expected a string, found 4; the default is used",
+        ]
+    );
+}
+
+#[test]
+fn every_way_a_pane_can_end_is_a_word_of_the_file() {
+    for (word, expected) in [
+        ("close", OnExit::Close),
+        ("keep", OnExit::Keep),
+        ("auto", OnExit::Auto),
+        ("reconnect", OnExit::Reconnect),
+    ] {
+        let read = settings(&format!("[shell]\non_exit = \"{word}\"\n"));
+        assert_eq!(read.shell.on_exit, expected, "{word}");
+    }
+}
+
+#[test]
+fn a_flag_is_true_or_false_and_nothing_else() {
+    let read = settings("[shell]\ndetect = true\n");
+    assert!(read.shell.detect);
+    for bad in ["1", "\"true\"", "[true]", "0", "{}"] {
+        let said = warnings(&format!("[shell]\ndetect = {bad}\n"));
+        assert_eq!(said.len(), 1, "{bad}");
+        assert!(
+            said[0].contains("expected true or false"),
+            "{bad}: {said:?}"
+        );
+    }
+}
+
+#[test]
+fn a_warning_about_a_profile_the_app_cannot_use_names_it_and_its_line() {
+    let found = profiles("\n[[profiles]]\nname = \"Work\"\ntype = \"ssh\"\nhost = \"-bad\"\n");
+    let warning = Warning::profile(
+        &found[0],
+        "the host starts with a hyphen; the profile is ignored",
+    );
+    assert_eq!(
+        warning.to_string(),
+        "line 2: profiles: profile \"Work\": the host starts with a hyphen; the profile is ignored"
+    );
+}

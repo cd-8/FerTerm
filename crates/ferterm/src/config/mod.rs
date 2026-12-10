@@ -34,6 +34,7 @@
 //! - `settings`: what can be set, and every default.
 //! - `layout`: the names of the file's tables and keys, what each takes and
 //!   within which limits.
+//! - `profile`: the `[[profiles]]` tables: what a profile is, and its keys.
 //! - `read`: how a text becomes settings and warnings.
 //! - `document`: TOML, and the crate that parses it.
 //! - `path`: where each platform keeps the file, and the recordings.
@@ -42,6 +43,7 @@
 mod document;
 mod layout;
 mod path;
+mod profile;
 mod read;
 mod settings;
 mod warning;
@@ -51,6 +53,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 pub use path::{default_path, default_recordings_dir};
+pub use profile::{Connection, Kind, OnExit, Place, Profile};
 pub use settings::{Binding, Colors, Font, Rgb, Settings, Shell};
 pub use warning::Warning;
 

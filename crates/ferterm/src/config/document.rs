@@ -38,8 +38,10 @@ pub(super) enum Value {
     Number(f64),
     List(Vec<Item>),
     Table(Table),
-    /// What no setting takes: true and false, dates and times, and whole
-    /// numbers too large to hold.
+    /// `true` or `false`.
+    Bool(bool),
+    /// What no setting takes: dates and times, and whole numbers too large
+    /// to hold.
     Other,
 }
 
@@ -125,7 +127,8 @@ fn item(value: &Spanned<DeValue<'_>>) -> Item {
         DeValue::Float(float) => float.as_str().parse().map_or(Value::Other, Value::Number),
         DeValue::Array(items) => Value::List(items.iter().map(item).collect()),
         DeValue::Table(inner) => Value::Table(table(inner)),
-        DeValue::Boolean(_) | DeValue::Datetime(_) => Value::Other,
+        DeValue::Boolean(flag) => Value::Bool(*flag),
+        DeValue::Datetime(_) => Value::Other,
     };
     Item {
         at: value.span(),
@@ -173,7 +176,7 @@ mod tests {
     #[test]
     fn every_kind_of_value_is_read() {
         let text = "a = \"text\"\nb = 'more'\nc = -3\nd = 0x1F\ne = 1_000\nf = 1.5\ng = 2e3\n\
-                    h = [1, \"two\"]\ni = { j = 4 }\nk = true\nl = 1979-05-27\nm = 07:32:00\n";
+                    h = [1, \"two\"]\ni = { j = 4 }\nk = true\nl = 1979-05-27\nm = 07:32:00\nn = false\n";
         let table = root(text);
         assert_eq!(value(&table, "a"), &Value::Text("text".to_owned()));
         assert_eq!(value(&table, "b"), &Value::Text("more".to_owned()));
@@ -188,7 +191,9 @@ mod tests {
         assert_eq!(items[0].value, Value::Integer(1));
         assert_eq!(items[1].value, Value::Text("two".to_owned()));
         assert_eq!(value(subtable(&table, "i"), "j"), &Value::Integer(4));
-        for key in ["k", "l", "m"] {
+        assert_eq!(value(&table, "k"), &Value::Bool(true));
+        assert_eq!(value(&table, "n"), &Value::Bool(false));
+        for key in ["l", "m"] {
             assert_eq!(value(&table, key), &Value::Other, "{key}");
         }
     }
