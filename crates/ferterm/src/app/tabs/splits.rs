@@ -21,17 +21,43 @@
 //! each split dividing what it was given, so the areas cannot overlap or
 //! leave a gap however the numbers round.
 //!
-//! A split holds a proportion and never a number of cells. Two things are
+//! A split holds a proportion and never a number of cells. Three things are
 //! worked out from the proportions, each in its own measure:
 //!
 //! - The cells every pane takes ([`Splits::layout`]), for the grid there is
 //!   at that moment. They are not remembered.
-//! - Which pane lies next to another ([`Splits::neighbour`]). This is
-//!   measured in parts of the whole tab, as if the grid were as fine as
-//!   could be. It is then the same in a window of any size, and a pane that
-//!   a small grid has no room for is found like any other.
+//! - Which pane lies next to another ([`Splits::neighbour`]), and which
+//!   comes after which as a page is read ([`Splits::reading_order`]). These
+//!   are measured in parts of the whole tab, as if the grid were as fine as
+//!   could be. They are then the same in a window of any size, and a pane
+//!   that a small grid has no room for is found like any other.
+//! - Where a line between two panes is, which is what a user moves, by keys
+//!   ([`Splits::resize`]) or with the mouse ([`Splits::drag_line`]). A user
+//!   thinks of that in cells, so the line is moved to a number of cells in
+//!   the grid there is, and the proportion that gives that number there is
+//!   kept. In a window of another size the proportion is what follows, so
+//!   the lines stay where they were put, relatively, as the window is
+//!   resized.
+//!
+//! # What else a tab's panes are
+//!
+//! Two states of the panes of a tab are not about where a split is, but
+//! are kept here, as they are about the panes and not about the tab:
+//!
+//! - One pane can be zoomed ([`Splits::zoom`]): it takes all the cells of
+//!   the tab, and every other pane is left out of the layout as one is that
+//!   a grid has no room for, so it goes on running at the size it had. The
+//!   splits themselves are not touched, and the layout they give comes back
+//!   when the zoom ends ([`Splits::unzoom`]). It ends by itself when a pane
+//!   is split or removed, the only changes that make the zoom mean
+//!   something else; whatever else is done to the tab is for its owner to
+//!   decide.
+//! - What is typed can be broadcast ([`Splits::set_broadcast`]) to every
+//!   pane of the tab. That is for the owner to do and this only says so.
+//!   It goes off by itself when only one pane is left.
 
 use std::mem;
+use std::ops::RangeInclusive;
 
 use ferterm_core::Size;
 
@@ -49,6 +75,11 @@ const HALF: u32 = WHOLE / 2;
 #[derive(Debug)]
 pub struct Splits {
     root: Node,
+    /// The pane that takes all the cells of the tab. One of the panes, and
+    /// never the only one.
+    zoomed: Option<PaneId>,
+    /// What is typed goes to every pane. Never so with one pane only.
+    broadcast: bool,
 }
 
 /// A pane, or two parts of the tree with a line between them.
@@ -64,9 +95,8 @@ struct Split {
     axis: Axis,
     /// How much of the space the first side gets, in `WHOLE`ths: the
     /// separator comes off first, and the second side gets the rest. Every
-    /// split is made with half. Moving the line of a split, which no
-    /// command does yet, would be a change to this number and to nothing
-    /// else.
+    /// split is made with half. Moving the line of a split is a change to
+    /// this number and to nothing else.
     share: u32,
     /// The side above the line, or to the left of it.
     first: Node,
@@ -115,11 +145,35 @@ enum Search {
     AtEdge(Region),
 }
 
+/// A split with a line, on the way from the top of the tree to a pane.
+struct Fork {
+    /// The way the line runs.
+    axis: Axis,
+    /// The side of the split that the way to the pane takes.
+    side: Side,
+    /// The cells of the line, as the layout has them.
+    line: Area,
+}
+
+/// What the line of a split can do, in the cells it has.
+struct Room {
+    /// How many cells the first side has now.
+    first: u16,
+    /// How many cells the split has along its axis: both sides and the
+    /// line.
+    cells: u16,
+    /// How many cells the first side can have: from what its panes need to
+    /// what leaves the second side what its own panes need.
+    range: RangeInclusive<u32>,
+}
+
 impl Splits {
     /// One pane, with all of the space.
     pub fn new(pane: PaneId) -> Splits {
         Splits {
             root: Node::Pane(pane),
+            zoomed: None,
+            broadcast: false,
         }
     }
 
@@ -130,6 +184,9 @@ impl Splits {
     /// other pane moves.
     ///
     /// Does nothing if `pane` is not held. `new` must not be.
+    ///
+    /// The zoom, if there is one, ends: the new pane is half of the space
+    /// that `pane` has with the others on show.
     pub fn split(&mut self, pane: PaneId, direction: Direction, new: PaneId) {
         if let Some(leaf) = self.root.leaf_mut(pane) {
             let (axis, side) = line_across(direction);
@@ -143,6 +200,7 @@ impl Splits {
                 first: Node::Pane(first),
                 second: Node::Pane(second),
             }));
+            self.zoomed = None;
         }
     }
 
@@ -153,9 +211,14 @@ impl Splits {
     /// [`Splits::neighbour`] gave for `pane` in the direction of that side.
     /// Returns `None` and changes nothing if `pane` is not held, or is the
     /// only pane.
+    ///
+    /// The zoom, if there is one, ends, whichever pane goes. Broadcasting
+    /// ends too if one pane is left.
     pub fn remove(&mut self, pane: PaneId) -> Option<PaneId> {
         let heir = self.neighbour(pane, self.root.towards_other_side(pane)?)?;
         self.root.remove(pane);
+        self.zoomed = None;
+        self.broadcast &= self.root.count() > 1;
         Some(heir)
     }
 
@@ -191,15 +254,179 @@ impl Splits {
     }
 
     /// Where each pane goes in a grid of `grid` cells, by the rules that
-    /// [`Layout`] sets out.
+    /// [`Layout`] sets out. With a pane zoomed, that pane has all the cells
+    /// and no other has any, with no line between.
     pub fn layout(&self, grid: Size) -> Layout {
         let mut layout = Layout::default();
         // From here down every area has cells: a split never hands a side
         // an area without any.
         if grid.cols > 0 && grid.rows > 0 {
-            self.root.place(Area::of(grid), &mut layout);
+            match self.zoomed {
+                Some(pane) => layout.panes.push((pane, Area::of(grid))),
+                None => self.root.place(Area::of(grid), &mut layout),
+            }
         }
         layout
+    }
+
+    /// Every pane in the order they are read in, as the lines of a page
+    /// are: the one at the top left first, then those that begin as far
+    /// up, from the left to the right, then those that begin lower down.
+    /// A pane counts from its top left corner.
+    ///
+    /// This goes by the proportions of the splits and by no grid, as
+    /// [`Splits::neighbour`] does. A pane that begins where another does,
+    /// which the proportions cannot say when splits are nested very deep,
+    /// comes after it if it is listed after it by [`Splits::panes`].
+    pub fn reading_order(&self) -> Vec<PaneId> {
+        let mut placed = Vec::new();
+        self.root.regions(Region::ALL, &mut placed);
+        placed.sort_by_key(|(_, region)| (region.top, region.left));
+        placed.into_iter().map(|(pane, _)| pane).collect()
+    }
+
+    /// Gives `pane` all the cells of the tab, in place of the one that has
+    /// them if there is one. Returns false and changes nothing if `pane`
+    /// is not held, is the only pane, or has them already.
+    pub fn zoom(&mut self, pane: PaneId) -> bool {
+        let worth_it = self.root.count() > 1 && self.root.holds(pane);
+        if !worth_it || self.zoomed == Some(pane) {
+            return false;
+        }
+        self.zoomed = Some(pane);
+        true
+    }
+
+    /// Gives the panes the cells their splits give them again. Returns
+    /// false if no pane was zoomed.
+    pub fn unzoom(&mut self) -> bool {
+        self.zoomed.take().is_some()
+    }
+
+    /// The pane that has all the cells, if one has.
+    pub fn zoomed(&self) -> Option<PaneId> {
+        self.zoomed
+    }
+
+    /// Says whether what is typed goes to every pane. Returns false and
+    /// changes nothing if that is so already, or if it is to start with
+    /// one pane only, to which it goes in any case.
+    pub fn set_broadcast(&mut self, on: bool) -> bool {
+        let on = on && self.root.count() > 1;
+        mem::replace(&mut self.broadcast, on) != on
+    }
+
+    /// Whether what is typed goes to every pane.
+    pub fn is_broadcasting(&self) -> bool {
+        self.broadcast
+    }
+
+    /// Moves the line that `pane` has on its `direction` side by `cells`
+    /// cells that way, in a grid of `grid` cells. That is the line of the
+    /// nearest split that runs across `direction` and has `pane` on the
+    /// side that is away from `direction`: a pane that is made larger on
+    /// its right moves the line there to the right, and a pane that is
+    /// made larger on its left, to the left. Where `pane` reaches the edge
+    /// of the tab on that side, there is no such line, and the nearest line
+    /// on its other side is moved the same way, which makes `pane` smaller:
+    /// a key that says left moves a line to the left, whichever pane it is
+    /// pressed in.
+    ///
+    /// The line stops where a side has no more cells than every pane in it
+    /// needs, as the layout counts them: the way `cells` says is as far as
+    /// it goes, and nothing is left of a move that has no room at all.
+    ///
+    /// Returns whether the line moved. Nothing moves if `pane` is not held
+    /// or is not on show in `grid`, nor if the grid is too small to have a
+    /// line between the panes to move, or no split runs that way.
+    pub fn resize(&mut self, pane: PaneId, direction: Direction, grid: Size, cells: u16) -> bool {
+        let Some(line) = self.line_to_move(pane, direction, grid) else {
+            return false;
+        };
+        let (_, towards) = line_across(direction);
+        let by = i64::from(cells);
+        let by = if towards == Side::Second { by } else { -by };
+        let moved = self.shift_line(grid, line, |_, _, first| i64::from(first) + by);
+        moved.is_some_and(|now| now != line)
+    }
+
+    /// Moves the line of the split whose separator is `line` in the layout
+    /// for `grid`, so that it lies in the column `to.0` if it runs down, or
+    /// in the row `to.1` if it runs across: where a pointer that drags it
+    /// is, as (column, row).
+    ///
+    /// The line stops where a side has no more cells than every pane in it
+    /// needs, as [`Splits::resize`] has it, so a pointer that goes further
+    /// leaves it at the last place there is room for. Returns where the
+    /// separator is after that, which is where it was if it could not
+    /// move, and `None` if there is no such separator in the layout for
+    /// `grid`: a split without room for the panes of both its sides has
+    /// none that can move. A drag is a number of calls, each given the
+    /// separator that the one before returned.
+    pub fn drag_line(&mut self, grid: Size, line: Area, to: (u16, u16)) -> Option<Area> {
+        self.shift_line(grid, line, |axis, area, _| match axis {
+            Axis::Vertical => i64::from(to.0) - i64::from(area.col),
+            Axis::Horizontal => i64::from(to.1) - i64::from(area.row),
+        })
+    }
+
+    /// Gives every split the shares that make the panes in a row or in a
+    /// column as large as each other: each side of a split gets the room of
+    /// as many panes as there are in it along the way the split divides,
+    /// where a stack of panes across that way counts as its widest row.
+    /// Three panes side by side get a third each, however they were
+    /// divided before, and the panes of a grid of four, a quarter each.
+    ///
+    /// Returns whether any share was not what it is now.
+    pub fn equalize(&mut self) -> bool {
+        self.root.equalize()
+    }
+
+    /// The line to move to make `pane` larger or smaller to `direction`, as
+    /// [`Splits::resize`] has it, among the lines of the layout for `grid`.
+    fn line_to_move(&self, pane: PaneId, direction: Direction, grid: Size) -> Option<Area> {
+        if grid.cols == 0 || grid.rows == 0 {
+            return None;
+        }
+        // The splits above the pane that have a line: the nearest first.
+        let mut steps = Vec::new();
+        if !self.root.steps_to(pane, Area::of(grid), &mut steps) {
+            return None;
+        }
+        let (axis, towards) = line_across(direction);
+        let mut along = steps.iter().filter(|step| step.axis == axis);
+        let beyond = along.clone().find(|step| step.side != towards);
+        beyond.or(along.next()).map(|step| step.line)
+    }
+
+    /// Moves the line `line` of a split, which is one of those the layout
+    /// for `grid` has, so that the first side of that split has the number
+    /// of cells that `wanted` says, or the nearest number it can have. It
+    /// is given the way the line runs, the cells the split has, and how many
+    /// cells the first side has now.
+    ///
+    /// Returns where the line is now, or `None` if the layout has no such
+    /// line, or has it without room to move: some pane would be left out
+    /// whatever it was.
+    fn shift_line(
+        &mut self,
+        grid: Size,
+        line: Area,
+        wanted: impl FnOnce(Axis, Area, u16) -> i64,
+    ) -> Option<Area> {
+        if grid.cols == 0 || grid.rows == 0 {
+            return None;
+        }
+        let (split, area) = self.root.line_mut(Area::of(grid), line)?;
+        let room = split.room(area)?;
+        let (least, most) = (*room.range.start(), *room.range.end());
+        let first = wanted(split.axis, area, room.first).clamp(i64::from(least), i64::from(most));
+        // Within what a `u16` held.
+        let first = first as u16;
+        if first != room.first {
+            split.put_first(room.cells, first);
+        }
+        Some(strip(area, split.axis, first, 1))
     }
 }
 
@@ -221,6 +448,27 @@ impl Node {
             Node::Split(split) => {
                 split.first.list(panes);
                 split.second.list(panes);
+            }
+        }
+    }
+
+    /// How many panes there are below this node.
+    fn count(&self) -> usize {
+        match self {
+            Node::Pane(_) => 1,
+            Node::Split(split) => split.first.count() + split.second.count(),
+        }
+    }
+
+    /// Adds to `placed` every pane below this node, which takes up
+    /// `region`, each with the region it has, in the order `list` has them.
+    fn regions(&self, region: Region, placed: &mut Vec<(PaneId, Region)>) {
+        match self {
+            Node::Pane(pane) => placed.push((*pane, region)),
+            Node::Split(split) => {
+                let (first, second) = split.regions(region);
+                split.first.regions(first, placed);
+                split.second.regions(second, placed);
             }
         }
     }
@@ -355,24 +603,146 @@ impl Node {
             }
             Node::Split(split) => split,
         };
-        let axis = split.axis;
-        let cells = match axis {
-            Axis::Vertical => area.cols,
-            Axis::Horizontal => area.rows,
-        };
-        let least = (split.first.least(axis), split.second.least(axis));
-        let (first, second) = share_out(cells, split.share, least);
-        split.first.place(strip(area, axis, 0, first), layout);
-        if let Some(second) = second {
-            let line = strip(area, axis, first, 1);
-            let rest = strip(area, axis, first + 1, second);
-            layout.separators.push(Separator { area: line, axis });
+        let (first, rest) = split.divide(area);
+        split.first.place(first, layout);
+        if let Some((line, rest)) = rest {
+            layout.separators.push(Separator {
+                area: line,
+                axis: split.axis,
+            });
             split.second.place(rest, layout);
         }
+    }
+
+    /// How many panes of the row or column along `axis` that this node is
+    /// part of it takes up: a pane is one, the two sides of a split that
+    /// runs across `axis` are as many as they have, and those of a split
+    /// that runs the other way are as many as its wider side has.
+    fn slots(&self, axis: Axis) -> u32 {
+        match self {
+            Node::Pane(_) => 1,
+            Node::Split(split) => {
+                let (first, second) = (split.first.slots(axis), split.second.slots(axis));
+                if split.axis == axis {
+                    first + second
+                } else {
+                    first.max(second)
+                }
+            }
+        }
+    }
+
+    /// Gives every split below this node the share of its first side that
+    /// `slots` says is fair. Returns whether any was another.
+    fn equalize(&mut self) -> bool {
+        let Node::Split(split) = self else {
+            return false;
+        };
+        let first = u64::from(split.first.slots(split.axis));
+        let both = first + u64::from(split.second.slots(split.axis));
+        let fair = (first * u64::from(WHOLE) + both / 2) / both;
+        let moved = mem::replace(&mut split.share, fair as u32) != fair as u32;
+        // Both sides, whether or not this split was moved.
+        let (first, second) = (split.first.equalize(), split.second.equalize());
+        moved | first | second
+    }
+
+    /// Looks below this node, which takes up `area`, for `pane`, and adds
+    /// to `steps` the splits on the way to it that have a line in the
+    /// layout, those nearest to it first. Returns false if `pane` is not
+    /// below the node, or the cells have no room for it.
+    fn steps_to(&self, pane: PaneId, area: Area, steps: &mut Vec<Fork>) -> bool {
+        let Node::Split(split) = self else {
+            return self.is(pane);
+        };
+        let (first, rest) = split.divide(area);
+        let side = if split.first.steps_to(pane, first, steps) {
+            Side::First
+        } else if let Some((_, rest)) = rest
+            && split.second.steps_to(pane, rest, steps)
+        {
+            Side::Second
+        } else {
+            return false;
+        };
+        if let Some((line, _)) = rest {
+            let axis = split.axis;
+            steps.push(Fork { axis, side, line });
+        }
+        true
+    }
+
+    /// The split below this node, which takes up `area`, that has the
+    /// separator `line` in the layout, and the cells that split takes up.
+    fn line_mut(&mut self, area: Area, line: Area) -> Option<(&mut Split, Area)> {
+        let Node::Split(split) = self else {
+            return None;
+        };
+        let (first, rest) = split.divide(area);
+        if rest.is_some_and(|(this, _)| this == line) {
+            return Some((split, area));
+        }
+        let Split {
+            first: one,
+            second: other,
+            ..
+        } = &mut **split;
+        let found = one.line_mut(first, line);
+        found.or_else(|| rest.and_then(|(_, rest)| other.line_mut(rest, line)))
     }
 }
 
 impl Split {
+    /// Where the two sides of this split are in `area`, which has cells and
+    /// is what the split has: the area of the first side, and, if the
+    /// second side has room, the separator between the two and the area of
+    /// the second side. The layout is made of what this gives.
+    fn divide(&self, area: Area) -> (Area, Option<(Area, Area)>) {
+        let axis = self.axis;
+        let cells = match axis {
+            Axis::Vertical => area.cols,
+            Axis::Horizontal => area.rows,
+        };
+        let least = (self.first.least(axis), self.second.least(axis));
+        let (first, second) = share_out(cells, self.share, least);
+        let rest = second.map(|second| {
+            let line = strip(area, axis, first, 1);
+            (line, strip(area, axis, first + 1, second))
+        });
+        (strip(area, axis, 0, first), rest)
+    }
+
+    /// What the line of this split can do in `area`, which is what the
+    /// split has. `None` if the area has no room for every pane of both
+    /// sides, in which case there is nowhere for the line to go.
+    fn room(&self, area: Area) -> Option<Room> {
+        let cells = match self.axis {
+            Axis::Vertical => area.cols,
+            Axis::Horizontal => area.rows,
+        };
+        let least = (self.first.least(self.axis), self.second.least(self.axis));
+        // The line and a cell for each pane at least.
+        if u32::from(cells) <= least.0 + least.1 {
+            return None;
+        }
+        let (first, _) = share_out(cells, self.share, least);
+        Some(Room {
+            first,
+            cells,
+            range: least.0..=u32::from(cells) - 1 - least.1,
+        })
+    }
+
+    /// Sets the share so that, of the `cells` that this split has, `first`
+    /// go to its first side. That is what `share_out` gives back as long as
+    /// `first` is within what `room` says.
+    fn put_first(&mut self, cells: u16, first: u16) {
+        // What the two sides share, and no more than the line is off it.
+        let free = u64::from(cells) - 1;
+        let share = (u64::from(first) * u64::from(WHOLE) + free / 2) / free;
+        self.share = share as u32;
+    }
+
     /// Divides `region` between the two sides by the share of the first.
     /// No part of it is the separator's, which has no thickness in this
     /// measure.
@@ -1187,6 +1557,652 @@ mod tests {
                     assert_eq!(shown.clone().next().is_none(), nothing);
                     assert!(nothing || layout.area(held[0]).is_some());
                 }
+            }
+        }
+    }
+
+    // Zooming.
+
+    #[test]
+    fn a_zoomed_pane_takes_every_cell_and_the_others_are_left_out() {
+        let mut splits = five();
+        let whole = drawn(&splits, 9, 7);
+        assert!(splits.zoom(pane(3)));
+        assert_eq!(splits.zoomed(), Some(pane(3)));
+
+        let all = Area::new(0, 0, 9, 7);
+        let layout = splits.layout(all.size());
+        assert_eq!(layout.panes, [(pane(3), all)]);
+        assert_eq!(layout.separators, []);
+        assert_eq!(drawn(&splits, 9, 7), ["333333333"; 7]);
+        // Even in a grid with room for one cell.
+        assert_eq!(drawn(&splits, 1, 1), ["3"]);
+        assert_eq!(splits.layout(Size::new(0, 5)), Layout::default());
+
+        // The others are held all the same, where they were.
+        assert_eq!(splits.panes(), [0, 2, 1, 3, 4].map(pane));
+        assert_eq!(splits.neighbour(pane(3), Left), Some(pane(2)));
+
+        assert!(splits.unzoom());
+        assert_eq!(splits.zoomed(), None);
+        assert_eq!(drawn(&splits, 9, 7), whole);
+        assert!(!splits.unzoom(), "a second time");
+    }
+
+    #[test]
+    fn only_a_pane_with_another_beside_it_can_be_zoomed_and_one_is_zoomed_at_a_time() {
+        let mut one = Splits::new(pane(0));
+        assert!(!one.zoom(pane(0)));
+        assert_eq!(one.zoomed(), None);
+
+        let mut splits = splits(&[(0, Right, 1)]);
+        assert!(!splits.zoom(pane(7)), "not held");
+        assert!(splits.zoom(pane(0)));
+        assert!(!splits.zoom(pane(0)), "zoomed already");
+        assert!(splits.zoom(pane(1)), "another takes the place of the first");
+        assert_eq!(drawn(&splits, 9, 2), ["111111111"; 2]);
+    }
+
+    #[test]
+    fn splitting_or_removing_a_pane_ends_the_zoom() {
+        let mut splits = five();
+        assert!(splits.zoom(pane(3)));
+        splits.split(pane(3), Right, pane(5));
+        assert_eq!(splits.zoomed(), None);
+        assert_eq!(splits.panes().len(), 6);
+
+        // Any pane, the zoomed one or another.
+        for removed in [3, 0] {
+            let mut splits = five();
+            assert!(splits.zoom(pane(3)));
+            assert!(splits.remove(pane(removed)).is_some());
+            assert_eq!(splits.zoomed(), None, "without {removed}");
+        }
+        // Where there is nothing to remove, the zoom is left alone.
+        assert!(splits.zoom(pane(1)));
+        assert_eq!(splits.remove(pane(9)), None);
+        assert_eq!(splits.zoomed(), Some(pane(1)));
+        let mut one = Splits::new(pane(0));
+        assert_eq!(one.remove(pane(0)), None);
+
+        // A split that did nothing leaves it too.
+        splits.split(pane(9), Down, pane(10));
+        assert_eq!(splits.zoomed(), Some(pane(1)));
+    }
+
+    #[test]
+    fn a_zoomed_tab_tiles_a_grid_of_any_size() {
+        let mut splits = five();
+        for number in 0..5 {
+            assert!(splits.zoom(pane(number)) || splits.zoomed() == Some(pane(number)));
+            for cols in 0..=6 {
+                for rows in 0..=4 {
+                    let grid = Size::new(cols, rows);
+                    let layout = splits.layout(grid);
+                    picture(&layout, grid);
+                    let shown = if cols == 0 || rows == 0 { 0 } else { 1 };
+                    assert_eq!(layout.panes.len(), shown, "{grid:?}");
+                    assert_eq!(layout.separators, []);
+                }
+            }
+        }
+    }
+
+    // Broadcasting.
+
+    #[test]
+    fn what_is_typed_goes_to_every_pane_only_while_there_are_two() {
+        let mut one = Splits::new(pane(0));
+        assert!(!one.set_broadcast(true));
+        assert!(!one.is_broadcasting());
+
+        let mut splits = splits(&[(0, Right, 1)]);
+        assert!(!splits.is_broadcasting(), "off to start with");
+        assert!(splits.set_broadcast(true));
+        assert!(splits.is_broadcasting());
+        assert!(!splits.set_broadcast(true), "on already");
+        // A third pane changes nothing, and neither does a pane that goes
+        // while two are left.
+        splits.split(pane(1), Down, pane(2));
+        assert!(splits.is_broadcasting());
+        assert!(splits.remove(pane(2)).is_some());
+        assert!(splits.is_broadcasting());
+        // The last but one goes: one pane is left, and it stays off after.
+        assert!(splits.remove(pane(1)).is_some());
+        assert!(!splits.is_broadcasting());
+        splits.split(pane(0), Right, pane(3));
+        assert!(!splits.is_broadcasting());
+
+        assert!(splits.set_broadcast(true));
+        assert!(splits.set_broadcast(false));
+        assert!(!splits.set_broadcast(false), "off already");
+    }
+
+    // Reading order.
+
+    #[test]
+    fn panes_are_read_from_the_left_and_from_the_top_row_by_row() {
+        // Tree order goes down the left column before it starts on the
+        // right one: 0 2 1 3 4.
+        assert_eq!(five().reading_order(), [0, 1, 2, 3, 4].map(pane));
+        assert_eq!(Splits::new(pane(7)).reading_order(), [pane(7)]);
+
+        // A tall pane on the left and two on its right, and the other way
+        // round, with the new pane on whichever side.
+        let beside_two = splits(&[(0, Right, 1), (1, Down, 2)]);
+        assert_eq!(beside_two.reading_order(), [0, 1, 2].map(pane));
+        let above_two = splits(&[(0, Down, 1), (0, Right, 2)]);
+        assert_eq!(above_two.reading_order(), [0, 2, 1].map(pane));
+        let left = splits(&[(0, Left, 1)]);
+        assert_eq!(left.reading_order(), [1, 0].map(pane));
+        let above = splits(&[(0, Up, 1)]);
+        assert_eq!(above.reading_order(), [1, 0].map(pane));
+
+        // Three high on the left, one on the right: the pane on the right
+        // is read after the first of the three, which is as far up.
+        let tall_right = splits(&[(0, Right, 3), (0, Down, 1), (1, Down, 2)]);
+        assert_eq!(tall_right.reading_order(), [0, 3, 1, 2].map(pane));
+    }
+
+    #[test]
+    fn the_reading_order_is_that_of_the_top_left_corners_of_the_cells() {
+        let mut dice = Dice(21);
+        for _ in 0..300 {
+            let splits = random(&mut dice, 10);
+            let layout = splits.layout(EXACT);
+            let mut by_cells = layout.panes.clone();
+            by_cells.sort_by_key(|(_, area)| (area.row, area.col));
+            let by_cells: Vec<PaneId> = by_cells.into_iter().map(|(pane, _)| pane).collect();
+            assert_eq!(splits.reading_order(), by_cells, "{splits:?}");
+        }
+    }
+
+    // Moving the lines.
+
+    /// The grid the lines of a single split are moved in: nine cells each
+    /// way, which leaves four to each side of the line and, with 1 to
+    /// 3 panes, shows them all.
+    const NINE: Size = Size::new(9, 9);
+
+    /// A row of `splits` in a grid nine cells wide.
+    fn across(splits: &Splits) -> String {
+        row(splits, 9)
+    }
+
+    #[test]
+    fn a_line_moves_the_way_the_key_says_whichever_side_of_it_the_pane_is_on() {
+        let beside = splits(&[(0, Right, 1)]);
+        assert_eq!(across(&beside), "0000|1111");
+        // (The pane the key is pressed in, the way, and what that makes.)
+        let moves = [
+            (0, Right, "000000|11"),
+            (1, Right, "000000|11"),
+            (0, Left, "00|111111"),
+            (1, Left, "00|111111"),
+        ];
+        for (number, way, picture) in moves {
+            let mut splits = splits(&[(0, Right, 1)]);
+            assert!(
+                splits.resize(pane(number), way, NINE, 2),
+                "{number} {way:?}"
+            );
+            assert_eq!(across(&splits), picture, "{number} {way:?}");
+        }
+
+        let stacked = [
+            (0, Down, ["0", "0", "0", "0", "0", "0", "-", "1", "1"]),
+            (1, Down, ["0", "0", "0", "0", "0", "0", "-", "1", "1"]),
+            (0, Up, ["0", "0", "-", "1", "1", "1", "1", "1", "1"]),
+            (1, Up, ["0", "0", "-", "1", "1", "1", "1", "1", "1"]),
+        ];
+        for (number, way, picture) in stacked {
+            let mut splits = splits(&[(0, Down, 1)]);
+            assert!(
+                splits.resize(pane(number), way, NINE, 2),
+                "{number} {way:?}"
+            );
+            assert_eq!(drawn(&splits, 1, 9), picture, "{number} {way:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_runs_the_other_way_is_not_moved() {
+        let mut beside = splits(&[(0, Right, 1)]);
+        for way in [Up, Down] {
+            assert!(!beside.resize(pane(0), way, NINE, 2));
+        }
+        assert_eq!(across(&beside), "0000|1111");
+        let mut one = Splits::new(pane(0));
+        for way in WAYS {
+            assert!(!one.resize(pane(0), way, NINE, 2));
+        }
+    }
+
+    #[test]
+    fn it_is_the_nearest_line_on_that_side_that_moves() {
+        // 00000|11|22
+        let mut row3 = splits(&[(0, Right, 1), (1, Right, 2)]);
+        assert_eq!(row(&row3, 11), "00000|11|22");
+        let grid = Size::new(11, 1);
+        // Pane 1 has a line on each side. To the left it is the line it
+        // shares with pane 0, to the right the one with pane 2.
+        assert!(row3.resize(pane(1), Left, grid, 2));
+        assert_eq!(row(&row3, 11), "000|111|222");
+        let mut row3 = splits(&[(0, Right, 1), (1, Right, 2)]);
+        assert!(row3.resize(pane(1), Right, grid, 2));
+        assert_eq!(row(&row3, 11), "00000|111|2");
+        // Pane 2 has none on its right: the line on its left moves instead,
+        // as far as it can go before pane 1 is out of cells.
+        assert!(!row3.resize(pane(2), Right, grid, 2));
+        assert!(row3.resize(pane(2), Left, grid, 5));
+        assert_eq!(row(&row3, 11), "00000|1|222");
+        // And pane 0 has none on its left, and the first line moves left.
+        assert!(row3.resize(pane(0), Left, grid, 2));
+        assert_eq!(row(&row3, 11), "000|11|2222");
+    }
+
+    #[test]
+    fn a_line_stops_where_a_side_has_no_more_cells_than_its_panes_need() {
+        let mut splits = splits(&[(0, Right, 1)]);
+        assert!(splits.resize(pane(0), Right, NINE, 100));
+        assert_eq!(across(&splits), "0000000|1");
+        assert!(!splits.resize(pane(0), Right, NINE, 1), "no room is left");
+        assert!(splits.resize(pane(0), Left, NINE, 100));
+        assert_eq!(across(&splits), "0|1111111");
+        assert!(!splits.resize(pane(1), Left, NINE, 1));
+        assert!(!splits.resize(pane(0), Left, NINE, 0), "no cells to move");
+
+        // Each pane of a side needs a cell, and so does each line between.
+        let mut three = splits_of_three();
+        assert_eq!(across(&three), "0000|11|2");
+        assert!(three.resize(pane(0), Right, NINE, 100));
+        assert_eq!(across(&three), "00000|1|2");
+        assert!(!three.resize(pane(2), Left, NINE, 100));
+        assert_eq!(across(&three), "00000|1|2");
+    }
+
+    /// Three panes side by side: 0 and then 1 and 2, whose line is the
+    /// nearer of the two to the right.
+    fn splits_of_three() -> Splits {
+        splits(&[(0, Right, 1), (1, Right, 2)])
+    }
+
+    #[test]
+    fn a_pane_the_grid_has_no_room_for_or_no_grid_moves_no_line() {
+        let mut splits = splits_of_three();
+        // Two columns of three have room for the first two panes only.
+        let narrow = Size::new(3, 1);
+        assert!(!splits.resize(pane(2), Left, narrow, 1));
+        assert!(!splits.resize(pane(7), Left, NINE, 1), "not held");
+        assert!(!splits.resize(pane(0), Right, Size::new(0, 0), 1));
+        assert!(!splits.resize(pane(0), Right, Size::new(9, 0), 1));
+        // Nowhere for the line of the first two to go in three cells.
+        assert!(!splits.resize(pane(0), Right, narrow, 1));
+        assert_eq!(across(&splits), "0000|11|2");
+    }
+
+    #[test]
+    fn moving_a_line_leaves_the_other_lines_alone() {
+        let grid = Size::new(41, 25);
+        let mut splits = five();
+        let before = splits.layout(grid);
+        // The line between the two columns: the rows are not touched.
+        assert!(splits.resize(pane(0), Right, grid, 4));
+        let after = splits.layout(grid);
+        for number in 0..5 {
+            let (was, is) = (before.area(pane(number)), after.area(pane(number)));
+            let (was, is) = (was.unwrap(), is.unwrap());
+            assert_eq!((was.row, was.rows), (is.row, is.rows), "pane {number}");
+        }
+        assert_eq!(after.area(pane(0)).unwrap().cols, 24);
+        assert_eq!(after.area(pane(1)).unwrap().cols, 16);
+
+        // The line between the last two panes of the right column is a
+        // part of that column only.
+        let mut splits = five();
+        assert!(splits.resize(pane(3), Down, grid, 1));
+        let after = splits.layout(grid);
+        for number in [0, 1, 2] {
+            assert_eq!(after.area(pane(number)), before.area(pane(number)));
+        }
+        let rows = |layout: &Layout, number| layout.area(pane(number)).unwrap().rows;
+        assert_eq!(rows(&after, 3), rows(&before, 3) + 1);
+        assert_eq!(rows(&after, 4), rows(&before, 4) - 1);
+    }
+
+    #[test]
+    fn a_line_is_moved_by_cells_and_follows_the_window_in_proportion() {
+        let mut splits = splits(&[(0, Right, 1)]);
+        assert!(splits.resize(pane(0), Right, Size::new(41, 1), 4));
+        assert_eq!(
+            row(&splits, 41),
+            format!("{}|{}", "0".repeat(24), "1".repeat(16))
+        );
+        // Three fifths of the cells, in a window that has twice as many.
+        assert_eq!(
+            row(&splits, 81),
+            format!("{}|{}", "0".repeat(48), "1".repeat(32))
+        );
+        assert_eq!(
+            row(&splits, 41),
+            format!("{}|{}", "0".repeat(24), "1".repeat(16))
+        );
+        // Another step is from the cells there are in the grid it is made in.
+        assert!(splits.resize(pane(0), Right, Size::new(81, 1), 4));
+        assert_eq!(
+            row(&splits, 81),
+            format!("{}|{}", "0".repeat(52), "1".repeat(28))
+        );
+    }
+
+    #[test]
+    fn the_cells_a_line_is_moved_to_are_the_cells_it_gets_whatever_the_grid() {
+        // `put_first` and `share_out` undo each other.
+        let mut sizes: Vec<u16> = (3..=70).collect();
+        sizes.extend([99, 100, 1000, 32767, 32768, 40000, u16::MAX - 1, u16::MAX]);
+        for cells in sizes {
+            for (least_first, least_second) in [(1, 1), (1, 2), (3, 1), (2, 5)] {
+                let Some(most) = (u32::from(cells) - 1).checked_sub(least_second) else {
+                    continue;
+                };
+                if most < least_first {
+                    continue;
+                }
+                let step = ((most - least_first) / 60).max(1);
+                for first in (least_first..=most).step_by(step as usize).chain([most]) {
+                    let mut split = Split {
+                        axis: Vertical,
+                        share: HALF,
+                        first: Node::Pane(pane(0)),
+                        second: Node::Pane(pane(1)),
+                    };
+                    split.put_first(cells, first as u16);
+                    let least = (least_first, least_second);
+                    let shared = share_out(cells, split.share, least);
+                    assert_eq!(u32::from(shared.0), first, "{cells} cells, {least:?}");
+                    assert!(split.share <= WHOLE);
+                }
+            }
+        }
+    }
+
+    // Dragging a line.
+
+    /// A grid for dragging lines of nine cells across and five down, which
+    /// is that of `a_separator_is_as_long_as_the_sides_it_is_between`.
+    const DRAG: Size = Size::new(9, 5);
+
+    #[test]
+    fn a_line_dragged_to_a_cell_goes_there_and_no_further_than_its_panes_allow() {
+        let mut splits = splits(&[(0, Right, 1)]);
+        let at_4 = Area::new(4, 0, 1, 5);
+        // The row of the cell does not matter to a line that runs down.
+        assert_eq!(
+            splits.drag_line(DRAG, at_4, (6, 3)),
+            Some(Area::new(6, 0, 1, 5))
+        );
+        assert_eq!(drawn(&splits, 9, 2), ["000000|11"; 2]);
+        // Where it is, it stays.
+        let at_6 = Area::new(6, 0, 1, 5);
+        assert_eq!(splits.drag_line(DRAG, at_6, (6, 0)), Some(at_6));
+        // The cells of the panes on either side are the last it goes to.
+        assert_eq!(
+            splits.drag_line(DRAG, at_6, (0, 0)),
+            Some(Area::new(1, 0, 1, 5))
+        );
+        assert_eq!(
+            splits.drag_line(DRAG, Area::new(1, 0, 1, 5), (99, 0)),
+            Some(Area::new(7, 0, 1, 5))
+        );
+        assert_eq!(drawn(&splits, 9, 2), ["0000000|1"; 2]);
+
+        let mut stacked = splits_stacked();
+        let at_2 = Area::new(0, 2, 9, 1);
+        // The column does not matter to a line that runs across.
+        assert_eq!(
+            stacked.drag_line(DRAG, at_2, (0, 3)),
+            Some(Area::new(0, 3, 9, 1))
+        );
+        assert_eq!(drawn(&stacked, 2, 5), ["00", "00", "00", "--", "11"]);
+    }
+
+    fn splits_stacked() -> Splits {
+        splits(&[(0, Down, 1)])
+    }
+
+    #[test]
+    fn a_line_that_is_not_in_the_layout_is_not_dragged() {
+        let mut splits = splits(&[(0, Right, 1), (1, Down, 2)]);
+        let before = splits.layout(DRAG);
+        assert_eq!(
+            before
+                .separators
+                .iter()
+                .map(|line| line.area)
+                .collect::<Vec<_>>(),
+            [Area::new(4, 0, 1, 5), Area::new(5, 2, 4, 1)]
+        );
+        let not_lines = [
+            // A pane, a cell off a line, a line of another grid, a line
+            // that is longer than it is, and nothing.
+            Area::new(0, 0, 4, 5),
+            Area::new(5, 0, 1, 5),
+            Area::new(4, 0, 1, 9),
+            Area::new(5, 2, 3, 1),
+            Area::new(0, 0, 0, 0),
+        ];
+        for line in not_lines {
+            assert_eq!(splits.drag_line(DRAG, line, (7, 3)), None, "{line:?}");
+        }
+        assert_eq!(splits.layout(DRAG), before);
+        // A grid with no cells has no lines.
+        let first = Area::new(4, 0, 1, 5);
+        assert_eq!(splits.drag_line(Size::new(0, 5), first, (7, 3)), None);
+    }
+
+    #[test]
+    fn a_line_inside_one_side_of_another_moves_within_that_side() {
+        // 0000|1111
+        // 0000|1111
+        // 0000|----
+        // 0000|2222
+        let mut splits = splits(&[(0, Right, 1), (1, Down, 2)]);
+        let across = Area::new(5, 2, 4, 1);
+        assert_eq!(
+            splits.drag_line(DRAG, across, (0, 3)),
+            Some(Area::new(5, 3, 4, 1))
+        );
+        assert_eq!(
+            drawn(&splits, 9, 5),
+            [
+                "0000|1111",
+                "0000|1111",
+                "0000|1111",
+                "0000|----",
+                "0000|2222"
+            ]
+        );
+        // The line down is dragged, and the one across goes with its side.
+        let down = Area::new(4, 0, 1, 5);
+        assert_eq!(
+            splits.drag_line(DRAG, down, (6, 0)),
+            Some(Area::new(6, 0, 1, 5))
+        );
+        let layout = splits.layout(DRAG);
+        assert_eq!(layout.area(pane(2)), Some(Area::new(7, 4, 2, 1)));
+        assert!(
+            layout
+                .separators
+                .iter()
+                .any(|line| line.area == Area::new(7, 3, 2, 1))
+        );
+    }
+
+    #[test]
+    fn a_line_of_one_cell_is_told_apart_by_the_split_it_belongs_to() {
+        // Panes one column wide: a line across them is one cell, as a
+        // line down a pane that is one row high is.
+        let mut stacked = splits(&[(0, Down, 1), (1, Down, 2)]);
+        let grid = Size::new(1, 9);
+        let lines: Vec<Area> = stacked
+            .layout(grid)
+            .separators
+            .iter()
+            .map(|line| line.area)
+            .collect();
+        assert_eq!(lines, [Area::new(0, 4, 1, 1), Area::new(0, 7, 1, 1)]);
+        // Only the row is looked at, as for any line that runs across.
+        assert_eq!(
+            stacked.drag_line(grid, lines[0], (7, 2)),
+            Some(Area::new(0, 2, 1, 1))
+        );
+        assert_eq!(
+            drawn(&stacked, 1, 9),
+            ["0", "0", "-", "1", "1", "1", "-", "2", "2"]
+        );
+
+        let mut beside = splits(&[(0, Right, 1), (1, Right, 2)]);
+        let grid = Size::new(9, 1);
+        let lines: Vec<Area> = beside
+            .layout(grid)
+            .separators
+            .iter()
+            .map(|line| line.area)
+            .collect();
+        assert_eq!(lines, [Area::new(4, 0, 1, 1), Area::new(7, 0, 1, 1)]);
+        assert_eq!(
+            beside.drag_line(grid, lines[1], (6, 7)),
+            Some(Area::new(6, 0, 1, 1))
+        );
+    }
+
+    #[test]
+    fn lines_moved_at_random_leave_every_pane_a_cell_and_the_cells_tiled() {
+        let mut dice = Dice(33);
+        for round in 0..400 {
+            let mut splits = random(&mut dice, 8);
+            let count = splits.panes().len();
+            // Room for every pane, so that every line has room to move.
+            let cols = splits.root.least(Vertical) as u16 + dice.roll(40) as u16;
+            let rows = splits.root.least(Horizontal) as u16 + dice.roll(20) as u16;
+            let grid = Size::new(cols, rows);
+            for _ in 0..8 {
+                let before = splits.layout(grid);
+                assert_eq!(before.panes.len(), count);
+                let held = splits.panes();
+                let target = (dice.roll(60) as u16, dice.roll(30) as u16);
+                let moved = if dice.roll(2) == 0 {
+                    // A line dragged, which is one that the layout has.
+                    let lines = &before.separators;
+                    let Some(line) = lines.get(dice.roll(lines.len().max(1) as u64) as usize)
+                    else {
+                        continue;
+                    };
+                    let now = splits.drag_line(grid, line.area, target);
+                    let now = now.unwrap_or_else(|| panic!("{line:?} in {splits:?}"));
+                    let after = splits.layout(grid);
+                    assert!(
+                        after.separators.iter().any(|line| line.area == now),
+                        "round {round}: {now:?} is not a line of {after:?}"
+                    );
+                    now != line.area
+                } else {
+                    let (pane, way) = (dice.pick(&held), dice.pick(&WAYS));
+                    splits.resize(pane, way, grid, 1 + dice.roll(5) as u16)
+                };
+                let after = splits.layout(grid);
+                picture(&after, grid);
+                assert_eq!(
+                    after.panes.len(),
+                    count,
+                    "round {round}: a pane lost its cells"
+                );
+                assert_eq!(moved, after != before, "round {round}");
+                assert_eq!(splits.panes(), held);
+            }
+        }
+    }
+
+    // Equal shares.
+
+    #[test]
+    fn panes_side_by_side_get_the_same_room_however_they_were_divided() {
+        let mut row3 = splits_of_three();
+        assert_eq!(row(&row3, 11), "00000|11|22");
+        assert!(row3.equalize());
+        assert_eq!(row(&row3, 11), "000|111|222");
+        assert!(!row3.equalize(), "nothing is left to change");
+
+        // The same in a column, and with a pane in the middle divided last.
+        let mut column = splits(&[(0, Down, 1), (1, Down, 2)]);
+        assert!(column.equalize());
+        assert_eq!(
+            drawn(&column, 1, 11),
+            ["0", "0", "0", "-", "1", "1", "1", "-", "2", "2", "2"]
+        );
+        let mut middle = splits(&[(0, Right, 2), (0, Right, 1), (1, Right, 3)]);
+        assert_eq!(row(&middle, 15), "000|1|3|2222222");
+        assert!(middle.resize(pane(2), Left, Size::new(15, 1), 6));
+        assert!(middle.equalize());
+        assert_eq!(row(&middle, 15), "000|111|333|222");
+    }
+
+    #[test]
+    fn a_split_is_made_with_equal_shares_and_four_panes_in_a_grid_stay_so() {
+        let mut quarters = splits(&[(0, Right, 1), (0, Down, 2), (1, Down, 3)]);
+        assert!(!quarters.equalize());
+        // A stack across counts as the widest row it has: here the stack of
+        // 1 over 3 is one pane wide beside 2, so 0, the stack and 2 are as
+        // wide as each other along the top.
+        let mut stack = splits(&[(0, Right, 1), (1, Right, 2), (1, Down, 3)]);
+        assert!(stack.equalize());
+        let picture = ["000|111|222", "000|---|222", "000|333|222"];
+        assert_eq!(drawn(&stack, 11, 3), picture);
+    }
+
+    #[test]
+    fn equal_shares_leave_a_row_of_panes_within_two_cells_of_each_other() {
+        for count in 2..=8_u32 {
+            for extra in 0..3 {
+                let steps: Vec<Step> = (1..count).map(|new| (new - 1, Right, new)).collect();
+                let mut splits = splits(&steps);
+                // Panes of twenty cells or more, where a share can come as
+                // close to the cells as that.
+                let cols = 21 * count as u16 + extra;
+                let grid = Size::new(cols, 1);
+                // Skewed first, so that the equal shares are the doing of
+                // `equalize`.
+                assert!(splits.resize(pane(0), Right, grid, 3));
+                assert!(splits.equalize());
+                let widths: Vec<u16> = splits
+                    .layout(grid)
+                    .panes
+                    .iter()
+                    .map(|(_, area)| area.cols)
+                    .collect();
+                let (least, most) = (widths.iter().min().unwrap(), widths.iter().max().unwrap());
+                // A share cannot take the lines between panes into account,
+                // which the cells make up for by a cell or two.
+                assert!(
+                    most - least <= 2,
+                    "{count} panes in {cols} cells: {widths:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_shares_leave_the_panes_tiling_every_grid() {
+        let mut dice = Dice(8);
+        for _ in 0..200 {
+            let mut splits = random(&mut dice, 10);
+            let held = splits.panes();
+            splits.equalize();
+            assert!(!splits.equalize());
+            assert_eq!(splits.panes(), held);
+            for _ in 0..4 {
+                let grid = Size::new(dice.roll(40) as u16, dice.roll(20) as u16);
+                picture(&splits.layout(grid), grid);
             }
         }
     }

@@ -209,6 +209,9 @@ bright_white = "#F2F2F2"    # 15
 #   toggle_recording play_recording
 #   split_left split_down split_up split_right
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
+#   focus_next_pane focus_previous_pane toggle_pane_zoom
+#   resize_pane_left resize_pane_down resize_pane_up resize_pane_right
+#   equalize_panes toggle_broadcast
 #   close_pane
 #   new_tab next_tab previous_tab close_tab
 #   increase_font_size decrease_font_size reset_font_size
@@ -235,6 +238,65 @@ bright_white = "#F2F2F2"    # 15
 # are reached all the same: from normal mode, where the four keys are
 # still bound, and by a click in one, which takes the keyboard there in
 # any mode.
+#
+# focus_next_pane and focus_previous_pane take the keyboard to the pane
+# after the one it is in, or before it, in reading order: the panes are
+# read like the lines of a page, the one at the top left first, then those
+# whose top left corner is as far up, from the left to the right, then
+# those further down. From the last it goes round to the first, and the
+# other way. The panes that the window has no room for are read as well.
+# They are on alt+] and alt+[ in every mode. On a keyboard where those two
+# characters are typed with AltGr, a press of them is typing and not a
+# chord, so there bind other keys to the two commands, as in
+# [keys.normal] and [keys.insert] below ("alt+n" and "alt+p" are free).
+#
+# toggle_pane_zoom gives the pane the keyboard is in all the cells of its
+# tab, or gives them back if it has them. It is on ctrl+shift+enter in
+# every mode. The other panes of the tab go on running, and keep the size
+# their terminals had, which is the way a pane is when a window has no room
+# for it. While a tab is zoomed there are no lines between panes, and the
+# pane is set apart by a line in the accent colour round the cells. The
+# zoom ends by the same command, and by whatever would show the other
+# panes or make them different: moving the keyboard to another pane by
+# direction, in turn or by a click, splitting a pane, closing any pane of
+# the tab, even one out of sight, and the commands that move the lines
+# between panes or make them equal. A zoom belongs to its tab and stays
+# while another tab is shown. A tab of one pane has nothing to zoom.
+#
+# resize_pane_left, resize_pane_down, resize_pane_up and resize_pane_right
+# move the line of the pane the keyboard is in that lies on that side, by 4
+# columns when it is left or right and by 2 rows when it is up or down:
+# a cell is about twice as tall as it is wide, so the line moves as far on
+# the screen either way. The pane grows if that line is the one between it
+# and the pane beyond, and shrinks if it reaches the edge of the tab on
+# that side, where there is no line, and the nearest line the other way
+# is moved instead. The key says where the line goes and never which pane
+# it is pressed in. The line stops where every pane on either side of it
+# still has a cell, and where there is no line that runs that way nothing
+# happens. They are on alt+shift+h, j, k and l in every mode, so in insert
+# mode these four keys do not reach the shell either: "alt+shift+h" = "unbind"
+# in [keys.insert] gives one back. The lines stay in proportion when the
+# window is resized.
+#
+# equalize_panes gives every split of the tab equal shares, so that panes
+# side by side are as wide as each other and panes one above another are
+# as high, however the lines were moved. It has no key by default: it is
+# in the command_palette, and a line in a table below can bind it.
+#
+# toggle_broadcast sends what is typed to every pane of the tab at once, or
+# back to the one the keyboard is in. It is on ctrl+shift+i in every mode.
+# While it is on, the key presses that reach the shell in insert mode, the
+# text that an input method commits and what paste sends, go to every pane
+# of the tab that has a shell, each as its terminal asks for them. The
+# commands, and a key that is bound to one, act on the focused pane only
+# and are never sent to the others. A pane that plays a recording takes
+# nothing from it, and where the keyboard is in one nothing is sent on.
+# Every pane that takes what is typed is set apart as the focused one is,
+# by the lines between panes in the accent colour, and by a line round the
+# grid along the sides where it reaches the edge. Broadcast belongs to its
+# tab, is off in a new tab, and goes off by itself when the tab is left
+# with one pane. It is not the same as the focus: moving the keyboard to
+# another pane leaves it on.
 #
 # new_tab opens a tab with a shell in it, and close_tab closes the tab that
 # is shown, with every pane in it. They are on ctrl+t and ctrl+w in every

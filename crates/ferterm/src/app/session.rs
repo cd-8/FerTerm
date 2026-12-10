@@ -104,6 +104,7 @@ use super::panes::{Panes, Source, Spawn};
 use super::recordings::Recordings;
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
+use crate::command::Direction as PaneDirection;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
 use crate::config;
 use crate::input::{KeyPress, Keymap, Outcome};
@@ -122,6 +123,21 @@ static NO_OVERLAY: Overlay = Overlay {
 /// How far one of the font size commands goes, in pixels per em on a display
 /// at 100% scale. They stay within the sizes that text can be set to.
 const FONT_PX_STEP: f32 = 1.0;
+
+/// How far a key that moves the line of a pane moves it, in cells: across
+/// and down. A cell is about twice as tall as it is wide, so a step down is
+/// half as many cells as a step across, and both are as far on the screen.
+const RESIZE_COLS: u16 = 4;
+const RESIZE_ROWS: u16 = 2;
+
+/// How many cells a key that moves the line of a pane moves it in
+/// `direction`.
+fn resize_step(direction: PaneDirection) -> u16 {
+    match direction {
+        PaneDirection::Left | PaneDirection::Right => RESIZE_COLS,
+        PaneDirection::Up | PaneDirection::Down => RESIZE_ROWS,
+    }
+}
 
 /// How many lines a notice has at most. A few are read at a glance, and
 /// leave most of a window of any size to the shell.
@@ -285,13 +301,43 @@ impl Session {
         // With the modifiers of the press itself. Those of the `KeyPress`
         // have lost Shift, which the shell is owed.
         pane.send_key(key, mods);
+        let id = pane.id();
         // A key can close a pane that plays a recording, and most keys
         // change what such a pane is called.
         if pane.has_ended() {
-            let id = pane.id();
             self.change(|tabs, _| tabs.close(id));
+        } else {
+            self.broadcast(id, |pane| pane.send_key(key, mods));
         }
         self.titles_stale = true;
+    }
+
+    /// Whether what is typed in insert mode goes to every pane with a shell
+    /// in the tab on show: the tab is set to broadcast, and the pane the
+    /// keyboard is in has a shell to type in. Typing at a recording that
+    /// is played is not typing, and so is not sent to the shells.
+    pub fn is_broadcasting(&self) -> bool {
+        let focused = self.tabs.focused().and_then(|pane| self.panes.get(pane));
+        self.tabs.is_broadcasting() && focused.is_some_and(Pane::takes_text)
+    }
+
+    /// Does `send` to every pane of the tab on show but `from`, one that
+    /// has a shell, if the tab broadcasts and `from` is the pane that
+    /// what is typed went to first. Each pane encodes what it is sent as its
+    /// own terminal asks. A pane that plays a recording is left out: it is
+    /// no shell to type in, and its keys are its player's.
+    fn broadcast(&mut self, from: PaneId, send: impl Fn(&mut Pane)) {
+        if !self.is_broadcasting() {
+            return;
+        }
+        for id in self.tabs.active_panes() {
+            if let Some(pane) = self.panes.get_mut(id)
+                && id != from
+                && pane.takes_text()
+            {
+                send(pane);
+            }
+        }
     }
 
     /// Takes text that was not typed as one key press, such as what an input
@@ -309,7 +355,11 @@ impl Session {
             return;
         }
         match self.focus() {
-            Some((pane, None)) => pane.send_text(text),
+            Some((pane, None)) => {
+                pane.send_text(text);
+                let id = pane.id();
+                self.broadcast(id, |pane| pane.send_text(text));
+            }
             _ => self.browse(|normal, _| normal.prompt_text(text)),
         }
     }
@@ -364,6 +414,17 @@ impl Session {
 
             Command::Split(direction) => self.change(|tabs, new| tabs.split(direction, new)),
             Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
+            Command::FocusNextPane => self.change(|tabs, _| tabs.focus_next()),
+            Command::FocusPreviousPane => self.change(|tabs, _| tabs.focus_previous()),
+            Command::TogglePaneZoom => self.change(|tabs, _| tabs.toggle_zoom()),
+            Command::ResizePane(direction) => {
+                let (grid, cells) = (self.grid, resize_step(direction));
+                self.change(|tabs, _| tabs.resize_pane(direction, grid, cells));
+            }
+            Command::EqualizePanes => self.change(|tabs, _| tabs.equalize()),
+            Command::ToggleBroadcast => {
+                let _ = self.tabs.toggle_broadcast();
+            }
             Command::ClosePane => self.change(|tabs, _| {
                 let focused = tabs.focused();
                 focused.map_or(Change::NONE, |pane| tabs.close(pane))
@@ -388,6 +449,27 @@ impl Session {
         // overlay and what the tab is called.
         self.overlay_stale = true;
         self.titles_stale = true;
+    }
+
+    /// Moves the line `separator`, one of those between the panes on show
+    /// that [`Session::scene`] has given, to the cell (column, row) `to`,
+    /// which is where a pointer that drags it is, as far as the panes on
+    /// either side of it allow. Returns where the line is after that: the
+    /// area to give this the next time, while the drag goes on. It is
+    /// `separator` itself if the line did not move, which it does not if
+    /// there is no such line or the tab is zoomed.
+    ///
+    /// The panes are given their new cells and their terminals the sizes of
+    /// those, as they are by the keys that move a line.
+    pub fn drag_separator(&mut self, separator: Area, to: (u16, u16)) -> Area {
+        let grid = self.grid;
+        let mut now = separator;
+        self.change(|tabs, _| {
+            let (change, area) = tabs.drag_separator(grid, separator, to);
+            now = area;
+            change
+        });
+        now
     }
 
     /// Shows the tab at `index`, counted from 0 in the order of
@@ -521,6 +603,8 @@ impl Session {
     ) -> (impl Iterator<Item = (PaneView<'_>, &mut Terminal)>, &[Area]) {
         self.overlay();
         let (focused, overlay) = (self.tabs.focused(), &self.overlay);
+        let zoomed = self.tabs.is_zoomed();
+        let broadcasting = self.is_broadcasting();
         let panes = self.panes.shown_mut().map(move |(pane, area)| {
             let id = pane.id();
             let has_focus = Some(id) == focused;
@@ -529,6 +613,10 @@ impl Session {
                 area,
                 overlay: if has_focus { overlay } else { &NO_OVERLAY },
                 focused: has_focus && active,
+                // Only a pane that a typed key reaches is set apart. The
+                // focused one is, and the zoomed pane is the focused one.
+                broadcast: active && broadcasting && pane.takes_text(),
+                zoomed: active && zoomed && has_focus,
             };
             (view, pane.terminal_mut())
         });
@@ -695,6 +783,7 @@ impl Session {
         operation: impl FnOnce(&mut Tabs, PaneId) -> Change,
     ) {
         let (tab, focused) = (self.tabs.active(), self.tabs.focused());
+        let zoomed = self.tabs.is_zoomed();
         let change = operation(&mut self.tabs, self.panes.next_id());
         if let Some(new) = change.opened
             && !self.start(new, change.divided, source)
@@ -705,6 +794,11 @@ impl Session {
             let _ = self.tabs.close(new);
             if let Some(tab) = tab {
                 let _ = self.tabs.select_tab(tab);
+            }
+            // A split ends the zoom of its tab, and taking it back does
+            // not give the zoom back.
+            if zoomed && !self.tabs.is_zoomed() {
+                let _ = self.tabs.toggle_zoom();
             }
             return;
         }
@@ -931,13 +1025,17 @@ impl Session {
     /// Sends the text on the clipboard to the shell of the focused pane as
     /// a paste and enters insert mode, where the user sees it arrive and
     /// can go on typing. With no text on the clipboard nothing happens, nor
-    /// when the clipboard cannot be read, which is noted on stderr.
+    /// when the clipboard cannot be read, which is noted on stderr. In a tab
+    /// that broadcasts the other shells are sent the paste too, each as its
+    /// terminal asks for pastes to be, whatever mode this was done from.
     fn paste(&mut self) {
         match clipboard::get_text() {
             Ok(text) if text.is_empty() => {}
             Ok(text) => {
                 if let Some((pane, _)) = self.focus() {
                     pane.paste(&text);
+                    let id = pane.id();
+                    self.broadcast(id, |pane| pane.paste(&text));
                 }
                 self.enter_insert();
             }
@@ -963,6 +1061,7 @@ mod tests {
     use std::time::Instant;
 
     mod modal;
+    mod panes;
     mod playing;
     mod recording;
     mod window;
