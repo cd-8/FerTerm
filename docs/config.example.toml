@@ -212,6 +212,7 @@ bright_white = "#F2F2F2"    # 15
 #   close_pane
 #   new_tab next_tab previous_tab close_tab
 #   increase_font_size decrease_font_size reset_font_size
+#   toggle_always_on_top toggle_fullscreen new_window
 #   command_palette
 #   quit
 #
@@ -246,6 +247,18 @@ bright_white = "#F2F2F2"    # 15
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the
 # window with its last tab.
+#
+# toggle_always_on_top keeps the window above all others, or lets them
+# cover it again. It has no keys: the palette has it, and [window] always_on_top
+# starts the window that way.
+#
+# toggle_fullscreen shows the window over the whole of its screen, without
+# the border of the system, and puts it back as it was. It is on f11 in
+# every mode, so in insert mode that key does not reach the shell.
+#
+# new_window starts FerTerm again, with the config file this one was
+# started with, in a window of its own that does not depend on this one: it
+# goes on when this one is closed. It is on ctrl+shift+n in every mode.
 #
 # toggle_recording records what the focused pane shows from then on: what
 # its shell prints, and never what is typed. It goes to a new file in the
