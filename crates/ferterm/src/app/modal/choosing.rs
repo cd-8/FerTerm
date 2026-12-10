@@ -99,6 +99,8 @@ const COMMAND_SIGN: &str = ":";
 const RECORDING_SIGN: &str = "play: ";
 const SCHEME_SIGN: &str = "scheme: ";
 const PROFILE_SIGN: &str = "profile: ";
+const COLOR_SIGN: &str = "colour: ";
+const TAB_SIGN: &str = "tab: ";
 
 /// How many cells are left blank before a row of the list, and between
 /// two of its columns.
@@ -127,6 +129,8 @@ const NO_COMMAND: &str = "no command is called that or does that";
 const NO_RECORDING: &str = "no recording is called that";
 const NO_SCHEME: &str = "no colour scheme is called that";
 const NO_PROFILE: &str = "no profile is called that, and it is no place to connect to";
+const NO_COLOR: &str = "no colour is called that";
+const NO_TAB_THING: &str = "nothing to do to a tab is called that or does that";
 
 /// What is said beside the entry that connects to what was typed.
 const CONNECTING: &str = "Open a tab that runs ssh";
@@ -245,6 +249,25 @@ impl Choosing {
         choosing.led = Some(connect);
         choosing.name_width = choosing.name_width.max(CONNECT_NAME);
         choosing
+    }
+
+    /// Opens the list of the colours a tab can have over `terminal`, with
+    /// none the first. Choosing one gives the tab on show that colour.
+    pub fn tab_colors(terminal: &Terminal) -> Choosing {
+        let (entries, colors): (Vec<_>, Vec<_>) = palette::tab_colors().into_iter().unzip();
+        let picks = colors.into_iter().map(Outcome::TabColor).collect();
+        Choosing::of(COLOR_SIGN, NO_COLOR, entries, picks, terminal)
+    }
+
+    /// Opens the menu of the tab on show over `terminal`, with the keys
+    /// that `bindings` gives what it lists. Choosing an entry has its command
+    /// run.
+    pub fn tab_menu(bindings: &[(String, Command)], terminal: &Terminal) -> Choosing {
+        let entries = palette::tab_menu(bindings);
+        let picks = palette::TAB_MENU
+            .iter()
+            .map(|&(_, command)| Outcome::Run(command));
+        Choosing::of(TAB_SIGN, NO_TAB_THING, entries, picks.collect(), terminal)
     }
 
     /// A list of `entries` over `terminal`, where choosing the entry at a

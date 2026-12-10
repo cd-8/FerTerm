@@ -83,6 +83,25 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // A pane is closed on the same letter, with the Shift of the chords
     // that make one.
     (ANY,    "ctrl+shift+w",     "close_pane"),
+    // From tab to tab with the chords of a browser, which take Tab in
+    // both directions; a tab is moved along the row by the page keys that
+    // it moves a tab with, and gone to by its place on Alt and the digit,
+    // with 0 for the tenth. Programs that read these in a shell are few,
+    // and a user who has one unbinds the keys.
+    (ANY,    "ctrl+tab",             "next_tab"),
+    (ANY,    "ctrl+shift+tab",       "previous_tab"),
+    (ANY,    "ctrl+shift+pageup",    "move_tab_left"),
+    (ANY,    "ctrl+shift+pagedown",  "move_tab_right"),
+    (ANY,    "alt+1",            "go_to_tab_1"),
+    (ANY,    "alt+2",            "go_to_tab_2"),
+    (ANY,    "alt+3",            "go_to_tab_3"),
+    (ANY,    "alt+4",            "go_to_tab_4"),
+    (ANY,    "alt+5",            "go_to_tab_5"),
+    (ANY,    "alt+6",            "go_to_tab_6"),
+    (ANY,    "alt+7",            "go_to_tab_7"),
+    (ANY,    "alt+8",            "go_to_tab_8"),
+    (ANY,    "alt+9",            "go_to_tab_9"),
+    (ANY,    "alt+0",            "go_to_tab_10"),
 
     // The window, from every mode: full screen on the key that the other
     // programs of the system have for it, and a window of its own on the
@@ -164,6 +183,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // of every mode above.
     (NORMAL, "g t",              "next_tab"),
     (NORMAL, "g T",              "previous_tab"),
+    // A tab is named on the `r` of rename, behind the `g` that the keys
+    // for tabs start with.
+    (NORMAL, "g r",              "rename_tab"),
 
     (NORMAL, "Z Z",              "quit"),
 ];
@@ -178,6 +200,12 @@ pub(super) const PALETTE_ONLY: &[&str] = &[
     "equalize_panes",
     "restart_pane",
     "choose_color_scheme",
+    "set_tab_color",
+    "toggle_last_tab",
+    "close_other_tabs",
+    "close_tabs_to_the_right",
+    "close_tabs_to_the_left",
+    "tab_menu",
 ];
 
 impl Default for Keymap {
@@ -284,6 +312,25 @@ mod tests {
         ("ctrl+t", Command::NewTab),
         ("ctrl+w", Command::CloseTab),
         ("ctrl+shift+w", Command::ClosePane),
+    ];
+
+    /// The chords that go from tab to tab, move a tab and go to the tab at
+    /// a place, in every mode as well.
+    const TAB_ROW: &[(&str, Command)] = &[
+        ("ctrl+tab", Command::NextTab),
+        ("ctrl+shift+tab", Command::PreviousTab),
+        ("ctrl+shift+pageup", Command::MoveTabLeft),
+        ("ctrl+shift+pagedown", Command::MoveTabRight),
+        ("alt+1", Command::GoToTab(1)),
+        ("alt+2", Command::GoToTab(2)),
+        ("alt+3", Command::GoToTab(3)),
+        ("alt+4", Command::GoToTab(4)),
+        ("alt+5", Command::GoToTab(5)),
+        ("alt+6", Command::GoToTab(6)),
+        ("alt+7", Command::GoToTab(7)),
+        ("alt+8", Command::GoToTab(8)),
+        ("alt+9", Command::GoToTab(9)),
+        ("alt+0", Command::GoToTab(10)),
     ];
 
     /// The chords that choose a profile for a tab, and open a tab like the
@@ -406,6 +453,29 @@ mod tests {
             (KeyPress::new(Key::Char('L'), Mods::ALT), ARRANGING[5].1),
             (KeyPress::new(Key::Enter, ctrl_shift), ARRANGING[6].1),
             (KeyPress::new(Key::Char('I'), ctrl_shift), ARRANGING[7].1),
+            (KeyPress::new(Key::Tab, Mods::CTRL), Command::NextTab),
+            (KeyPress::new(Key::Tab, ctrl_shift), Command::PreviousTab),
+            (KeyPress::new(Key::PageUp, ctrl_shift), Command::MoveTabLeft),
+            (
+                KeyPress::new(Key::PageDown, ctrl_shift),
+                Command::MoveTabRight,
+            ),
+            (
+                KeyPress::new(Key::Char('1'), Mods::ALT),
+                Command::GoToTab(1),
+            ),
+            (
+                KeyPress::new(Key::Char('5'), Mods::ALT),
+                Command::GoToTab(5),
+            ),
+            (
+                KeyPress::new(Key::Char('9'), Mods::ALT),
+                Command::GoToTab(9),
+            ),
+            (
+                KeyPress::new(Key::Char('0'), Mods::ALT),
+                Command::GoToTab(10),
+            ),
             (KeyPress::new(Key::Char('t'), Mods::CTRL), Command::NewTab),
             (KeyPress::new(Key::Char('w'), Mods::CTRL), Command::CloseTab),
             (
@@ -495,10 +565,11 @@ mod tests {
         .chain(ARRANGING)
         .chain(TABS_AND_CLOSING)
         .chain(PROFILES)
+        .chain(TAB_ROW)
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 35);
+        assert_eq!(taken.len(), 49);
 
         let named = [
             Key::Enter,
@@ -536,9 +607,10 @@ mod tests {
             }
         }
         // Each chord is met once per state of Shift where Shift is dropped
-        // (the letters, the brackets, `=`, `-`, `0`) and once where it is
-        // kept (space and Enter, and F11, which Shift does not change).
-        assert_eq!(commands, 32 * 2 + 3);
+        // (the letters, the brackets, `=`, `-`, the digits) and once where it
+        // is kept (space and Enter, F11 which Shift does not change, and the
+        // Tab and page keys of the tabs).
+        assert_eq!(commands, 42 * 2 + 3 + 4);
     }
 
     #[test]
@@ -732,6 +804,40 @@ mod tests {
             "ctrl+[",
         ];
         assert_unbound(Mode::Insert, &others);
+    }
+
+    /// A tab is gone to, by the next and the previous, by its place and
+    /// moved in the row, from wherever the keyboard is.
+    #[test]
+    fn the_tabs_are_gone_through_and_moved_by_the_same_chords_in_every_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, TAB_ROW);
+        }
+        // Each of the ten places has its own chord, and none is another's.
+        let places: Vec<Command> = TAB_ROW[4..].iter().map(|&(_, command)| command).collect();
+        let wanted: Vec<Command> = (1..=10).map(Command::GoToTab).collect();
+        assert_eq!(places, wanted);
+        // Without the Alt or the Shift the keys are the shell's, and so
+        // are the other chords of the keys.
+        let others = [
+            "ctrl+pageup",
+            "ctrl+pagedown",
+            "shift+pageup",
+            "shift+pagedown",
+            "alt+tab",
+            "alt+shift+tab",
+            "ctrl+1",
+            "ctrl+alt+1",
+        ];
+        assert_unbound(Mode::Insert, &others);
+    }
+
+    /// A tab is renamed from normal mode, behind the `g` of the keys that
+    /// go from tab to tab.
+    #[test]
+    fn a_tab_is_renamed_from_normal_mode_alone() {
+        assert_bound(Mode::Normal, &[("g r", Command::RenameTab)]);
+        assert_unbound(Mode::Insert, &["g", "r"]);
     }
 
     /// A tab is opened and closed, and a pane closed, from wherever the

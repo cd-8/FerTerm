@@ -616,6 +616,11 @@ impl Setup {
         named.or_else(config::default_recordings_dir)
     }
 
+    /// What the tabs along the top of the window show.
+    pub fn tabs(&self) -> &config::Tabs {
+        &self.settings.tabs
+    }
+
     /// The colours everything is drawn in: those of the colour scheme the
     /// settings name, and the ones the settings set in place of the
     /// scheme's own.
@@ -1983,7 +1988,7 @@ mod tests {
         assert_eq!(listed.count(), Command::ALL.len());
 
         // "g" and "g g" cannot both be bound. To bind "g" in normal mode,
-        // unbind what starts with it first ("g g", "g t" and "g T"), and
+        // unbind what starts with it first ("g g", "g t", "g T" and "g r"), and
         // to bind "ctrl+w v" there, unbind "ctrl+w". The unbinding is done
         // before the binding, whatever order the lines are in.
         let mut refused = from_text("example-g", "[keys.normal]\n\"g\" = \"quit\"\n");
@@ -1996,7 +2001,7 @@ mod tests {
         );
 
         let text = "[keys.normal]\n\"g\" = \"quit\"\n\"g g\" = \"unbind\"\n\
-                    \"g T\" = \"unbind\"\n\"g t\" = \"unbind\"\n";
+                    \"g T\" = \"unbind\"\n\"g t\" = \"unbind\"\n\"g r\" = \"unbind\"\n";
         let mut freed = from_text("example-g-freed", text);
         let mut keymap = freed.keymap();
         assert_eq!(told(&freed), [] as [&str; 0]);

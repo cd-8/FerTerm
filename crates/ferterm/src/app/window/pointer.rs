@@ -6,6 +6,11 @@
 //! answer is how the buttons of the strip should look, its tabs among them,
 //! the other what to do to the window, its tabs or its panes. Doing it is
 //! the caller's part.
+//!
+//! The left button does most of it. The middle one closes the tab it is
+//! pressed and let go of on, and the right one asks for the menu of the tab
+//! it is pressed on. A tab can also be dragged along the strip, which is
+//! [`Pointer::drag`].
 
 use std::time::{Duration, Instant};
 
@@ -33,6 +38,19 @@ pub enum Action {
     SelectTab(usize),
     /// Give the keyboard to this pane.
     FocusPane(PaneId),
+    /// Close the tab at this place among the tabs.
+    CloseTab(usize),
+    /// Ask for a new name for the tab at this place among the tabs.
+    RenameTab(usize),
+    /// Show the menu of the tab at this place among the tabs.
+    TabMenu(usize),
+    /// Move the tab at the first place among the tabs to the second: the
+    /// pointer has dragged it there.
+    MoveTab(usize, usize),
+    /// List the profiles a tab can be opened with.
+    ChooseProfile,
+    /// Open the settings.
+    OpenSettings,
     /// Let the pointer, whose button is down, move the window from now on.
     Move,
     /// Let the pointer, whose button is down, resize the window by this
@@ -45,8 +63,9 @@ pub enum Action {
 ///
 /// A button of the strip does its job on a click: the mouse button going
 /// down on it and coming up on it, wherever the pointer went in between. A
-/// tab is such a button, and so is the one that opens a new tab.
-/// Moving or resizing the window starts the moment the mouse button goes
+/// tab is such a button, and so is the one that opens a new tab. A tab
+/// clicked twice, one click soon after the other, is asked for a new name
+/// by the second. Moving or resizing the window starts the moment the mouse button goes
 /// down, because from then on it is the windowing system that follows the
 /// pointer, and it sees no more of that press here. A pane is given the
 /// keyboard the moment the button goes down in it too: there is nothing
@@ -61,6 +80,13 @@ pub struct Pointer {
     /// When and where the grip was last pressed, if a press that follows
     /// can still make a double click of it.
     grip_press: Option<(Instant, (f64, f64))>,
+    /// The same for a tab: when and where the tab at this place was last
+    /// pressed.
+    tab_press: Option<(Instant, (f64, f64), usize)>,
+    /// The press that is held on a tab is the second of a double click.
+    doubled: bool,
+    /// The tab the middle button went down on and has not come up from.
+    held_middle: Option<usize>,
 }
 
 impl Pointer {
@@ -86,18 +112,26 @@ impl Pointer {
     pub fn pressed(&mut self, now: Instant, place: (f64, f64)) -> Option<Action> {
         // A button still held here was let go of where nothing told of it.
         self.held = None;
+        self.doubled = false;
         let before = self.grip_press.take();
+        let before_tab = self.tab_press.take();
         match self.over? {
             Target::Strip(Part::Button(button)) => {
                 self.held = Some(button);
+                if let Button::Tab(index) = button {
+                    self.doubled = before_tab.is_some_and(|(then, there, tab)| {
+                        tab == index && is_double_click(then, there, now, place)
+                    });
+                    // A third press starts over.
+                    if !self.doubled {
+                        self.tab_press = Some((now, place, index));
+                    }
+                }
                 None
             }
             Target::Strip(Part::Grip) => {
-                let doubled = before.is_some_and(|(then, there)| {
-                    now.saturating_duration_since(then) <= DOUBLE_CLICK_TIME
-                        && (place.0 - there.0).abs() <= DOUBLE_CLICK_REACH
-                        && (place.1 - there.1).abs() <= DOUBLE_CLICK_REACH
-                });
+                let doubled =
+                    before.is_some_and(|(then, there)| is_double_click(then, there, now, place));
                 if doubled {
                     // A third press starts over.
                     Some(Action::ToggleMaximize)
@@ -116,14 +150,91 @@ impl Pointer {
     /// been pressed on, if the pointer is on that button now.
     pub fn released(&mut self) -> Option<Action> {
         let button = self.held.take()?;
+        let doubled = std::mem::take(&mut self.doubled);
         let clicked = self.over == Some(Target::Strip(Part::Button(button)));
         clicked.then_some(match button {
             Button::Minimize => Action::Minimize,
             Button::Maximize => Action::ToggleMaximize,
             Button::Close => Action::Close,
             Button::NewTab => Action::NewTab,
+            Button::Profiles => Action::ChooseProfile,
+            Button::Settings => Action::OpenSettings,
+            Button::Tab(index) if doubled => Action::RenameTab(index),
             Button::Tab(index) => Action::SelectTab(index),
+            Button::TabClose(index) => Action::CloseTab(index),
         })
+    }
+
+    /// The pointer, with the left button down on a tab, may have dragged it.
+    /// `across` tells how far across a tab the pointer is, from 0 at its
+    /// left edge to 1 at its right, or `None` for a tab it is not on.
+    /// Returns the move to make of the tab if it has been dragged past the
+    /// middle of another one.
+    ///
+    /// A tab dragged to the right is moved to the place of the tab that the
+    /// pointer comes to the right half of, and one dragged to the left to
+    /// that of the one it comes to the left half of. The tab then lies under
+    /// the pointer, and moves again when the pointer comes to the middle of
+    /// the next. It is the same tab that is held, so letting go of it
+    /// selects it where it is.
+    ///
+    /// Call this after [`Pointer::moved`], which says which tab the pointer
+    /// is on.
+    pub fn drag(&mut self, across: impl FnOnce(usize) -> Option<f64>) -> Option<Action> {
+        let Some(Button::Tab(from)) = self.held else {
+            return None;
+        };
+        let Some(Target::Strip(Part::Button(Button::Tab(to) | Button::TabClose(to)))) = self.over
+        else {
+            return None;
+        };
+        if from == to {
+            return None;
+        }
+        let along = across(to)?;
+        let past = if from < to {
+            along >= 0.5
+        } else {
+            along <= 0.5
+        };
+        if !past {
+            return None;
+        }
+        self.held = Some(Button::Tab(to));
+        // It was moved by hand: no longer a click for a double one.
+        self.tab_press = None;
+        self.doubled = false;
+        Some(Action::MoveTab(from, to))
+    }
+
+    /// The middle button went down. If the pointer is on a tab, the tab is
+    /// the one that closes when the button comes up on it.
+    pub fn middle_pressed(&mut self) {
+        self.held_middle = self.tab_under();
+    }
+
+    /// The middle button came up. Returns the closing of the tab it went
+    /// down on, if the pointer is on that tab now.
+    pub fn middle_released(&mut self) -> Option<Action> {
+        let held = self.held_middle.take()?;
+        (self.tab_under() == Some(held)).then_some(Action::CloseTab(held))
+    }
+
+    /// The right button went down. Returns the menu of the tab that the
+    /// pointer is on, if it is on one.
+    pub fn right_pressed(&mut self) -> Option<Action> {
+        self.tab_under().map(Action::TabMenu)
+    }
+
+    /// The tab the pointer is on, wherever on it, its button to close it
+    /// too.
+    fn tab_under(&self) -> Option<usize> {
+        match self.over? {
+            Target::Strip(Part::Button(Button::Tab(index) | Button::TabClose(index))) => {
+                Some(index)
+            }
+            _ => None,
+        }
     }
 
     /// The button of the strip to draw set apart, and how: the one the
@@ -150,6 +261,14 @@ impl Pointer {
     }
 }
 
+/// Whether a press at the time `now` at `place` makes a double click of one
+/// at the time `then` at `there`: soon enough and near enough.
+fn is_double_click(then: Instant, there: (f64, f64), now: Instant, place: (f64, f64)) -> bool {
+    now.saturating_duration_since(then) <= DOUBLE_CLICK_TIME
+        && (place.0 - there.0).abs() <= DOUBLE_CLICK_REACH
+        && (place.1 - there.1).abs() <= DOUBLE_CLICK_REACH
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +285,13 @@ mod tests {
     fn tab(index: usize) -> Option<Target> {
         Some(Target::Strip(Part::Button(Button::Tab(index))))
     }
+
+    fn close_of(index: usize) -> Option<Target> {
+        Some(Target::Strip(Part::Button(Button::TabClose(index))))
+    }
+
+    const PROFILES: Option<Target> = Some(Target::Strip(Part::Button(Button::Profiles)));
+    const SETTINGS: Option<Target> = Some(Target::Strip(Part::Button(Button::Settings)));
 
     fn edge(edge: Edge) -> Option<Target> {
         Some(Target::Edge(edge))
@@ -223,10 +349,20 @@ mod tests {
 
     #[test]
     fn a_click_on_a_tab_selects_it_and_one_on_the_plus_asks_for_a_new_tab() {
-        for (target, button, job) in [
-            (tab(0), Button::Tab(0), Action::SelectTab(0)),
-            (tab(7), Button::Tab(7), Action::SelectTab(7)),
-            (NEW_TAB, Button::NewTab, Action::NewTab),
+        for (target, button, job, again) in [
+            (
+                tab(0),
+                Button::Tab(0),
+                Action::SelectTab(0),
+                Action::RenameTab(0),
+            ),
+            (
+                tab(7),
+                Button::Tab(7),
+                Action::SelectTab(7),
+                Action::RenameTab(7),
+            ),
+            (NEW_TAB, Button::NewTab, Action::NewTab, Action::NewTab),
         ] {
             let (mut pointer, now) = pointer_over(target);
             assert_eq!(pointer.marked(), Some((button, Look::Hover)));
@@ -236,9 +372,10 @@ mod tests {
             assert_eq!(pointer.released(), Some(job));
             assert_eq!(pointer.marked(), Some((button, Look::Hover)));
             assert_eq!(pointer.released(), None);
-            // Twice in a row is twice that, and nothing of a double click.
+            // Twice in a row is twice that for a button, and a double click
+            // for a tab, which asks to rename it.
             assert_eq!(pointer.pressed(now + millis(100), HERE), None);
-            assert_eq!(pointer.released(), Some(job));
+            assert_eq!(pointer.released(), Some(again));
         }
     }
 
@@ -470,5 +607,228 @@ mod tests {
         pointer.moved(CLOSE);
         assert_eq!(pointer.marked(), Some((Button::Close, Look::Hover)));
         assert_eq!(pointer.released(), None);
+    }
+
+    #[test]
+    fn a_click_on_the_buttons_after_the_tabs_asks_for_the_profiles_or_the_settings() {
+        for (target, button, job) in [
+            (PROFILES, Button::Profiles, Action::ChooseProfile),
+            (SETTINGS, Button::Settings, Action::OpenSettings),
+        ] {
+            let (mut pointer, now) = pointer_over(target);
+            assert_eq!(pointer.marked(), Some((button, Look::Hover)));
+            assert_eq!(pointer.pressed(now, HERE), None);
+            assert_eq!(pointer.marked(), Some((button, Look::Pressed)));
+            assert_eq!(pointer.released(), Some(job));
+            // Twice in a row is twice that.
+            assert_eq!(pointer.pressed(now + millis(100), HERE), None);
+            assert_eq!(pointer.released(), Some(job));
+            // And one let go of elsewhere asks for nothing.
+            pointer.pressed(now + millis(200), HERE);
+            pointer.moved(GRIP);
+            assert_eq!(pointer.released(), None);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_button_to_close_a_tab_closes_that_tab() {
+        let (mut pointer, now) = pointer_over(close_of(2));
+        assert_eq!(pointer.marked(), Some((Button::TabClose(2), Look::Hover)));
+        assert_eq!(pointer.pressed(now, HERE), None);
+        assert_eq!(pointer.marked(), Some((Button::TabClose(2), Look::Pressed)));
+        assert_eq!(pointer.released(), Some(Action::CloseTab(2)));
+
+        // One let go of on the tab, or on another button, closes nothing,
+        // and a double click on it is no more than two of them.
+        pointer.pressed(now + millis(100), HERE);
+        pointer.moved(tab(2));
+        assert_eq!(pointer.released(), None);
+        pointer.moved(close_of(2));
+        pointer.pressed(now + millis(150), HERE);
+        assert_eq!(pointer.released(), Some(Action::CloseTab(2)));
+    }
+
+    #[test]
+    fn two_clicks_on_a_tab_one_soon_after_the_other_ask_to_rename_it() {
+        let (mut pointer, now) = pointer_over(tab(3));
+        pointer.pressed(now, HERE);
+        assert_eq!(pointer.released(), Some(Action::SelectTab(3)));
+        pointer.pressed(now + millis(200), HERE);
+        assert_eq!(pointer.released(), Some(Action::RenameTab(3)));
+        // A third is the first of another double click.
+        pointer.pressed(now + millis(300), HERE);
+        assert_eq!(pointer.released(), Some(Action::SelectTab(3)));
+        pointer.pressed(now + millis(400), HERE);
+        assert_eq!(pointer.released(), Some(Action::RenameTab(3)));
+    }
+
+    #[test]
+    fn two_clicks_on_a_tab_far_apart_or_on_two_tabs_do_not_ask_to_rename() {
+        let (x, y) = HERE;
+        for (later, there) in [
+            (millis(501), HERE),
+            (millis(100), (x + 5.0, y)),
+            (millis(100), (x, y - 5.0)),
+        ] {
+            let (mut pointer, now) = pointer_over(tab(3));
+            pointer.pressed(now, HERE);
+            pointer.released();
+            pointer.pressed(now + later, there);
+            let released = pointer.released();
+            assert_eq!(
+                released,
+                Some(Action::SelectTab(3)),
+                "{later:?} later at {there:?}"
+            );
+        }
+
+        let (mut pointer, now) = pointer_over(tab(3));
+        pointer.pressed(now, HERE);
+        pointer.released();
+        pointer.moved(tab(4));
+        pointer.pressed(now + millis(100), HERE);
+        assert_eq!(pointer.released(), Some(Action::SelectTab(4)));
+        // Nor does a press on a button between them leave a first click.
+        pointer.moved(tab(3));
+        pointer.pressed(now + millis(150), HERE);
+        pointer.released();
+        pointer.moved(NEW_TAB);
+        pointer.pressed(now + millis(200), HERE);
+        pointer.released();
+        pointer.moved(tab(3));
+        pointer.pressed(now + millis(250), HERE);
+        assert_eq!(pointer.released(), Some(Action::SelectTab(3)));
+    }
+
+    #[test]
+    fn the_middle_button_closes_the_tab_it_goes_down_and_comes_up_on() {
+        let (mut pointer, _) = pointer_over(tab(1));
+        pointer.middle_pressed();
+        // Nothing is asked for until the button comes up, and the pointer
+        // shows nothing for it.
+        assert_eq!(pointer.marked(), Some((Button::Tab(1), Look::Hover)));
+        assert_eq!(pointer.middle_released(), Some(Action::CloseTab(1)));
+        assert_eq!(pointer.middle_released(), None);
+
+        // The button to close the tab is a part of it.
+        pointer.moved(close_of(1));
+        pointer.middle_pressed();
+        assert_eq!(pointer.middle_released(), Some(Action::CloseTab(1)));
+
+        // One that came up elsewhere, or on another tab, closes none.
+        for elsewhere in [tab(2), GRIP, NEW_TAB, CLOSE, PANE, BETWEEN, OUTSIDE] {
+            pointer.moved(tab(1));
+            pointer.middle_pressed();
+            pointer.moved(elsewhere);
+            assert_eq!(pointer.middle_released(), None, "over {elsewhere:?}");
+        }
+        // And one that went down on nothing is a click on nothing.
+        for nowhere in [GRIP, NEW_TAB, CLOSE, PANE, BETWEEN, OUTSIDE] {
+            pointer.moved(nowhere);
+            pointer.middle_pressed();
+            pointer.moved(tab(1));
+            assert_eq!(
+                pointer.middle_released(),
+                None,
+                "went down over {nowhere:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_right_button_asks_for_the_menu_of_the_tab_it_goes_down_on() {
+        let (mut pointer, _) = pointer_over(tab(4));
+        assert_eq!(pointer.right_pressed(), Some(Action::TabMenu(4)));
+        pointer.moved(close_of(5));
+        assert_eq!(pointer.right_pressed(), Some(Action::TabMenu(5)));
+        for elsewhere in [
+            GRIP, NEW_TAB, PROFILES, SETTINGS, CLOSE, PANE, BETWEEN, OUTSIDE,
+        ] {
+            pointer.moved(elsewhere);
+            assert_eq!(pointer.right_pressed(), None, "over {elsewhere:?}");
+        }
+    }
+
+    /// How far across each tab the pointer is, for tabs of 100 pixels from
+    /// the left edge, with the pointer at `x`.
+    fn across(x: f64) -> impl Fn(usize) -> Option<f64> {
+        move |tab| (tab < 5).then(|| (x - 100.0 * tab as f64) / 100.0)
+    }
+
+    #[test]
+    fn a_tab_dragged_past_the_middle_of_the_next_one_moves_to_its_place() {
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.pressed(now, HERE);
+        assert_eq!(pointer.drag(across(150.0)), None);
+
+        // Over the left half of the next tab it has not gone far enough, in
+        // the middle or over the right half it has.
+        pointer.moved(tab(2));
+        assert_eq!(pointer.drag(across(220.0)), None);
+        assert_eq!(pointer.drag(across(250.0)), Some(Action::MoveTab(1, 2)));
+        // It is the same tab that is held now, in its new place, and it is
+        // not moved again before the pointer comes to the next one.
+        assert_eq!(pointer.marked(), Some((Button::Tab(2), Look::Pressed)));
+        assert_eq!(pointer.drag(across(260.0)), None);
+        pointer.moved(tab(3));
+        assert_eq!(pointer.drag(across(340.0)), None);
+        assert_eq!(pointer.drag(across(380.0)), Some(Action::MoveTab(2, 3)));
+
+        // And back the other way, past the middle of the one before it, from
+        // its left half.
+        pointer.moved(tab(2));
+        assert_eq!(pointer.drag(across(280.0)), None);
+        assert_eq!(pointer.drag(across(250.0)), Some(Action::MoveTab(3, 2)));
+        pointer.moved(tab(1));
+        assert_eq!(pointer.drag(across(160.0)), None);
+        assert_eq!(pointer.drag(across(120.0)), Some(Action::MoveTab(2, 1)));
+
+        // Let go of, it selects the tab where it is now.
+        assert_eq!(pointer.released(), Some(Action::SelectTab(1)));
+    }
+
+    #[test]
+    fn a_tab_is_dragged_over_the_button_to_close_another_as_over_the_tab() {
+        let (mut pointer, now) = pointer_over(tab(0));
+        pointer.pressed(now, HERE);
+        pointer.moved(close_of(1));
+        assert_eq!(pointer.drag(across(170.0)), Some(Action::MoveTab(0, 1)));
+    }
+
+    #[test]
+    fn only_a_tab_held_with_the_left_button_is_dragged() {
+        // Nothing held, a button held, the grip held, or no tab under the
+        // pointer, and nothing moves.
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.moved(tab(2));
+        assert_eq!(pointer.drag(across(250.0)), None);
+        for held in [NEW_TAB, CLOSE, close_of(1), GRIP, PANE] {
+            pointer.moved(held);
+            pointer.pressed(now, HERE);
+            pointer.moved(tab(2));
+            assert_eq!(pointer.drag(across(250.0)), None, "held {held:?}");
+            pointer.released();
+        }
+        pointer.moved(tab(1));
+        pointer.pressed(now, HERE);
+        for elsewhere in [GRIP, NEW_TAB, CLOSE, PANE, BETWEEN, OUTSIDE, tab(1)] {
+            pointer.moved(elsewhere);
+            assert_eq!(pointer.drag(across(250.0)), None, "over {elsewhere:?}");
+        }
+        // A tab that has no place, which is not across anything, is not a
+        // place to move to.
+        pointer.moved(tab(9));
+        assert_eq!(pointer.drag(across(950.0)), None);
+    }
+
+    #[test]
+    fn a_tab_that_was_dragged_is_no_double_click() {
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.pressed(now, HERE);
+        pointer.moved(tab(2));
+        pointer.drag(across(250.0));
+        assert_eq!(pointer.released(), Some(Action::SelectTab(2)));
+        pointer.pressed(now + millis(100), HERE);
+        assert_eq!(pointer.released(), Some(Action::SelectTab(2)));
     }
 }

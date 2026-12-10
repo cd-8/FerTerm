@@ -53,7 +53,7 @@ fn a_frame_given_a_theme_is_as_one_made_with_it() {
     let picture = |frame: &mut Screen| {
         let (width, height) = frame.size_of(Size::new(30, 8));
         frame.resize(width + 5, height + 3);
-        frame.set_title("Sphinx of black quartz");
+        frame.set_tabs([TabLook::titled("Sphinx of black quartz")], 0);
         let mut terminal = Terminal::new(frame.grid_size());
         terminal.advance(b"\x1b[7m  \x1b[0m\r\nhello \x1b[31mred\x1b[0m");
         draw(frame, &mut terminal, &Overlay::default());
@@ -108,7 +108,7 @@ fn new_fonts_are_drawn_in_for_the_terminal_and_the_strip_and_keep_the_colours() 
     // What a frame shows of a title and of a line in a terminal.
     let drawn = |frame: &mut Screen| {
         frame.resize(600, 300);
-        frame.set_title("Sphinx");
+        frame.set_tabs([TabLook::titled("Sphinx")], 0);
         let mut terminal = Terminal::new(frame.grid_size());
         terminal.advance(b"\x1b[?25lSphinx of black quartz");
         draw(frame, &mut terminal, &Overlay::default());

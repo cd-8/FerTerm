@@ -1,7 +1,8 @@
 //! What takes the keyboard away from the key bindings for a while: hint
-//! mode, the command palette, the list of recordings to play and the list
-//! of profiles to open a tab with, which are the palette with other
-//! entries.
+//! mode, the command palette, the lists of recordings to play, of profiles
+//! to open a tab with, of colours for a tab and of what can be done to one,
+//! which are the palette with other entries, and the line that asks for the
+//! name of a tab.
 //!
 //! Each is put up over the pane with the focus by a command, takes every
 //! key for itself while it is up, and is gone again after a few presses,
@@ -29,10 +30,12 @@
 //!   picked, and where its labels are shown.
 //! - `choosing`: the keys of the palette, and how its list is laid out in
 //!   the cells of a pane, whatever the list is of.
+//! - `asking`: a line of text to answer, and what the answer comes to.
 //!
 //! What there is to pick, and which entries are listed for what is typed,
 //! is the knowledge of the models, `hints` and `palette`.
 
+mod asking;
 mod choosing;
 mod hinting;
 
@@ -40,12 +43,14 @@ use std::path::PathBuf;
 
 use ferterm_core::{Key, Mods, Terminal};
 
+pub use self::asking::Asking;
 pub use self::choosing::Choosing;
 pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
 use crate::config::Scheme;
 use crate::profiles::{Profile, Ssh};
+use crate::render::Rgb;
 
 /// Something that has the keyboard to itself, over the pane with the focus.
 ///
@@ -109,4 +114,10 @@ pub enum Outcome {
     /// Take the modal down and then open a tab that connects here, with the
     /// profile that connections made of what is typed have.
     Connect(Ssh),
+    /// Take the modal down and then give the tab on show this name, or the
+    /// title of its shell again if the name is empty.
+    RenameTab(String),
+    /// Take the modal down and then give the tab on show this colour, or
+    /// none.
+    TabColor(Option<Rgb>),
 }

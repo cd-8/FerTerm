@@ -137,7 +137,7 @@ fn the_command_records_from_visual_mode_and_from_the_palette() {
 
     // Found in the list of commands by what it does, and run from there.
     press(&mut session, "ctrl+shift+p");
-    session.type_text("toggle");
+    session.type_text("toggle_rec");
     press(&mut session, "enter");
     assert_eq!(session.mode(), Mode::Visual);
     assert_eq!(session.title(), "FerTerm [VISUAL]");

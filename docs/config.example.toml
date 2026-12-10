@@ -242,6 +242,15 @@ alphabet = "asdfghjklqwertyuiopzxcvbnm"
 #                    ~/.local/share/ferterm/recordings when that is not set
 directory = ""
 
+[tabs]
+# Whether each tab shows its number before its title, the number that
+# go_to_tab_1 to go_to_tab_10 go to it by: true or false.
+show_index = true
+# Whether the tab under the pointer shows a button at its right end that
+# closes it: true or false. The tab can be closed by the middle button and
+# by close_tab all the same.
+close_button = true
+
 # The colours of the terminal and of the window around it.
 #
 # They come from a colour scheme, which gives the text, what lies behind it,
@@ -346,10 +355,10 @@ scheme = "Tabby Default"
 # A sequence cannot be bound while it is the start of another binding, or
 # another binding is the start of it: "g" and "g g" cannot both be bound,
 # as FerTerm would not know whether to wait for the second g. To bind "g"
-# in normal mode, unbind what starts with it first ("g g", "g t" and
-# "g T"), and to bind "ctrl+w v" there, unbind "ctrl+w". All the unbinding
-# in a file is done before any of the binding, whatever order the lines
-# are in.
+# in normal mode, unbind what starts with it first ("g g", "g t", "g T"
+# and "g r"), and to bind "ctrl+w v" there, unbind "ctrl+w". All the
+# unbinding in a file is done before any of the binding, whatever order
+# the lines are in.
 #
 # The commands:
 #
@@ -371,6 +380,11 @@ scheme = "Tabby Default"
 #   equalize_panes toggle_broadcast
 #   close_pane
 #   new_tab next_tab previous_tab close_tab
+#   rename_tab set_tab_color move_tab_left move_tab_right
+#   go_to_tab_1 go_to_tab_2 go_to_tab_3 go_to_tab_4 go_to_tab_5
+#   go_to_tab_6 go_to_tab_7 go_to_tab_8 go_to_tab_9 go_to_tab_10
+#   toggle_last_tab close_other_tabs
+#   close_tabs_to_the_right close_tabs_to_the_left tab_menu
 #   choose_profile duplicate_tab restart_pane
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
@@ -467,6 +481,49 @@ scheme = "Tabby Default"
 # the cursor, and at many ctrl+t swaps two characters. A key that is
 # unbound in [keys.insert], as "ctrl+w" is in the example there, is the
 # shell's again, and still opens or closes a tab from normal mode.
+#
+# next_tab and previous_tab are also on ctrl+tab and ctrl+shift+tab in
+# every mode, as in a browser, and wrap around at the ends of the row.
+#
+# go_to_tab_1 to go_to_tab_10 show the tab at that place, counted from 1 at
+# the left, and do nothing where there are fewer tabs. They are on alt+1 to
+# alt+9 and alt+0 in every mode, so in insert mode those keys do not reach
+# the shell. toggle_last_tab shows the tab that was shown before this one,
+# and the one before that when it is run again; a tab that has been closed
+# is forgotten. It has no key.
+#
+# move_tab_left and move_tab_right move the tab that is shown one place
+# along the row, and stop at its ends. The tab stays shown. They are on
+# ctrl+shift+pageup and ctrl+shift+pagedown in every mode. Dragging a tab
+# along the strip with the mouse moves it the same way, one place each time
+# the pointer passes the middle of the next tab.
+#
+# rename_tab asks for a name for the tab that is shown, in a line over the
+# bottom row of its pane, which starts with the name the tab has: Enter
+# gives the tab the name, an empty name gives it the title of its shell
+# again, Escape leaves it as it was, and ctrl+u empties the line. It is on
+# g r in normal mode, and a double click on a tab asks for it as well. A
+# tab that is not named is called what its shell calls it, as it changes.
+#
+# set_tab_color lists the colours a tab can have, No colour, Blue, Green,
+# Orange, Purple, Red and Yellow, to choose one for the tab that is shown.
+# The tab gets a bar of the colour along its bottom, and while it is shown
+# a fifth of the colour is mixed into its background. It has no key. A tab
+# that is opened with a profile that has a tab_color starts with that
+# colour.
+#
+# close_other_tabs, close_tabs_to_the_right and close_tabs_to_the_left
+# close the tabs that are not the one shown, or those on that side of it,
+# with every pane in them. The one shown stays shown. They have no keys.
+#
+# tab_menu lists what can be done to the tab that is shown: rename it,
+# colour it, move it left or right, duplicate it, split its pane on any
+# side, close it, close the other tabs, those to the right of it or those to
+# the left of it. Choosing an entry runs its command, as in
+# command_palette. It has no key, and a click with the right button on a
+# tab opens it, after showing that tab. A click with the middle button on a
+# tab closes it, and so does a click on the cross that is on the tab under
+# the pointer.
 #
 # choose_profile lists the profiles there are, to choose one by typing and
 # open a tab with it, as a command is chosen from command_palette: those of
