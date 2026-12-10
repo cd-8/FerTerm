@@ -29,6 +29,9 @@
 //!
 //! - `splits`: the panes of one tab, the splits that arrange them, the cells
 //!   that gives each pane in a grid, and which pane lies next to which.
+//! - `arrange`: what is done to the panes of the active tab beyond dividing
+//!   and closing them: zooming one, moving the lines between them, reading
+//!   them in turn, typing in all of them at once.
 //!
 //! This file is the row of tabs, the focus of each, and the account of what
 //! an operation changed.
@@ -49,6 +52,7 @@
 //! the program. An empty model still answers everything, and
 //! [`Tabs::new_tab`] or [`Tabs::split`] starts it again.
 
+mod arrange;
 mod splits;
 
 #[cfg(test)]
@@ -146,7 +150,9 @@ pub struct Change {
     /// The panes that left the model, whose shells are to be ended.
     pub closed: Vec<PaneId>,
     /// [`Tabs::layout`] may answer differently than before: another tab is
-    /// on show, or the one on show has gained or lost a pane.
+    /// on show, or the one on show has gained or lost a pane, or has its
+    /// panes arranged otherwise (see [`Tabs::toggle_zoom`] and
+    /// [`Tabs::resize_pane`]).
     pub layout: bool,
     /// [`Tabs::focused`] answers differently than before.
     pub focus: bool,
@@ -200,6 +206,9 @@ impl Tabs {
     /// An empty model has no pane to divide, and `new` gets a tab of its
     /// own as it does from [`Tabs::new_tab`]. A `new` that is held already
     /// is not added a second time: nothing changes.
+    ///
+    /// A zoomed pane ([`Tabs::toggle_zoom`]) is divided as any other is,
+    /// and the zoom ends: all of the panes are on show, the new one too.
     pub fn split(&mut self, direction: Direction, new: PaneId) -> Change {
         if self.tab_of(new).is_some() {
             return Change::NONE;
@@ -231,6 +240,10 @@ impl Tabs {
     /// it was the active tab, the tab after it becomes active, or the tab
     /// before it if there is none after. The last tab leaves the model
     /// empty.
+    ///
+    /// Whichever pane of a tab with a zoomed pane it is, and whether or
+    /// not that is the zoomed one, the zoom of that tab ends. A tab that is
+    /// left with one pane stops broadcasting ([`Tabs::toggle_broadcast`]).
     pub fn close(&mut self, pane: PaneId) -> Change {
         let Some(index) = self.tab_of(pane) else {
             return Change::NONE;
@@ -269,16 +282,26 @@ impl Tabs {
     /// Which pane that is follows from the splits and not from the cells of
     /// a grid. The same keys lead to the same pane in a window of any size,
     /// and also to a pane that the grid has no room for.
+    ///
+    /// While a pane is zoomed ([`Tabs::toggle_zoom`]) the other panes are
+    /// out of sight, and this ends the zoom, so that the focus is seen to
+    /// go where it goes. It does that where there is no pane to go to as
+    /// well, and the focus stays.
     pub fn move_focus(&mut self, direction: Direction) -> Change {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return Change::NONE;
         };
+        let unzoomed = tab.splits.unzoom();
         let Some(neighbour) = tab.splits.neighbour(tab.focused, direction) else {
-            return Change::NONE;
+            return Change {
+                layout: unzoomed,
+                ..Change::NONE
+            };
         };
         tab.focused = neighbour;
         Change {
             focus: true,
+            layout: unzoomed,
             ..Change::NONE
         }
     }
@@ -286,7 +309,8 @@ impl Tabs {
     /// Moves the focus to `pane`, wherever in the active tab it is: the
     /// pane that is pointed at. Does nothing if `pane` has the focus
     /// already or is not a pane of the active tab. The focus of a tab that
-    /// is not on show is not changed this way, nor is that tab shown.
+    /// is not on show is not changed this way, nor is that tab shown. A
+    /// zoomed pane ends its zoom when another gets the focus.
     pub fn focus(&mut self, pane: PaneId) -> Change {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return Change::NONE;
@@ -294,9 +318,11 @@ impl Tabs {
         if tab.focused == pane || !tab.splits.holds(pane) {
             return Change::NONE;
         }
+        let unzoomed = tab.splits.unzoom();
         tab.focused = pane;
         Change {
             focus: true,
+            layout: unzoomed,
             ..Change::NONE
         }
     }
@@ -774,6 +800,8 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::command::Direction::{Down, Left, Right, Up};
+
+    mod arrange;
 
     /// The grid the pictures of these tests are drawn in.
     const GRID: Size = Size::new(9, 5);

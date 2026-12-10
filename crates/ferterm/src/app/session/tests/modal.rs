@@ -713,8 +713,10 @@ fn enter_with_nothing_listed_runs_nothing_and_leaves_the_palette_up() {
 #[test]
 fn the_palette_run_from_the_palette_is_a_new_palette() {
     let (mut session, _shells) = session();
+    // (The letters are in the same order in what two of the commands
+    // that move a line do, which the name comes before.)
     press(&mut session, "ctrl+shift+p p a l e t t e");
-    assert_eq!(listed(&mut session), ["command_palette"]);
+    assert_eq!(listed(&mut session)[0], "command_palette");
     press(&mut session, "enter");
     assert_eq!(query(&mut session), "");
     assert_eq!(listed(&mut session).len(), 10);
