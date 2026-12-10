@@ -42,9 +42,18 @@ successfully" all the same.
 | The program | `%LOCALAPPDATA%\Programs\FerTerm\ferterm.exe` |
 | A Start menu entry, "FerTerm", that starts it in the user's home folder | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\FerTerm.lnk` |
 | What lets Win+R, `start ferterm` and `Start-Process ferterm` find it | `HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\ferterm.exe` |
+| "Open in FerTerm" in the right-click menu of a folder, which starts FerTerm in it | `HKCU\Software\Classes\Directory\shell\FerTerm` |
+| The same in the right-click menu of the background of a folder that is open | `HKCU\Software\Classes\Directory\Background\shell\FerTerm` |
 | An entry among the installed apps, with the program's own icon | kept by Windows Installer |
 
 `PATH` is not changed, so `ferterm` typed by itself in a shell is not found.
+
+The two entries in Explorer's menus run `"%LOCALAPPDATA%\Programs\FerTerm\ferterm.exe" --cwd "<folder>"`,
+with the folder that was clicked, or the one that is open, and have the
+program's icon. They are the user's own, under `HKCU\Software\Classes`, which
+Explorer reads besides the machine's classes, so nothing is written for all
+users. On Windows 11 they are in the longer menu that "Show more options"
+opens. They are removed with the program, key and everything under it.
 
 Windows Installer keeps its own record of what it installed, as it does for
 every package: for a user's package that is under `HKCU\Software\Microsoft\Installer`,
@@ -89,6 +98,13 @@ installs nor when it is removed:
 
 - the config file, `%APPDATA%\ferterm\config.toml`
 - the recordings, `%LOCALAPPDATA%\ferterm\recordings`
+
+An installed FerTerm is not a portable one. FerTerm is portable where there is
+a folder called `data` next to `ferterm.exe`: it keeps its config file in
+`data\config.toml` and its recordings in `data\recordings`, and nothing in
+`%APPDATA%` or `%LOCALAPPDATA%`. The installer makes no such folder, so what
+it installs keeps its files in the places above. A folder made there by hand
+is not the installer's, and is not removed with the program.
 
 Removal takes away what the package put there and nothing else. A file that
 something else put into `%LOCALAPPDATA%\Programs\FerTerm` stays, and the

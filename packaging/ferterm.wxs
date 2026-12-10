@@ -4,8 +4,9 @@
 
   It asks for no administrator rights and writes nothing that belongs to the
   whole machine: the program goes under the user's own %LOCALAPPDATA%, the
-  Start menu entry into the user's own Start menu, and the registry values
-  under HKEY_CURRENT_USER.
+  Start menu entry into the user's own Start menu, and the registry values,
+  among them the "Open in FerTerm" entries of Explorer's menus, under
+  HKEY_CURRENT_USER.
 
   It never touches what the program keeps for the user: the config file in
   %APPDATA%\ferterm and the recordings in %LOCALAPPDATA%\ferterm. Neither
@@ -93,8 +94,8 @@
 
     <Feature Id="FerTerm" Title="FerTerm" Level="1">
       <!--
-        One component: the program, its Start menu entry and its App Paths
-        value come and go together.
+        One component: the program, its Start menu entry, its App Paths value
+        and its entries in Explorer's menus come and go together.
       -->
       <Component Id="FerTerm" Directory="InstallFolder" Guid="13DB2132-9FFA-4133-84A5-B85397564D63">
         <File Id="FerTermExe" Name="ferterm.exe" Source="$(var.FerTermExe)" />
@@ -114,6 +115,41 @@
             Type="string"
             Value="[#FerTermExe]"
             KeyPath="yes" />
+
+        <!--
+          "Open in FerTerm" in the menu that comes up on a click of the right
+          button, on a folder and on the background of a folder that is
+          open. Explorer reads what is under HKEY_CURRENT_USER\Software\Classes
+          besides what is under the machine's, so nothing here is for all
+          users.
+
+          The program is started with the option cwd and the folder, which is
+          what its shell starts in. The folder is %1 for the folder that was clicked
+          and %V for the one that is open: Explorer puts them in, these are
+          not Windows Installer's to work out, and as a string value that is
+          not expanded they stay as they are written. The program's path is
+          in quotes, since the folder it is in may have spaces in its path,
+          and so is the folder, for the same reason.
+
+          The icon is the program's own, the first in the executable.
+
+          The key of each entry is removed with the program, with what is
+          under it. Nothing else is: the keys above it are Explorer's.
+        -->
+        <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shell\FerTerm" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Open in FerTerm" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[#FerTermExe]&quot;,0" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[#FerTermExe]&quot; --cwd &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\Directory\Background\shell\FerTerm" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Open in FerTerm" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[#FerTermExe]&quot;,0" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[#FerTermExe]&quot; --cwd &quot;%V&quot;" />
+          </RegistryKey>
+        </RegistryKey>
 
         <!-- No icon is named: the entry shows the one in the executable. -->
         <Shortcut

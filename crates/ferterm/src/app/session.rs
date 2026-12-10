@@ -19,10 +19,12 @@
 //! Whatever changes the model goes through one function here, which then
 //! does all that follows from the change: `Session::change`.
 //!
-//! One part of the session has a file of its own:
+//! Parts of the session that have a file of their own:
 //!
 //! - `recording`: what the commands that record a pane and play a recording
 //!   do, and what a tab shows of a recording.
+//! - `window`: what the commands for the window leave to it to do, as
+//!   requests that it takes after each event.
 //!
 //! # The keyboard and the panes
 //!
@@ -86,6 +88,7 @@
 //! focus, whichever pane it is about.
 
 mod recording;
+mod window;
 
 use std::mem;
 use std::time::{Duration, Instant};
@@ -105,6 +108,8 @@ use crate::command::Direction as PaneDirection;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
 use crate::config;
 use crate::input::{KeyPress, Keymap, Outcome};
+
+pub use self::window::WindowRequest;
 
 /// What is shown over a pane that the keyboard is not in: nothing.
 static NO_OVERLAY: Overlay = Overlay {
@@ -179,6 +184,8 @@ pub struct Session {
     /// returns to, both in pixels per em on a display at 100% scale.
     font_px: f32,
     usual_font_px: f32,
+    /// What commands have asked of the window and not been taken yet.
+    window_requests: Vec<WindowRequest>,
     /// The user asked to quit.
     quit: bool,
 }
@@ -225,6 +232,7 @@ impl Session {
             titles_stale: true,
             font_px,
             usual_font_px: font_px,
+            window_requests: Vec::new(),
             quit: false,
         };
         session.lay_out();
@@ -430,6 +438,10 @@ impl Session {
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
             Command::ResetFontSize => self.set_font_px(self.usual_font_px),
+
+            Command::ToggleAlwaysOnTop => self.ask_window(WindowRequest::ToggleAlwaysOnTop),
+            Command::ToggleFullscreen => self.ask_window(WindowRequest::ToggleFullscreen),
+            Command::NewWindow => self.ask_window(WindowRequest::NewWindow),
 
             Command::Quit => self.quit = true,
         }
@@ -1051,6 +1063,7 @@ mod tests {
     mod modal;
     mod playing;
     mod recording;
+    mod window;
 
     const NO_MODS: Mods = Mods::empty();
 

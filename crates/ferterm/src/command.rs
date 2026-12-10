@@ -176,6 +176,13 @@ pub enum Command {
     /// Return to the configured font size.
     ResetFontSize,
 
+    /// Keep the window above all others, or let others cover it again.
+    ToggleAlwaysOnTop,
+    /// Show the window over the whole of its screen, or put it back.
+    ToggleFullscreen,
+    /// Start the program again, to have a window of its own.
+    NewWindow,
+
     /// List every command with what it does and its keys, to find one by
     /// typing and run it.
     Palette,
@@ -278,6 +285,10 @@ command_names! {
     "decrease_font_size"    => DecreaseFontSize,
     "reset_font_size"       => ResetFontSize,
 
+    "toggle_always_on_top"  => ToggleAlwaysOnTop,
+    "toggle_fullscreen"     => ToggleFullscreen,
+    "new_window"            => NewWindow,
+
     "command_palette"       => Palette,
 
     "quit"                  => Quit,
@@ -373,6 +384,10 @@ impl Command {
             IncreaseFontSize => "Make the text bigger",
             DecreaseFontSize => "Make the text smaller",
             ResetFontSize => "Return the text to its configured size",
+
+            ToggleAlwaysOnTop => "Keep the window on top of all others, or stop",
+            ToggleFullscreen => "Show the window over the whole screen, or put it back",
+            NewWindow => "Open another window of the program",
 
             Palette => "List every command, to find one by typing and run it",
 
@@ -516,6 +531,9 @@ mod tests {
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size",
+                "toggle_always_on_top",
+                "toggle_fullscreen",
+                "new_window",
                 "command_palette",
                 "quit",
             ]
