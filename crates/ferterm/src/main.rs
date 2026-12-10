@@ -28,6 +28,7 @@ mod serial;
 // The app wires this next.
 #[allow(dead_code)]
 mod telnet;
+mod watch;
 
 use std::env;
 use std::process::ExitCode;
