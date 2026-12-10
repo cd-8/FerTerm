@@ -23,6 +23,9 @@ mod record;
 mod render;
 // The app wires this next.
 #[allow(dead_code)]
+mod serial;
+// The app wires this next.
+#[allow(dead_code)]
 mod telnet;
 
 use std::env;
