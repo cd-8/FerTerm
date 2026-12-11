@@ -113,9 +113,9 @@ impl Session {
     ///
     /// Gives `parts` back, and changes nothing, if a pane of it is a pane
     /// of this session already: that is no tab of any other session.
-    pub fn put_tab(&mut self, parts: TabParts, at: usize) -> Result<(), TabParts> {
+    pub fn put_tab(&mut self, parts: TabParts, at: usize) -> Result<(), Box<TabParts>> {
         if parts.panes().into_iter().any(|pane| self.owns(pane)) {
-            return Err(parts);
+            return Err(Box::new(parts));
         }
         let TabParts { tab, panes, held } = parts;
         for pane in panes {
@@ -124,7 +124,7 @@ impl Session {
         for (pane, start) in held {
             self.remember.hold(pane, start);
         }
-        self.change(|tabs, _| tabs.attach(tab, at).unwrap_or_else(|_| Change::NONE));
+        self.change(|tabs, _| tabs.attach(tab, at).unwrap_or(Change::NONE));
         Ok(())
     }
 
