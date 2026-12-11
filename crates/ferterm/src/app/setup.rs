@@ -954,6 +954,16 @@ pub fn scheme_theme(scheme: &'static Scheme) -> Theme {
     colors_theme(&Colors::of(scheme))
 }
 
+/// The colours that a pane started from `profile` is drawn in, where they
+/// are not the window's: those of the colour scheme the profile names.
+/// `None` for a profile that names none, and for one that names a scheme
+/// there is none of, which reading the config file has said: its panes are
+/// drawn in the window's colours.
+pub fn profile_theme(profile: &Profile) -> Option<Theme> {
+    let scheme = config::schemes::find(profile.color_scheme.as_deref()?)?;
+    Some(scheme_theme(scheme))
+}
+
 /// The settings' colours as the theme that everything is drawn in.
 fn colors_theme(colors: &Colors) -> Theme {
     let config::Resolved {
@@ -2661,7 +2671,7 @@ args = ["-l", "-c", "a b"]
 directory = "C:\\src"
 env = { A = "1" }
 tab_color = "#112233"
-color_scheme = "Night"
+color_scheme = "Night Owl"
 on_exit = "keep"
 
 [[profiles]]
@@ -2692,7 +2702,7 @@ args = ["-v"]
         assert_eq!(dev.directory, Some(PathBuf::from("C:\\src")));
         assert_eq!(dev.env, [("A".into(), "1".into())]);
         assert_eq!(dev.tab_color, Some([0x11, 0x22, 0x33]));
-        assert_eq!(dev.color_scheme.as_deref(), Some("Night"));
+        assert_eq!(dev.color_scheme.as_deref(), Some("Night Owl"));
         assert_eq!(dev.on_exit, profiles::OnExit::Keep);
 
         let server = named(&mut setup, "Server").unwrap();
@@ -2775,6 +2785,51 @@ args = ["-v"]
         let text = format!("[[profiles]]\nname = \"P\"\n{body}");
         let mut setup = with_profiles(name, &text, Args::default());
         (named(&mut setup, "P"), told(&setup))
+    }
+
+    #[test]
+    fn a_profile_that_names_a_scheme_is_drawn_in_its_colours_and_one_that_does_not_in_the_windows()
+    {
+        let (profile, said) = read_one(
+            "scheme",
+            "program = \"p.exe\"\ncolor_scheme = \"dracula\"\n",
+        );
+        assert_eq!(said, [] as [&str; 0]);
+        let dracula = schemes::find("Dracula").unwrap();
+        assert_eq!(
+            profile_theme(&profile.unwrap()),
+            Some(scheme_theme(dracula))
+        );
+
+        let (profile, said) = read_one("no-scheme", "program = \"p.exe\"\n");
+        assert_eq!(said, [] as [&str; 0]);
+        assert_eq!(profile_theme(&profile.unwrap()), None);
+
+        // A scheme there is none of is said so when the file is read, and
+        // its profile is drawn in the colours of the window.
+        let (profile, said) = read_one(
+            "odd-scheme",
+            "program = \"p.exe\"\ncolor_scheme = \"Dracul\"\n",
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("unknown colour scheme \"Dracul\""),
+            "{said:?}"
+        );
+        let profile = profile.unwrap();
+        assert_eq!(profile.color_scheme, None);
+        assert_eq!(profile_theme(&profile), None);
+    }
+
+    #[test]
+    fn a_profile_that_says_dynamic_title_false_keeps_the_name_it_has() {
+        let (profile, said) = read_one("fixed", "program = \"p.exe\"\ndynamic_title = false\n");
+        assert_eq!(said, [] as [&str; 0]);
+        assert!(!profile.unwrap().dynamic_title);
+        let (profile, _) = read_one("dynamic", "program = \"p.exe\"\n");
+        assert!(profile.unwrap().dynamic_title);
+        let (profile, _) = read_one("on", "program = \"p.exe\"\ndynamic_title = true\n");
+        assert!(profile.unwrap().dynamic_title);
     }
 
     #[test]

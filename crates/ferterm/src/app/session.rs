@@ -680,17 +680,20 @@ impl Session {
         let panes = self.panes.shown_mut().map(move |(pane, area)| {
             let id = pane.id();
             let has_focus = Some(id) == focused;
+            // Only a pane that a typed key reaches is set apart. The
+            // focused one is, and the zoomed pane is the focused one.
+            let broadcast = active && broadcasting && pane.takes_text();
+            let (theme, terminal) = pane.drawn();
             let view = PaneView {
                 id,
                 area,
                 overlay: if has_focus { overlay } else { &NO_OVERLAY },
                 focused: has_focus && active,
-                // Only a pane that a typed key reaches is set apart. The
-                // focused one is, and the zoomed pane is the focused one.
-                broadcast: active && broadcasting && pane.takes_text(),
+                broadcast,
                 zoomed: active && zoomed && has_focus,
+                theme,
             };
-            (view, pane.terminal_mut())
+            (view, terminal)
         });
         (panes, &self.separators)
     }

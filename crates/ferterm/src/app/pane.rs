@@ -50,6 +50,7 @@ use self::replay::Replay;
 use super::recordings::Recordings;
 use crate::profiles::{Profile, Run, Then};
 use crate::pty::Shell;
+use crate::render::Theme;
 
 /// What a pane is called until its shell sets a title.
 pub const UNTITLED: &str = "FerTerm";
@@ -87,6 +88,10 @@ pub struct Pane {
     /// played, and a shell that was started from nothing but a program.
     /// Such a shell closes the pane when it has exited.
     profile: Option<Profile>,
+    /// The colours the pane is drawn in where they are not the window's:
+    /// those of the colour scheme that its profile names. `None` where it
+    /// names none, or has no profile.
+    theme: Option<Theme>,
     /// The directory the pane was started in, where a profile starts it in
     /// one: the one that a pane started from this one starts in.
     directory: Option<PathBuf>,
@@ -206,6 +211,7 @@ impl Pane {
             scrolled_back: false,
             changed: true,
             profile: None,
+            theme: None,
             directory: None,
             kept: false,
             settled: false,
@@ -216,6 +222,42 @@ impl Pane {
     /// The profile the pane was started from, if it was started from one.
     pub fn profile(&self) -> Option<&Profile> {
         self.profile.as_ref()
+    }
+
+    /// The colours the pane is drawn in where they are not the window's:
+    /// those of the colour scheme its profile names. `None` is drawn in the
+    /// window's.
+    pub fn theme(&self) -> Option<&Theme> {
+        self.theme.as_ref()
+    }
+
+    /// Has the pane drawn in `theme`, the colours of the colour scheme that
+    /// its profile names, or in the window's colours with `None`.
+    pub fn set_theme(&mut self, theme: Option<Theme>) {
+        if theme != self.theme {
+            self.theme = theme;
+            self.changed = true;
+        }
+    }
+
+    /// Has the pane follow what `now` says, which is the profile it was
+    /// started from as the config file has it now, of how a pane looks: its
+    /// colour scheme, which `theme` is the colours of, and whether its title
+    /// is the one that the program sets. Whatever else the profile says is
+    /// what it was started with, and stays. A pane that was not started from
+    /// a profile is left as it is.
+    ///
+    /// Returns whether anything changed.
+    pub fn restyle(&mut self, now: &Profile, theme: Option<Theme>) -> bool {
+        let Some(profile) = &mut self.profile else {
+            return false;
+        };
+        let changed =
+            profile.color_scheme != now.color_scheme || profile.dynamic_title != now.dynamic_title;
+        profile.color_scheme.clone_from(&now.color_scheme);
+        profile.dynamic_title = now.dynamic_title;
+        self.set_theme(theme);
+        changed
     }
 
     /// Puts another profile where the one the pane was started from is, for
@@ -298,6 +340,16 @@ impl Pane {
             Kind::Live(live) => live.terminal_mut(),
             Kind::Replay(replay) => replay.terminal_mut(),
         }
+    }
+
+    /// What a draw takes of the pane: the colours it is drawn in, if they are
+    /// not the window's, and the terminal as [`Pane::terminal_mut`] has it.
+    pub fn drawn(&mut self) -> (Option<&Theme>, &mut Terminal) {
+        let terminal = match &mut self.kind {
+            Kind::Live(live) => live.terminal_mut(),
+            Kind::Replay(replay) => replay.terminal_mut(),
+        };
+        (self.theme.as_ref(), terminal)
     }
 
     /// Feeds the terminal what there is to feed it by now, for about

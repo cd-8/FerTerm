@@ -76,6 +76,12 @@ pub struct PaneView<'a> {
     /// along the sides of a pane that `broadcast` sets apart, which here
     /// is all four.
     pub zoomed: bool,
+    /// The colours the pane is drawn in where they are not the window's: its
+    /// cells, the blank space of its area and the cursor and the highlights
+    /// over them. The strip, the lines between the panes and the space round
+    /// the grid stay in the colours of the window. `None` draws the pane in
+    /// those.
+    pub theme: Option<&'a Theme>,
 }
 
 /// What is shown over a terminal's own picture. Positions are viewport
@@ -756,6 +762,7 @@ pub(super) mod tests {
             focused: true,
             broadcast: false,
             zoomed: false,
+            theme: None,
         }
     }
 

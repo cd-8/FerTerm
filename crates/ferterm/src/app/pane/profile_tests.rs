@@ -11,6 +11,7 @@ use ferterm_core::{Key, Mods, Size};
 use super::tests::{SCROLLBACK, close, feed, pump_until, rows, screen, scripted};
 use super::{Pane, PaneId};
 use crate::profiles::{OnExit, Profile, Run, Serial, Ssh, Telnet};
+use crate::render::{Rgb, Theme};
 
 const ID: PaneId = PaneId(5);
 const SIZE: Size = Size::new(80, 24);
@@ -555,6 +556,61 @@ fn a_pane_that_was_not_started_from_a_profile_is_called_what_its_program_sets() 
     assert_eq!(called(&pane), "FerTerm");
     set_title(&mut pane, &script, &wakes, POWERSHELL_PATH);
     assert_eq!(called(&pane), POWERSHELL_PATH);
+    drop(script);
+    close(pane);
+}
+
+// What a pane follows of its profile once the file says something else.
+
+#[test]
+fn a_pane_follows_the_scheme_and_the_title_its_profile_has_in_the_file_now() {
+    let (mut pane, script, _wakes) = scripted(SIZE);
+    pane.set_profile_for_test(named("Work", "cmd.exe"));
+    assert_eq!(pane.theme(), None);
+    pane.take_changed();
+
+    let colours = Theme {
+        foreground: Rgb(1, 2, 3),
+        ..Theme::default()
+    };
+    let now = Profile {
+        color_scheme: Some("Dracula".to_owned()),
+        dynamic_title: false,
+        // Not what a pane follows: what it was started with stays.
+        directory: Some(PathBuf::from("elsewhere")),
+        ..named("Work", "cmd.exe")
+    };
+    assert!(pane.restyle(&now, Some(colours.clone())));
+    assert_eq!(pane.theme(), Some(&colours));
+    let kept = pane.profile().unwrap();
+    assert_eq!(kept.color_scheme.as_deref(), Some("Dracula"));
+    assert!(!kept.dynamic_title);
+    assert_eq!(kept.directory, None);
+    // The picture of it is due again, and a pane made from this one has
+    // the scheme.
+    assert!(pane.take_changed());
+    assert_eq!(
+        pane.profile_here().unwrap().color_scheme.as_deref(),
+        Some("Dracula")
+    );
+
+    // The same again is no change.
+    assert!(!pane.restyle(&now, Some(colours)));
+    assert!(!pane.take_changed());
+    drop(script);
+    close(pane);
+}
+
+#[test]
+fn a_pane_that_no_profile_started_follows_none() {
+    let (mut pane, script, _wakes) = scripted(SIZE);
+    let now = Profile {
+        color_scheme: Some("Dracula".to_owned()),
+        ..named("Work", "cmd.exe")
+    };
+    assert!(!pane.restyle(&now, Some(Theme::default())));
+    assert_eq!(pane.theme(), None);
+    assert!(pane.profile().is_none());
     drop(script);
     close(pane);
 }

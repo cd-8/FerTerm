@@ -190,8 +190,16 @@ on_exit = "auto"
 # The colour of the tab of this profile: a colour written as "#RRGGBB".
 # tab_color = "#E95420"
 # The name of the colour scheme that the panes of this profile are drawn
-# in: a string. Without it, the colours of [colors].
-# color_scheme = "Solarized"
+# in: a string, which is one of the names that `scheme` in [colors] takes,
+# in whichever case. The text, the background, the cursor, the selection
+# and the 16 colours of such a pane are those of the scheme, while the
+# strip, the lines between the panes and the other panes keep the colours
+# of the window, and so do the panes of a profile that has none. A name
+# there is no scheme of is warned of and the colours of the window are
+# used. Choosing another scheme for the window leaves these panes as they
+# are. A change to this key is applied to the panes that are open from the
+# profile as soon as the file is saved.
+# color_scheme = "Solarized Dark"
 # Whether the tab of this profile shows the title that the program in its
 # pane sets, as a shell does for the folder it is in or a program for what
 # it is busy with: true or false. A console reports the path of the program
@@ -201,7 +209,8 @@ on_exit = "auto"
 # and after the title once it is more than that. With false the tab is called
 # after the profile whatever the program sets, as with the disableDynamicTitle
 # of Tabby. Without this key it is true. A name given to the tab with
-# rename_tab stands over both.
+# rename_tab stands over both. A change to this key is applied to the panes
+# that are open from the profile as soon as the file is saved.
 # dynamic_title = false
 # What becomes of the pane when its program has ended: one of "close",
 # "keep", "auto" or "reconnect". "close" closes the pane. "keep" leaves the

@@ -63,7 +63,7 @@ args = ["-d", "Ubuntu"]
 directory = '\\wsl$\Ubuntu\home\me'
 env = { TERM = "xterm-256color", EDITOR = "nvim" }
 tab_color = "#E95420"
-color_scheme = "Solarized"
+color_scheme = "Solarized Dark"
 dynamic_title = false
 on_exit = "reconnect"
 "##;
@@ -79,7 +79,7 @@ on_exit = "reconnect"
             ("EDITOR".to_owned(), "nvim".to_owned()),
         ],
         tab_color: Some([0xE9, 0x54, 0x20]),
-        color_scheme: Some("Solarized".to_owned()),
+        color_scheme: Some("Solarized Dark".to_owned()),
         dynamic_title: Some(false),
         on_exit: Some(OnExit::Reconnect),
         ssh: Connection::default(),
@@ -107,7 +107,7 @@ x11 = true
 keepalive = 30
 args = ["-v"]
 tab_color = "#0A0B0C"
-color_scheme = "Dark"
+color_scheme = "Dracula"
 directory = "ignored by ssh, kept for the profile"
 on_exit = "close"
 "##;
@@ -299,7 +299,7 @@ type = "telnet"
 host = "192.168.1.1"
 port = 2323
 tab_color = "#0A0B0C"
-color_scheme = "Dark"
+color_scheme = "Dracula"
 on_exit = "keep"
 "##;
     let expected = Profile {
@@ -307,7 +307,7 @@ on_exit = "keep"
         name: "Router".to_owned(),
         kind: Kind::Telnet,
         tab_color: Some([0x0A, 0x0B, 0x0C]),
-        color_scheme: Some("Dark".to_owned()),
+        color_scheme: Some("Dracula".to_owned()),
         on_exit: Some(OnExit::Keep),
         ssh: Connection {
             host: "192.168.1.1".to_owned(),
@@ -728,4 +728,49 @@ fn a_warning_about_a_profile_the_app_cannot_use_names_it_and_its_line() {
         warning.to_string(),
         "line 2: profiles: profile \"Work\": the host starts with a hyphen; the profile is ignored"
     );
+}
+
+// --- The colour scheme of a profile ---
+
+#[test]
+fn a_profile_names_a_scheme_in_whichever_case_and_is_not_warned_of_it() {
+    let text = "[[profiles]]\nname = \"P\"\nprogram = \"p.exe\"\ncolor_scheme = \"dRaCuLa\"\n";
+    let found = profiles(text);
+    // As written: it is looked for again where the pane is made.
+    assert_eq!(found[0].color_scheme.as_deref(), Some("dRaCuLa"));
+}
+
+#[test]
+fn a_profile_that_names_a_scheme_there_is_none_of_is_warned_of_and_has_none() {
+    let text = "\n[[profiles]]\nname = \"P\"\nprogram = \"p.exe\"\ncolor_scheme = \"Dracul\"\n";
+    let (found, said) = read_profiles(text);
+    // Kept, as it can be used with the colours of the window.
+    assert_eq!(names(text), ["P"]);
+    assert_eq!(found[0].color_scheme, None);
+    let [said] = &said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(
+        said,
+        "line 2: profiles: profile \"P\": unknown colour scheme \"Dracul\"; the colours of the \
+         window are used; did you mean \"Dracula\"?"
+    );
+}
+
+#[test]
+fn a_scheme_there_is_none_of_is_warned_of_for_each_profile_and_leaves_the_others_alone() {
+    let text = format!(
+        "{}\n[[profiles]]\nname = \"Odd\"\nprogram = \"o.exe\"\ncolor_scheme = \"zzzzzzzzzzzz\"\n{}",
+        "[[profiles]]\nname = \"Good\"\nprogram = \"g.exe\"\ncolor_scheme = \"Nord\"",
+        "[[profiles]]\nname = \"Plain\"\nprogram = \"p.exe\"\n"
+    );
+    let (found, said) = read_profiles(&text);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("profile \"Odd\""), "{said:?}");
+    assert!(
+        said[0].ends_with("the colours of the window are used"),
+        "{said:?}"
+    );
+    let schemes: Vec<Option<&str>> = found.iter().map(|p| p.color_scheme.as_deref()).collect();
+    assert_eq!(schemes, [Some("Nord"), None, None]);
 }

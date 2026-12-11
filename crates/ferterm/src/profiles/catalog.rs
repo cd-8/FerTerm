@@ -78,6 +78,12 @@ impl Catalog {
         all
     }
 
+    /// The profile of the config file that is called `name`, without regard
+    /// to case. Nothing is looked for on the machine.
+    pub fn own(&self, name: &str) -> Option<&Profile> {
+        self.own.iter().find(|profile| same(&profile.name, name))
+    }
+
     /// The profile called `name`, without regard to case: a profile of the
     /// config file, or else a shell or a serial port of the machine.
     pub fn find(&mut self, name: &str) -> Option<Profile> {
@@ -182,6 +188,20 @@ mod tests {
         let all = catalog.list();
         assert_eq!(names(&all), ["git bash", "Command Prompt"]);
         assert_eq!(all[0].describe(), "my-bash.exe");
+    }
+
+    #[test]
+    fn a_profile_of_the_file_is_found_by_its_name_without_looking_for_shells() {
+        let own = vec![named("Work", "ssh.exe"), named("Git Bash", "my-bash.exe")];
+        let catalog = Catalog::new(own, Some(shells), OnExit::Auto);
+        assert_eq!(catalog.own("work").map(|p| p.name.as_str()), Some("Work"));
+        assert_eq!(
+            catalog.own(" GIT BASH ").map(Profile::describe),
+            Some("my-bash.exe".into())
+        );
+        // A shell of the machine is not of the file, and is not looked for.
+        assert_eq!(catalog.own("Command Prompt"), None);
+        assert_eq!(LOOKS.get(), 0);
     }
 
     #[test]

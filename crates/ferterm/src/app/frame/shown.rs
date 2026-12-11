@@ -13,7 +13,7 @@ use super::layout::{Layout, Rect};
 use super::marks::{Mark, Marks};
 use super::painted::Painted;
 use super::{Overlay, PaneView};
-use crate::render::{Canvas, Renderer, Rgb};
+use crate::render::{Canvas, Renderer, Rgb, Theme};
 
 /// What a draw paints with, which is the same for every pane of it: the
 /// pixels, where the cells are in them, what turns cells into pixels, and
@@ -94,6 +94,8 @@ pub struct Shown {
     /// `PaneView::zoomed` say, which the frame draws outside of the pane.
     broadcast: bool,
     zoomed: bool,
+    /// The colours it was drawn in, if they were not the window's.
+    theme: Option<Theme>,
     /// The overlay that was drawn over it.
     overlay: Overlay,
     /// The cursor the pixels show on its terminal's rows, if they show one:
@@ -115,6 +117,7 @@ impl Shown {
             focused: false,
             broadcast: false,
             zoomed: false,
+            theme: None,
             overlay: Overlay::default(),
             cursor: None,
             marks: Marks::default(),
@@ -138,6 +141,7 @@ impl Shown {
             || view.focused != self.focused
             || view.broadcast != self.broadcast
             || view.zoomed != self.zoomed
+            || view.theme != self.theme.as_ref()
             || *view.overlay != self.overlay
     }
 
@@ -145,17 +149,49 @@ impl Shown {
     /// `terminal`, taking its damage. Returns true if the pane was not in
     /// the picture where it is now: it is new, or has another area.
     ///
-    /// Then, and when the terminal has another size than before, all of the
-    /// pane's area is painted: its rows, and the background where the
-    /// terminal has no cells. Otherwise only the rows are that the terminal
-    /// reports or where the look of the pane differs from what was drawn.
-    /// Either way no pixel outside the area is touched, and what was
-    /// painted is noted with the painter.
+    /// Then, and when the terminal has another size than before or the pane
+    /// is to be drawn in other colours, all of the pane's area is painted:
+    /// its rows, and the background where the terminal has no cells.
+    /// Otherwise only the rows are that the terminal reports or where the
+    /// look of the pane differs from what was drawn. Either way no pixel
+    /// outside the area is touched, and what was painted is noted with the
+    /// painter.
+    ///
+    /// A pane that has colours of its own is drawn in them, through the
+    /// painter's renderer, which has its own colours back when this is done.
     pub fn draw(
         &mut self,
         view: &PaneView<'_>,
         terminal: &mut Terminal,
         painter: &mut Painter<'_, '_>,
+    ) -> bool {
+        let recoloured = view.theme != self.theme.as_ref();
+        if recoloured {
+            self.theme = view.theme.cloned();
+        }
+        match &mut self.theme {
+            Some(theme) => {
+                painter.renderer.swap_theme(theme);
+                let moved = self.paint(view, terminal, painter, recoloured);
+                // Those of the pane go back to where they are kept.
+                if let Some(theme) = &mut self.theme {
+                    painter.renderer.swap_theme(theme);
+                }
+                moved
+            }
+            None => self.paint(view, terminal, painter, recoloured),
+        }
+    }
+
+    /// What `draw` does, with the renderer in the colours the pane is to be
+    /// drawn in. `recoloured` says that they are not those of the draw
+    /// before.
+    fn paint(
+        &mut self,
+        view: &PaneView<'_>,
+        terminal: &mut Terminal,
+        painter: &mut Painter<'_, '_>,
+        recoloured: bool,
     ) -> bool {
         // Taken even when everything is repainted, so that it does not ask
         // for the same rows again next time.
@@ -169,7 +205,7 @@ impl Shown {
             area,
             cols: area.cols.min(size.cols),
             rows: area.rows.min(size.rows),
-            all: moved || size != self.size,
+            all: moved || recoloured || size != self.size,
         };
         let cursor = cursor_to_draw(terminal, view.overlay);
         self.find_dirty_rows(&damage, view, cursor, extent, painter.scratch);

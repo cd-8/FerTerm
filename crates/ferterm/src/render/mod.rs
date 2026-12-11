@@ -50,6 +50,8 @@ pub use color::{Rgb, Theme};
 pub use fonts::{Fonts, UnusedFonts};
 pub use glyphs::FontError;
 
+use std::mem;
+
 use canvas::Rect;
 use ferterm_core::{Attrs, Cell, CursorShape};
 use glyphs::{GlyphCache, Style};
@@ -151,6 +153,17 @@ impl Renderer {
     /// whatever the cells do not cover.
     pub fn theme(&self) -> &Theme {
         &self.theme
+    }
+
+    /// Exchanges the theme the renderer draws in with `theme`, which draws
+    /// what is drawn from then on in the colours that were in `theme`, and
+    /// leaves the colours it had in `theme`, to be put back by another swap.
+    ///
+    /// This is for drawing something in colours of its own with the glyphs
+    /// the renderer has kept: what a glyph is does not depend on its colours,
+    /// so there is no renderer to make, and nothing is rasterised again.
+    pub fn swap_theme(&mut self, theme: &mut Theme) {
+        mem::swap(&mut self.theme, theme);
     }
 
     /// Draws a horizontal run of cells whose top-left corner is at pixel

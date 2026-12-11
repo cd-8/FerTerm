@@ -273,6 +273,18 @@ impl<'a> Reader<'a> {
             return None;
         }
         self.check_port(&mut profile, table);
+        // The panes of a profile that names a scheme there is none of have
+        // the colours of the window, as the ones of a profile that names
+        // none do.
+        let unknown = profile
+            .color_scheme
+            .take_if(|name| schemes::find(name).is_none());
+        if let Some(scheme) = unknown {
+            let found = format!("{:?}", &*quoted(&scheme));
+            let instead = "the colours of the window are used";
+            let problem = scheme_slip(&scheme, &found, instead);
+            self.warn(at, format!("profile {name}: {problem}"));
+        }
         match profile.kind {
             Kind::Program if profile.program.is_none() => {
                 let problem = "it has no `program`, and is not `type = \"ssh\"`, `\"telnet\"` or \
@@ -445,21 +457,8 @@ impl<'a> Reader<'a> {
     /// for.
     fn unknown_scheme(&self, name: &str, item: &Item) -> String {
         let found = self.quote(item);
-        let fallback = schemes::DEFAULT.name;
-        let near = nearest_schemes(name);
-        match near.as_slice() {
-            [] => format!("unknown colour scheme {found}; \"{fallback}\" is used"),
-            [only] => format!(
-                "unknown colour scheme {found}; \"{fallback}\" is used; did you mean \"{only}\"?"
-            ),
-            [rest @ .., last] => {
-                let rest: Vec<String> = rest.iter().map(|name| format!("\"{name}\"")).collect();
-                format!(
-                    "unknown colour scheme {found}; \"{fallback}\" is used; did you mean {} or \"{last}\"?",
-                    rest.join(", ")
-                )
-            }
-        }
+        let instead = format!("\"{}\" is used", schemes::DEFAULT.name);
+        scheme_slip(name, &found, &instead)
     }
 
     /// Warns of a key that the table it is in does not have.
@@ -589,6 +588,24 @@ fn nearest<'n>(word: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n s
 
 /// The most schemes a warning suggests for a name that is none's.
 const MOST_SUGGESTED: usize = 3;
+
+/// What a warning says of the colour scheme `name`, written as `found`, that
+/// there is none of: what is done `instead`, and which schemes the name may
+/// have been meant for.
+fn scheme_slip(name: &str, found: &str, instead: &str) -> String {
+    let near = nearest_schemes(name);
+    match near.as_slice() {
+        [] => format!("unknown colour scheme {found}; {instead}"),
+        [only] => format!("unknown colour scheme {found}; {instead}; did you mean \"{only}\"?"),
+        [rest @ .., last] => {
+            let rest: Vec<String> = rest.iter().map(|name| format!("\"{name}\"")).collect();
+            format!(
+                "unknown colour scheme {found}; {instead}; did you mean {} or \"{last}\"?",
+                rest.join(", ")
+            )
+        }
+    }
+}
 
 /// The names of the colour schemes that `word` may be a slip of or the
 /// start of, the nearest first, and at most [`MOST_SUGGESTED`] of them.
