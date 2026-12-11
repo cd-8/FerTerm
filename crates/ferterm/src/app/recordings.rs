@@ -249,7 +249,7 @@ fn file_name(seconds: u64, earlier: u32) -> String {
 
 /// The year, the month and the day of the month, the last two from 1, of
 /// the day that is `days` days after 1 January 1970.
-fn date(days: u64) -> (u64, u64, u64) {
+pub(super) fn date(days: u64) -> (u64, u64, u64) {
     // The calendar repeats every 400 years, which are 146,097 days. The
     // days are counted from 1 March of the year 0, so that the day a leap
     // year adds is the last of its year and the months before it all have

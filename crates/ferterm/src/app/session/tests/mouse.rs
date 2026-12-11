@@ -1023,3 +1023,23 @@ fn nothing_is_due_for_a_pointer_that_never_left_the_pane() {
     up(&mut session, LEFT, 9, 5, NO_MODS);
     close(session);
 }
+
+#[test]
+fn selecting_all_and_forgetting_the_scrollback_drop_what_is_marked() {
+    let mut session = two_lines();
+    drag(&mut session, (0, 0), (4, 0));
+    assert_eq!(session.overlay().highlights, [selected(0, 0..=4)]);
+    session.execute(Command::SelectAll);
+    // One selection at a time: the one of visual mode, and not the other.
+    assert_eq!(session.mode(), Mode::Visual);
+    assert!(!session.overlay().highlights.contains(&selected(0, 0..=4)));
+    session.execute(Command::EnterMode(Mode::Insert));
+
+    drag(&mut session, (0, 0), (4, 0));
+    session.execute(Command::ClearScrollback);
+    assert!(session.overlay().highlights.is_empty());
+    clipboard::set_text("kept").unwrap();
+    session.execute(Command::Copy);
+    assert_eq!(clipboard(), "kept");
+    close(session);
+}

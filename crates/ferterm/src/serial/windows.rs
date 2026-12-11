@@ -663,7 +663,7 @@ pub(super) fn port_names() -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fs::{File, OpenOptions};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::{process, thread};
@@ -867,9 +867,10 @@ mod tests {
     // for bytes and returns with the first of them, and it ends when the other
     // side does.
 
-    /// The two ends of a pipe: a session on one of them, and a file for the test
-    /// to play the device with on the other.
-    fn pipe() -> (Serial, SerialReader, File) {
+    /// A `Serial` that is one end of a named pipe, as a stand-in for a port,
+    /// and the other end of it, which plays the device. The pane tests of the
+    /// app use it, since opening a real port is not for a test.
+    pub(crate) fn pipe() -> (Serial, SerialReader, File) {
         static NUMBER: AtomicUsize = AtomicUsize::new(0);
         let name = format!(
             r"\\.\pipe\ferterm-serial-test-{}-{}",

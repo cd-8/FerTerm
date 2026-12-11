@@ -37,6 +37,9 @@ use super::{Modal, Outcome};
 /// What the line says before the text, when a tab is renamed.
 const RENAME_TAB_SIGN: &str = "rename tab: ";
 
+/// What the line says before the text, when the text of a pane is saved.
+const SAVE_OUTPUT_SIGN: &str = "save output to: ";
+
 /// A line to answer, as it is open over one pane.
 pub struct Asking {
     /// What stands before the text, and says what is asked for.
@@ -63,6 +66,12 @@ impl Asking {
     /// the name it has. Its answer renames the tab that is shown.
     pub fn tab_name(name: &str) -> Asking {
         Asking::new(RENAME_TAB_SIGN, name, Outcome::RenameTab)
+    }
+
+    /// Opens the line that asks for the file to save the text of a pane
+    /// to, which starts with `path`. Its answer is the path as typed.
+    pub fn output_path(path: &str) -> Asking {
+        Asking::new(SAVE_OUTPUT_SIGN, path, Outcome::SaveOutput)
     }
 
     /// What is typed so far.

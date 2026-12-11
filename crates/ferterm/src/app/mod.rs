@@ -358,7 +358,7 @@ impl Starter {
     ) -> Result<Pane, String> {
         let started = Pane::launch(id, profile, size, self.scrollback, wake);
         started.map_err(|error| {
-            let program = profile.run.invocation().program;
+            let program = profile.run.starts();
             format!("cannot start {}: {error}", program.to_string_lossy())
         })
     }

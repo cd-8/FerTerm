@@ -2,11 +2,15 @@
 //! from, what a tab and a split are opened with, and what becomes of a
 //! pane whose program has ended.
 
+use std::cell::RefCell;
 use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::thread;
 
 use super::modal::{nothing_is_up, patches};
 use super::*;
-use crate::profiles::{Catalog, OnExit, Profile, Run, Ssh};
+use crate::profiles::{Catalog, OnExit, Profile, Run, Serial, Ssh};
 
 /// A profile for `cmd.exe` with these arguments.
 fn cmd(name: &str, args: &[&str]) -> Profile {
@@ -142,6 +146,156 @@ fn a_place_typed_opens_a_tab_that_connects_there() {
     assert_eq!(launched[0].on_exit, OnExit::Auto);
     assert!(matches!(launched[0].run, Run::Ssh(_)));
     drop(launched);
+    close(session);
+}
+
+/// A server of Telnet on a port of this machine that says `said` to the
+/// first that connects and keeps the connection until that one ends it.
+fn telnet_server(said: &'static str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(said.as_bytes());
+            let _ = stream.read_to_end(&mut Vec::new());
+        }
+    });
+    port
+}
+
+/// The digits of `number` as keys, which are typed one at a time.
+fn digits(number: u16) -> String {
+    let spelled: Vec<String> = number.to_string().chars().map(String::from).collect();
+    spelled.join(" ")
+}
+
+#[test]
+fn a_telnet_address_typed_opens_a_tab_that_connects_there_and_shows_what_the_server_sends() {
+    let port = telnet_server("welcome to the server\r\n");
+    let (mut session, shells) = session_with_profiles();
+    let typed = format!(
+        "ctrl+shift+t t e l n e t : / / 1 2 7 . 0 . 0 . 1 : {}",
+        digits(port)
+    );
+    press(&mut session, &typed);
+    let rows = patches(&mut session);
+    assert!(
+        rows[1].starts_with(&format!(" Connect to 127.0.0.1:{port}")),
+        "{rows:?}"
+    );
+    press(&mut session, "enter");
+    assert_eq!(tabs(&mut session), 2);
+    let launched = shells.launched.borrow().clone();
+    let [profile] = &launched[..] else {
+        panic!("{launched:?}");
+    };
+    assert!(
+        matches!(&profile.run, Run::Telnet(telnet) if telnet.port == port),
+        "{profile:?}"
+    );
+    assert_eq!(profile.name, format!("127.0.0.1:{port}"));
+    // The tab is named after where it goes until the other side says another.
+    assert!(
+        session
+            .tab_titles()
+            .iter()
+            .any(|title| title == &profile.name)
+    );
+    pump_until(&mut session, &shells, "what the server sends", |session| {
+        says(session, "welcome to the server")
+    });
+    close(session);
+}
+
+#[test]
+fn a_port_typed_opens_a_tab_that_says_it_is_opening_it_and_that_it_could_not() {
+    // No machine has a port with this number, so nothing is opened.
+    let (mut session, shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t c o m 9 9 8 : 9 6 0 0");
+    let listed = patches(&mut session);
+    assert!(listed[1].starts_with(" Connect to COM998"), "{listed:?}");
+    press(&mut session, "enter");
+    assert_eq!(tabs(&mut session), 2);
+    let launched = shells.launched.borrow().clone();
+    let [profile] = &launched[..] else {
+        panic!("{launched:?}");
+    };
+    let Run::Serial(serial) = &profile.run else {
+        panic!("{profile:?}");
+    };
+    assert_eq!((serial.target(), serial.settings.baud), ("COM998", 9600));
+    assert_eq!(profile.name, "COM998");
+    // A port that is not there ends the pane, which is kept as a
+    // connection is, with a line that says why.
+    pump_until(
+        &mut session,
+        &shells,
+        "the line that says it is over",
+        |session| says(session, "[Port closed. Press any key to reconnect.]"),
+    );
+    let shown = rows(pane(&session));
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.starts_with("Opening COM998 9600 8N1")),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.starts_with("Cannot open the port: ")),
+        "{shown:?}"
+    );
+    close(session);
+}
+
+thread_local! {
+    /// The serial ports that the machine has, for the test that is on this
+    /// thread.
+    static PORTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The profiles of the ports that `PORTS` has, as `profiles::serial_ports`
+/// makes them for the real ones.
+fn made_up_ports() -> Vec<Profile> {
+    let ports = PORTS.with(|ports| ports.borrow().clone());
+    let serial = |port: &str| Profile {
+        name: format!("Serial {port}"),
+        ..Profile::connection(Run::Serial(Serial::on(port)))
+    };
+    ports.into_iter().map(serial).collect()
+}
+
+#[test]
+fn the_serial_ports_are_listed_after_the_shells_and_looked_for_each_time_the_list_is_opened() {
+    PORTS.with(|ports| *ports.borrow_mut() = vec!["COM7"]);
+    let (mut session, shells) = session();
+    let own = vec![cmd("Quiet", &[])];
+    let catalog = Catalog::new(own, Some(|| vec![cmd("Detected", &[])]), OnExit::Auto)
+        .with_ports(made_up_ports);
+    session.set_profiles(catalog);
+    press(&mut session, "ctrl+shift+t");
+    let rows = patches(&mut session);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(rows[1].starts_with(" Quiet"), "{rows:?}");
+    assert!(rows[2].starts_with(" Detected"), "{rows:?}");
+    assert!(rows[3].starts_with(" Serial COM7"), "{rows:?}");
+    assert!(rows[3].ends_with("serial COM7 115200 8N1"), "{rows:?}");
+    press(&mut session, "esc");
+    // A port is plugged in.
+    PORTS.with(|ports| *ports.borrow_mut() = vec!["COM7", "COM8"]);
+    press(&mut session, "ctrl+shift+t");
+    let rows = patches(&mut session);
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert!(rows[4].starts_with(" Serial COM8"), "{rows:?}");
+    press(&mut session, "esc");
+    // And what is typed finds one like any other entry.
+    press(&mut session, "ctrl+shift+t s e r i a l space c o m 8");
+    let rows = patches(&mut session);
+    // The best match first.
+    assert!(rows[1].starts_with(" Serial COM8"), "{rows:?}");
+    press(&mut session, "esc");
+    assert!(shells.launched.borrow().is_empty());
     close(session);
 }
 

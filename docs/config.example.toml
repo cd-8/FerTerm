@@ -108,6 +108,9 @@ profile = ""
 # PowerShell, PowerShell 7, the command prompt, each distribution of WSL,
 # Git Bash, the environments of MSYS2 and Cygwin. They are looked for the
 # first time they are wanted, when the list is opened, and never before.
+# The serial ports that the machine has are listed too, each as "Serial COM3"
+# with the speed and frame it would be opened with; those are looked for
+# every time the list is opened, as a port can be plugged in at any time.
 detect = true
 # What becomes of a pane when its program has ended, for each profile that
 # does not say it for itself: one of "close", "keep", "auto" or
@@ -116,18 +119,29 @@ on_exit = "auto"
 
 # Profiles.
 #
-# A profile is what a tab can be opened with: a program, or a connection
-# made through SSH, with the folder it starts in, the variables it has and
-# what becomes of its pane when its program has ended. choose_profile lists
-# the profiles, and the shells that FerTerm found on this machine after
-# them, to choose one by typing. A split and duplicate_tab start the profile
-# that the pane has, and restart_pane starts it again. Typed text that looks
-# like user@host:port, or an address that starts with ssh://, is offered at
-# the top of the list as a connection to open.
+# A profile is what a tab can be opened with: a program, a connection made
+# through SSH or Telnet, or a serial port, with the folder it starts in, the
+# variables it has and what becomes of its pane when its program has ended.
+# choose_profile lists the profiles, and the shells and the serial ports
+# that FerTerm found on this machine after them, to choose one by typing. A
+# split and duplicate_tab start the profile that the pane has, and
+# restart_pane starts it again. Typed text that looks like user@host:port,
+# an address that starts with ssh:// or telnet://, or the name of a serial
+# port, as COM3 or COM3:9600, is offered at the top of the list as a
+# connection to open.
 #
-# A connection is made by the ssh program of the system, which Windows has as
-# OpenSSH. Its keys, its agent and its known_hosts file are those it has at
-# any prompt, and FerTerm keeps no password.
+# An SSH connection is made by the ssh program of the system, which Windows
+# has as OpenSSH. Its keys, its agent and its known_hosts file are those it
+# has at any prompt, and FerTerm keeps no password.
+#
+# A Telnet connection is made by FerTerm itself, and the pane is there at
+# once, saying that it is connecting: looking up the name and waiting for the
+# server can take seconds, and nothing else waits for it. What is typed
+# before the connection is up is dropped, not kept to be sent when it is, so
+# that a login typed ahead is not sent before the server asks for it. Telnet
+# sends everything as it is, a password too, and is only for a network that
+# can be trusted. A serial port is opened by FerTerm as well, in a thread of
+# its own.
 #
 # On the command line, `--profile <name>` opens the first tab with the
 # profile of that name in place of `profile` above, and `--cwd <folder>`
@@ -137,35 +151,41 @@ on_exit = "auto"
 # Explorer gives the folder it was used on.
 #
 # Each profile is a [[profiles]] table. There are none by default, so the
-# keys are shown here as comments, in two profiles that use every key
-# between them: one that runs a program, and one that makes a connection. A
-# profile needs a name, and either a program or, with type = "ssh", a host.
-# A profile that is not valid gets a warning and is left out, and the others
-# are read all the same. A profile whose name another has, ignoring case, is
-# left out.
+# keys are shown here as comments, in profiles that use every key between
+# them: one that runs a program, one that makes an SSH connection, one that
+# makes a Telnet connection and two that open a serial port. A profile needs
+# a name, and a program; or, with the type "ssh" or "telnet", a host; or,
+# with the type "serial", a port. A key that the type of a profile does not
+# have is warned of and ignored. A profile that is not valid gets a warning
+# and is left out, and the others are read all the same. A profile whose
+# name another has, ignoring case, is left out.
 #
 # [[profiles]]
 # What the profile is called, in the list and for `profile` above and
 # `--profile`: a string.
 # name = "WSL Ubuntu"
-# Whether the profile runs a program or makes a connection: one of "local"
-# or "ssh". Without this key it is "local".
+# Whether the profile runs a program, makes a connection or opens a serial
+# port: one of "local", "ssh", "telnet" or "serial". Without this key it is
+# "local".
 # type = "local"
 # The program to run: a string, either a path or a file name to look for on
-# the PATH. A profile that is not "ssh" needs one.
+# the PATH. A profile that is "local" needs one, and no other has it.
 # program = 'C:\Windows\System32\wsl.exe'
 # What is passed to the program: an array of strings, one for each
 # argument. In a profile that is "ssh" these are more arguments for ssh
-# itself, put before the host, as in ["-v"].
+# itself, put before the host, as in ["-v"]. A profile that is "telnet" or
+# "serial" has none.
 # args = ["-d", "Ubuntu"]
 # The folder the program starts in: a string, a path. Without it, the
 # folder that FerTerm was started in. A split and duplicate_tab start in
-# the folder that the pane they are made from was started in.
+# the folder that the pane they are made from was started in. A profile that
+# is "telnet" or "serial" has none.
 # directory = '\\wsl$\Ubuntu\home\me'
 # Variables that the program has on top of those it inherits: a table of
 # strings. A variable with the name of an inherited one, ignoring case,
 # replaces it. A name that is empty or has an = in it, and a value that has
-# a NUL character in it, are left out with a warning.
+# a NUL character in it, are left out with a warning. A profile that is
+# "telnet" or "serial" has none.
 # env = { EDITOR = "nvim" }
 # The colour of the tab of this profile: a colour written as "#RRGGBB".
 # tab_color = "#E95420"
@@ -176,22 +196,27 @@ on_exit = "auto"
 # "keep", "auto" or "reconnect". "close" closes the pane. "keep" leaves the
 # pane with what it showed and a line that says that the program ended, and
 # with what code, and Enter starts the program again (any key does, in a
-# profile that is "ssh"). "auto" closes the pane when the code was 0 and
-# keeps it when it was not, and keeps the pane of a profile that is "ssh"
-# whatever the code. "reconnect" starts the program again at once, unless it
-# ended within five seconds of being started, which keeps the pane instead:
-# a program that cannot get going is not started without end. Without this
-# key it is the on_exit of [shell].
+# profile that is "ssh", "telnet" or "serial", where the line says that the
+# connection or the port is closed). "auto" closes the pane when the code
+# was 0 and keeps it when it was not, and keeps the pane of a connection or
+# a port whatever the code. "reconnect" starts the program again at once,
+# unless it ended within five seconds of being started, which keeps the pane
+# instead: a program that cannot get going is not started without end. A
+# connection that cannot be made at all, which ends the pane with a line
+# that says why, is kept in the same way. Without this key it is the on_exit
+# of [shell].
 # on_exit = "reconnect"
 #
 # [[profiles]]
 # name = "Work"
 # type = "ssh"
 # The host to connect to: a string, a name or an address. An IPv6 address is
-# written without brackets. A profile that is "ssh" needs one.
+# written without brackets. A profile that is "ssh" or "telnet" needs one.
 # host = "build.example.com"
-# The port, where it is not the one that ssh has for the host: a whole
-# number from 1 to 65535.
+# The port, where it is not the one that ssh has for the host, or 23 for
+# Telnet: a whole number from 1 to 65535, or a string. A string is for a
+# profile that is "serial", and is the name of its port, as in "COM3"; one
+# that is "serial" needs it, and takes no number.
 # port = 22
 # The user to log in as, where it is not the one that ssh has for the host:
 # a string.
@@ -224,6 +249,65 @@ on_exit = "auto"
 # ServerAliveInterval has it: a whole number from 1 to 3600. Without it, the
 # settings of ssh.
 # keepalive = 30
+#
+# [[profiles]]
+# name = "Lab router"
+# type = "telnet"
+# The host and the port are those of an SSH connection: see above. The port
+# is 23, which Telnet has, unless it is given.
+# host = "192.168.1.1"
+# port = 23
+# tab_color = "#2E7D32"
+#
+# [[profiles]]
+# name = "Console cable"
+# type = "serial"
+# The name of the port, as Windows has it. It needs one.
+# port = "COM3"
+# The speed, in bits per second: a whole number from 1 to 4294967295.
+# Without it, 115200.
+# baud = 115200
+# The data bits, the parity and the stop bits as one: a string of a digit
+# for the data bits, a letter for the parity (N, O, E, M or S, for none,
+# odd, even, mark or space) and the stop bits (1, 1.5 or 2), as in "8N1",
+# "7E2" or "5N1.5". Without it, "8N1" unless the parts are given apart, as
+# in the next profile. When both are given, the frame is used and the
+# parts are warned of.
+# frame = "8N1"
+# How the two ends hold each other back: a string, one of "none", "xonxoff"
+# (software, Ctrl+S and Ctrl+Q) or "rtscts" (hardware). Without it, "none".
+# flow_control = "none"
+# What every new line that is typed or pasted is sent as: a string, one of
+# "keep" (as it is typed: Enter sends CR), "cr", "lf" or "crlf". Without it,
+# "keep". A device that wants CR LF, or LF alone, says so here.
+# input_newline = "crlf"
+# What is done to the new lines of what arrives: a string, one of "keep",
+# "lf_to_crlf" or "cr_to_crlf". A terminal needs CR LF to start the next
+# line at its left edge, and a device that ends its lines with LF alone or
+# CR alone draws a staircase or writes each line over the last without
+# it. Without it, "keep".
+# output_newline = "lf_to_crlf"
+# Whether what is typed is shown in the pane as well as sent, for a device
+# that does not send it back: true or false. Without it, false. A new line
+# that is typed is shown as one, and a backspace takes back what was shown.
+# local_echo = true
+#
+# [[profiles]]
+# name = "Sensor board"
+# type = "serial"
+# port = "COM12"
+# baud = 9600
+# The data bits, as the frame has them: a whole number from 5 to 8.
+# data_bits = 7
+# The parity: a string, one of "none", "odd", "even", "mark" or "space".
+# parity = "even"
+# The stop bits: a number from 1 to 2, which is 1, 1.5 or 2. 1.5 goes with
+# five data bits, and 2 with the others.
+# stop_bits = 2
+# Whether what arrives is shown as a hexadecimal dump, a line for each
+# sixteen bytes, for a device that sends bytes and not text: true or false.
+# Without it, false. It leaves nothing for output_newline to do.
+# hex_output = true
 
 [hints]
 # The keys that the labels of hint_copy and hint_open are made of: a string
@@ -399,11 +483,12 @@ scheme = "Tabby Default"
 #   move_line_start move_line_end move_top move_bottom
 #   scroll_line_up scroll_line_down
 #   scroll_half_page_up scroll_half_page_down
-#   scroll_page_up scroll_page_down
+#   scroll_page_up scroll_page_down scroll_to_top scroll_to_bottom
 #   yank copy paste
 #   search_forward search_backward search_next search_previous
 #   hint_copy hint_open
 #   toggle_recording play_recording
+#   select_all copy_current_path save_output clear_scrollback
 #   split_left split_down split_up split_right
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
 #   focus_next_pane focus_previous_pane toggle_pane_zoom
@@ -548,22 +633,25 @@ scheme = "Tabby Default"
 # with every pane in them. The one shown stays shown. They have no keys.
 #
 # tab_menu lists what can be done to the tab that is shown: rename it,
-# colour it, move it left or right, duplicate it, split its pane on any
-# side, close it, close the other tabs, those to the right of it or those to
-# the left of it. Choosing an entry runs its command, as in
-# command_palette. It has no key, and a click with the right button on a
-# tab opens it, after showing that tab. A click with the middle button on a
-# tab closes it, and so does a click on the cross that is on the tab under
-# the pointer.
+# colour it, move it left or right, duplicate it, copy the directory of its
+# pane (copy_current_path), split its pane on any side, close it, close the
+# other tabs, those to the right of it or those to the left of it. Choosing
+# an entry runs its command, as in command_palette. It has no key, and a
+# click with the right button on a tab opens it, after showing that tab. A
+# click with the middle button on a tab closes it, and so does a click on
+# the cross that is on the tab under the pointer.
 #
 # choose_profile lists the profiles there are, to choose one by typing and
 # open a tab with it, as a command is chosen from command_palette: those of
-# [[profiles]] first, and then the shells that FerTerm finds on this
-# machine (unless [shell] detect is false), each with what it runs. What is
-# typed that reads as [user@]host[:port] or as ssh://user@host:port is
-# offered as well, first, as "Connect to user@host:port", and Enter on it
-# opens a tab that runs ssh to there. A host that is a word alone, build or
-# example.com, is offered that way only while no profile is listed for it.
+# [[profiles]] first, then the shells that FerTerm finds on this machine
+# (unless [shell] detect is false), each with what it runs, and then each
+# serial port that the machine has, as "Serial COM3". What is typed that
+# reads as [user@]host[:port] or as ssh://user@host:port is offered as well,
+# first, as "Connect to user@host:port", and Enter on it opens a tab that
+# runs ssh to there. So is telnet://host[:port], for a Telnet connection,
+# and COM3 or COM3:9600 for a serial port, at 115200 baud unless a speed is
+# given. A host that is a word alone, build or example.com, is offered that
+# way only while no profile is listed for it.
 # choose_profile is on ctrl+shift+t and on ctrl+shift+e in every mode.
 #
 # duplicate_tab opens a tab with the profile of the pane the keyboard is
@@ -575,7 +663,9 @@ scheme = "Tabby Default"
 # that pane, whether the program has ended or not. What the pane shows stays
 # above it, and so does its scrollback. It has no keys: the palette has it.
 # A pane whose program has ended and is kept (see on_exit below) is started
-# again by Enter, or by any key for an ssh profile, as it says.
+# again by Enter, or by any key for a profile that is a connection or a
+# port, as it says. A Telnet connection is made again, and a serial port is
+# opened again, in the same pane.
 #
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the
@@ -626,6 +716,62 @@ scheme = "Tabby Default"
 # that many tenths of the way, + and - (or ] and [) double the speed and
 # halve it, and q closes the pane. In normal mode the pane is like any
 # other: its text can be scrolled through, searched and copied.
+#
+# scroll_to_top and scroll_to_bottom scroll the view of the pane the
+# keyboard is in to the oldest line it holds, and back down to the live
+# screen. In normal mode the cursor goes along, to the first line held or
+# to the last, as it does when a page scrolled goes on to the end (g g and
+# G move the cursor to the oldest line and the newest one with text, and
+# the view follows it). In insert mode they, and the scroll commands that
+# move less, work on the view alone: they are on the keys that Windows
+# Terminal and Tabby have for them, shift+pageup and shift+pagedown for
+# scroll_page_up and scroll_page_down, ctrl+shift+up and ctrl+shift+down
+# for scroll_line_up and scroll_line_down, and ctrl+shift+home and
+# ctrl+shift+end for scroll_to_top and scroll_to_bottom. The shell does not
+# get those six chords; with the Shift or the Control left off the keys are
+# the shell's. Typing, or pasting, returns the view to the live screen.
+#
+# select_all selects every line the pane holds, scrollback and screen, from
+# the oldest to the newest one with anything on it, as a selection by
+# lines does in visual mode, with the view at the end of it. It is on
+# ctrl+shift+a in every mode. From insert mode it enters normal mode, for
+# the selection belongs to it: y copies it and goes on in normal mode, copy
+# copies it and stays in visual mode, and i goes back to the shell. copy is
+# on ctrl+shift+c in insert mode, and in visual mode too, so that the keys
+# that select all and copy it are the same wherever they are pressed.
+#
+# copy_current_path puts the directory that the pane is in on the clipboard
+# and says which in a notice, as Tabby's "Copy current path" does. That is
+# the directory its shell says it is in (a shell that writes OSC 7 or
+# OSC 9;9 in its prompt does), and else the one the pane was started in
+# if its profile has a directory. If there is none, a notice says so. It
+# has no key: the palette has it, and so does the menu of a tab.
+#
+# save_output writes all the text of the pane to a file, as Tabby's "Export
+# to file" does: scrollback and screen as a pane copies them, a line that
+# wrapped being one line, with the blanks after the end of a line and the
+# blank rows below the last text left out, and one line break at the end,
+# which is \r\n on Windows. A line over the bottom of the pane asks for the
+# file, and starts with one made up in the user's Documents folder (the one
+# Windows says, which may be on OneDrive): ferterm-, what the pane is
+# called, and the moment in UTC, as in ferterm-bash-2026-12-11T14-03-22Z.txt.
+# Enter writes it, Escape leaves, ctrl+u empties the line, and what is typed
+# that is not a whole path is a file in the Documents folder. A notice
+# says where the text went. A file that is there is never written over: the
+# line is asked again as it was typed, with a notice, for another name. So it
+# is when the file cannot be made, and the notice says why; no folder is made
+# for it. It has no key: the palette has it.
+#
+# clear_scrollback forgets the lines of the pane that have scrolled off its
+# screen, and returns its view to the live screen. The screen stays as it
+# is, and so does the shell, which is not told. In normal mode the cursor
+# goes to the oldest line left, and a selection is let go.
+# It has no key: the palette has it. A shell that writes the escape sequence
+# for it (ESC [ 3 J) does the same.
+#
+# increase_font_size is on ctrl+= and on ctrl++, which is Ctrl and Shift
+# with the key of the equals sign on a keyboard that types a plus there, as
+# Tabby has it.
 
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]

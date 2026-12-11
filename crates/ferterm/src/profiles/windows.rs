@@ -14,8 +14,8 @@ use windows_sys::Win32::System::Registry::{
     RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
 };
 
-use super::Profile;
 use super::detect::{Hive, Machine, openssh, shells};
+use super::{Profile, Run, Serial};
 
 /// The most characters a name of a registry key has, and one more for the
 /// NUL that ends it.
@@ -32,6 +32,16 @@ pub fn this_machine() -> ThisMachine {
 /// The shells that this machine has, as [`shells`] finds them.
 pub fn detect() -> Vec<Profile> {
     shells(&ThisMachine)
+}
+
+/// The serial ports that this machine has now, each as a profile called
+/// `Serial COM3`, at the usual settings.
+pub fn serial_ports() -> Vec<Profile> {
+    let port = |port: String| Profile {
+        name: format!("Serial {port}"),
+        ..Profile::running(Run::Serial(Serial::on(port)))
+    };
+    crate::serial::ports().into_iter().map(port).collect()
 }
 
 /// What starts the connections of the profiles: the `ssh` that Windows comes
