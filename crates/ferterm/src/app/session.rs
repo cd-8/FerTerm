@@ -21,6 +21,9 @@
 //!
 //! Parts of the session that have a file of their own:
 //!
+//! - `extras`: what the commands do that make use of the text of a pane:
+//!   select all of it, save it to a file, copy the directory the pane is
+//!   in, forget the scrollback.
 //! - `recording`: what the commands that record a pane and play a recording
 //!   do, and what a tab shows of a recording.
 //! - `scheme`: the colour scheme, which the window is shown in, and the
@@ -91,6 +94,7 @@
 //! for it: how a recording of it ended. It is shown over the pane with the
 //! focus, whichever pane it is about.
 
+mod extras;
 mod profiles;
 mod recording;
 mod scheme;
@@ -422,6 +426,10 @@ impl Session {
                 self.copy_selection();
             }
             Command::Paste => self.paste(),
+            Command::SelectAll => self.select_all(),
+            Command::CopyCurrentPath => self.copy_current_path(),
+            Command::SaveOutput => self.ask_output_path(),
+            Command::ClearScrollback => self.clear_scrollback(),
 
             Command::SearchForward => {
                 self.browse(|normal, _| normal.open_prompt(Direction::Forward));
@@ -1082,6 +1090,10 @@ impl Session {
                 self.modal = None;
                 self.color_active_tab(color);
             }
+            modal::Outcome::SaveOutput(path) => {
+                self.modal = None;
+                self.save_output(&path);
+            }
             modal::Outcome::Scheme(scheme) => {
                 self.modal = None;
                 self.keep_scheme(scheme);
@@ -1189,6 +1201,7 @@ mod tests {
     use crate::command::Motion;
     use std::time::Instant;
 
+    mod extras;
     mod modal;
     mod panes;
     mod playing;

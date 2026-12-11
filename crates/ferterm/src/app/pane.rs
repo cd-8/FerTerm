@@ -448,6 +448,15 @@ impl Pane {
         }
     }
 
+    /// Forgets the lines that have scrolled off the screen, which stays as
+    /// it is, and returns the viewport to the live screen
+    /// (`Terminal::clear_scrollback`).
+    pub fn clear_scrollback(&mut self) {
+        self.terminal_mut().clear_scrollback();
+        self.scrolled_back = false;
+        self.changed = true;
+    }
+
     /// Says how many cells the pane has. The terminal and the shell of a
     /// live pane are given that size. A terminal that a recording is played
     /// in keeps the size of the recording, of which the pane then shows

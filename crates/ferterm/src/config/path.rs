@@ -1,6 +1,7 @@
 //! Where the config file is when the user has not said, where the
 //! recordings are kept when the file does not say, and where the program
-//! keeps whatever else it remembers.
+//! keeps whatever else it remembers. Also where the user keeps documents,
+//! which the program only writes to when asked.
 //!
 //! # Portable mode
 //!
@@ -14,9 +15,16 @@
 //! it is asked, not made: the user makes it, and removing it makes the
 //! program as it was.
 
+#[cfg(windows)]
+mod windows;
+
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+/// The folder for documents in the user's home folder, where the system
+/// has no other to say.
+const DOCUMENTS: &str = "Documents";
 
 /// The folder the file is in, within the folder a platform keeps
 /// configuration in, and the name of the file.
@@ -78,6 +86,25 @@ pub fn state_dir() -> Option<PathBuf> {
     state_dir_in(program_folder().as_deref(), Platform::this(), |name| {
         env::var_os(name)
     })
+}
+
+/// The folder that the user keeps documents in, where a file that the user
+/// asks for and does not say where goes, whether or not it is there. It is
+/// the user's own whatever the program is, portable or not.
+///
+/// - Windows: the folder the system says, which is not always
+///   `%USERPROFILE%\Documents`: it is moved to another drive, to OneDrive
+///   or to a share, often. Where the system does not say, the folder of
+///   that name in `%USERPROFILE%`.
+/// - Linux and macOS: `~/Documents`.
+///
+/// `None` if the environment does not say where the user's folders are.
+pub fn documents_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(known) = windows::documents() {
+        return Some(known);
+    }
+    documents_dir_on(Platform::this(), |name| env::var_os(name))
 }
 
 /// The folder the executable is in, if the system says where that is.
@@ -201,6 +228,18 @@ fn state_dir_on(platform: Platform, var: impl Fn(&str) -> Option<OsString>) -> O
         Platform::MacOs | Platform::Linux => xdg_data_home(set)?,
     };
     Some(data_dir.join(FOLDER))
+}
+
+/// The folder for documents under the rules of `platform`, in an environment
+/// where `var` gives the value of a variable: `Documents` in the user's
+/// home folder. Like [`path_on`], it does not look at the file system.
+fn documents_dir_on(platform: Platform, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let home = match platform {
+        Platform::Windows => "USERPROFILE",
+        Platform::MacOs | Platform::Linux => "HOME",
+    };
+    let home = var(home).filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(home).join(DOCUMENTS))
 }
 
 /// The folder the XDG rules give for configuration: `$XDG_CONFIG_HOME`,
@@ -608,6 +647,42 @@ mod tests {
                 dir.ends_with(Path::new("ferterm")) || dir.ends_with(PORTABLE),
                 "{dir:?}"
             );
+        }
+    }
+
+    #[test]
+    fn documents_are_in_the_documents_folder_of_the_home_folder() {
+        let windows = [("USERPROFILE", r"C:\Users\ada"), ("HOME", "/wrong")];
+        assert_eq!(
+            documents_dir_on(Platform::Windows, env(&windows)),
+            Some(joined(r"C:\Users\ada", &["Documents"]))
+        );
+        let unix = [("USERPROFILE", r"C:\wrong"), ("HOME", "/home/ada")];
+        for platform in [Platform::Linux, Platform::MacOs] {
+            assert_eq!(
+                documents_dir_on(platform, env(&unix)),
+                Some(joined("/home/ada", &["Documents"]))
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_home_folder_there_is_no_folder_for_documents() {
+        assert_eq!(documents_dir_on(Platform::Windows, env(&[])), None);
+        let empty = [("USERPROFILE", ""), ("HOME", "")];
+        assert_eq!(documents_dir_on(Platform::Windows, env(&empty)), None);
+        assert_eq!(documents_dir_on(Platform::Linux, env(&empty)), None);
+        // A folder of the other platform's variable is no home.
+        let other = [("USERPROFILE", r"C:\Users\ada")];
+        assert_eq!(documents_dir_on(Platform::Linux, env(&other)), None);
+    }
+
+    /// The real environment: only that what is asked for is a place. Nothing
+    /// is read or written there.
+    #[test]
+    fn the_documents_folder_on_this_machine_is_an_absolute_path() {
+        if let Some(dir) = documents_dir() {
+            assert!(dir.is_absolute(), "{dir:?}");
         }
     }
 }
