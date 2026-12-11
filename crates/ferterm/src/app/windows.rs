@@ -504,18 +504,11 @@ impl Windows {
         let Some(file) = &self.session_file else {
             return;
         };
-        let now = Instant::now();
-        let changed = if last {
-            self.roster.is_changed()
-        } else {
-            self.roster.is_due(now)
-        };
         let windows = self
             .uis
             .iter_mut()
             .map(|ui| (&mut ui.session, ui.view.place()));
-        let written = windows_to_write(windows, now, last, changed);
-        self.roster.settle();
+        let written = windows_to_write(windows, &mut self.roster, Instant::now(), last);
         let Some(windows) = written else {
             return;
         };
@@ -568,20 +561,31 @@ impl Windows {
 ///
 /// It is to be written if a window has something to say that it did not
 /// say the last time that it was written, and it is its time, which is a
-/// moment after the first change; or if `changed`, because a window came or
-/// went and the file says which there are. With `last`, as the program ends,
-/// every window is looked at whether or not it is time. The windows that
-/// have nothing new are in the file all the same, as they are.
+/// moment after the first change; or if `roster` says that a window came or
+/// went and it is its time, because the file says which there are. With
+/// `last`, as the program ends, every window is looked at whether or not it
+/// is time. The windows that have nothing new are in the file all the same,
+/// as they are.
+///
+/// The roster is told that the file has been looked at only when it was its
+/// time to be: a window that went a moment ago still makes the file due
+/// when the moment has passed, or when the program ends.
 pub fn windows_to_write<'a>(
     windows: impl IntoIterator<Item = (&'a mut Session, Option<state::Window>)>,
+    roster: &mut Roster,
     now: Instant,
     last: bool,
-    mut changed: bool,
 ) -> Option<Vec<state::Saved>> {
     let mut windows: Vec<_> = windows.into_iter().collect();
-    if !last && !changed && !windows.iter().any(|(session, _)| session.remember_is_due(now)) {
+    let came_or_went = if last {
+        roster.is_changed()
+    } else {
+        roster.is_due(now)
+    };
+    if !last && !came_or_went && !windows.iter().any(|(session, _)| session.remember_is_due(now)) {
         return None;
     }
+    let mut changed = came_or_went;
     let mut saved = Vec::with_capacity(windows.len());
     for (session, place) in &mut windows {
         let place = *place;
@@ -592,6 +596,9 @@ pub fn windows_to_write<'a>(
         };
         changed |= new.is_some();
         saved.push(new.unwrap_or_else(|| session.remembered(place)));
+    }
+    if came_or_went {
+        roster.settle();
     }
     changed.then_some(saved)
 }
