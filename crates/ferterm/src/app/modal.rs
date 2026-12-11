@@ -54,7 +54,7 @@ use ferterm_core::{Key, Mods, Terminal};
 pub use self::asking::Asking;
 pub use self::choosing::Choosing;
 pub use self::confirming::Confirming;
-pub use self::filling::{Field, Fields, Filling};
+pub use self::filling::{Field, Fields, Filling, Submit};
 pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;

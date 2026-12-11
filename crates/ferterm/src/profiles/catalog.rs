@@ -86,6 +86,12 @@ impl Catalog {
         all
     }
 
+    /// What becomes of a pane whose program has ended, for the profiles that
+    /// the config file has none of it for: the one that `[shell]` says.
+    pub fn on_exit(&self) -> OnExit {
+        self.on_exit
+    }
+
     /// The profiles of the config file, in the order of a list: in the order
     /// the file has them, but for those of a group, which are all listed
     /// where the first of them is, in the order the file has them in. So the

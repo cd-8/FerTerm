@@ -32,6 +32,9 @@
 //!   else is chosen from one, and which of its entries is selected.
 //! - `recordings`: the folder recordings are kept in, what a new one is
 //!   called there and which ones it holds.
+//! - `profile_form`: the fields of a profile as a form has them, and the
+//!   profile that a filled form comes to; and the reverse, a profile as the
+//!   form of it starts from.
 //! - `remember`: what the window keeps of its tabs, for the next run and for
 //!   the tabs that were closed: what each pane was started with, the
 //!   description of the tabs for the file, and when the file is to be
@@ -128,6 +131,7 @@ mod palette;
 mod pane;
 mod panes;
 mod paste;
+mod profile_form;
 mod recordings;
 mod remember;
 mod session;
