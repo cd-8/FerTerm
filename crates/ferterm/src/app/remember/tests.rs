@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::app::tabs::Axis;
-use crate::profiles::{OnExit, Ssh};
+use crate::profiles::{OnExit, Run, Serial, Ssh, Telnet};
 
 fn pane(number: u32) -> PaneId {
     PaneId(number)
@@ -189,6 +189,43 @@ fn a_connection_is_saved_as_what_was_typed_only_where_that_makes_the_same_one() 
 }
 
 #[test]
+fn a_telnet_connection_and_a_serial_port_are_saved_as_what_was_typed_to_make_them() {
+    let telnet = |host: &str, port: u16| {
+        let host = host.to_owned();
+        Profile::connection(Run::Telnet(Telnet { host, port }))
+    };
+    let port = |name: &str, baud: u32| {
+        let mut serial = Serial::on(name);
+        serial.settings.baud = baud;
+        Profile::connection(Run::Serial(serial))
+    };
+    for (profile, typed) in [
+        (telnet("example.com", 23), "telnet://example.com:23"),
+        (telnet("example.com", 2323), "telnet://example.com:2323"),
+        (telnet("::1", 23), "telnet://[::1]:23"),
+        (port("COM3", 115_200), "COM3:115200"),
+        (port("COM12", 9_600), "COM12:9600"),
+    ] {
+        assert_eq!(program_of(&profile), state::Program::Connect(typed.to_owned()));
+        // What is typed makes the connection that it was, which is what
+        // reading the file back does.
+        let again = profiles::quick_connect(typed).unwrap();
+        assert_eq!(again.run, profile.run, "{typed}");
+    }
+
+    // A port that is set up in ways that what is typed cannot say is a
+    // profile, and is found by its name.
+    let mut serial = Serial::on("COM3");
+    serial.local_echo = true;
+    let echoing = Profile::connection(Run::Serial(serial));
+    assert_eq!(program_of(&echoing), state::Program::Profile("COM3".to_owned()));
+    let mut serial = Serial::on("COM4");
+    serial.settings.data_bits = crate::serial::DataBits::Seven;
+    let sevens = Profile::connection(Run::Serial(serial));
+    assert_eq!(program_of(&sevens), state::Program::Profile("COM4".to_owned()));
+}
+
+#[test]
 fn a_directory_that_is_remembered_of_a_connection_is_none() {
     let typed = Profile::connecting(Ssh {
         port: Some(22),
@@ -315,7 +352,7 @@ fn resolve(pane: &state::Pane) -> Start {
         state::Program::Profile(name) => named(name, None),
         state::Program::Connect(target) => {
             let quick = profiles::quick_connect(target).unwrap();
-            Profile::connecting(quick.ssh)
+            Profile::connection(quick.run)
         }
     };
     let directory = pane.directory.clone();

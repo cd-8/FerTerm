@@ -21,6 +21,9 @@
 //!
 //! Parts of the session that have a file of their own:
 //!
+//! - `extras`: what the commands do that make use of the text of a pane:
+//!   select all of it, save it to a file, copy the directory the pane is
+//!   in, forget the scrollback.
 //! - `recording`: what the commands that record a pane and play a recording
 //!   do, and what a tab shows of a recording.
 //! - `remembering`: that the tabs are opened again at the next start, with
@@ -94,6 +97,8 @@
 //! for it: how a recording of it ended. It is shown over the pane with the
 //! focus, whichever pane it is about.
 
+mod extras;
+mod mouse;
 mod profiles;
 mod recording;
 mod remembering;
@@ -107,6 +112,7 @@ use std::time::{Duration, Instant};
 
 use ferterm_core::{Key, Mods, ProgressState, Size, Terminal};
 
+use self::mouse::Mouse;
 use super::area::Area;
 use super::frame::{Overlay, PaneView, Patches};
 use super::modal::{self, Choosing, Hinting, Modal};
@@ -212,6 +218,8 @@ pub struct Session {
     window_requests: Vec<WindowRequest>,
     /// The user asked to quit.
     quit: bool,
+    /// What the mouse has marked and has hold of, and its settings.
+    mouse: Mouse,
 }
 
 impl Session {
@@ -262,6 +270,7 @@ impl Session {
             kept_scheme: None,
             window_requests: Vec::new(),
             quit: false,
+            mouse: Mouse::default(),
         };
         session.lay_out();
         Ok(session)
@@ -344,6 +353,8 @@ impl Session {
         if !news.is_empty() {
             self.notify(news);
         }
+        // Typing replaces what the mouse marked.
+        self.drop_marked();
         self.titles_stale = true;
     }
 
@@ -394,6 +405,7 @@ impl Session {
                 pane.send_text(text);
                 let id = pane.id();
                 self.broadcast(id, |pane| pane.send_text(text));
+                self.drop_marked();
             }
             _ => self.browse(|normal, _| normal.prompt_text(text)),
         }
@@ -409,6 +421,19 @@ impl Session {
     /// command is run in the mode beneath it.
     pub fn execute(&mut self, command: Command) {
         self.modal = None;
+        // Keys that enter a mode of the keyboard's own, and select all, are for
+        // the keyboard's selection, and the mouse has one at a time. Text that
+        // is forgotten cannot stay marked.
+        let replaces = matches!(
+            command,
+            Command::EnterMode(_)
+                | Command::EnterVisualLine
+                | Command::SelectAll
+                | Command::ClearScrollback
+        );
+        if replaces {
+            self.drop_marked();
+        }
         match command {
             Command::EnterMode(Mode::Insert) => self.enter_insert(),
             Command::EnterMode(Mode::Normal) => self.enter_normal(None),
@@ -425,12 +450,17 @@ impl Session {
             Command::Yank => {
                 if self.copy_selection() {
                     self.browse(|normal, _| normal.deselect());
+                    self.drop_marked();
                 }
             }
             Command::Copy => {
                 self.copy_selection();
             }
             Command::Paste => self.paste(),
+            Command::SelectAll => self.select_all(),
+            Command::CopyCurrentPath => self.copy_current_path(),
+            Command::SaveOutput => self.ask_output_path(),
+            Command::ClearScrollback => self.clear_scrollback(),
 
             Command::SearchForward => {
                 self.browse(|normal, _| normal.open_prompt(Direction::Forward));
@@ -639,14 +669,17 @@ impl Session {
 
     /// When [`Session::pump`] next has something to do that nobody is
     /// woken for, which is when to pump unasked: a recording that is played
-    /// has something to show by then. `None` while no recording is playing,
-    /// and so for a session of shells alone.
+    /// has something to show by then. Also when [`Session::mouse_tick`] has
+    /// the view scroll by itself, which it does while text is marked by a
+    /// pointer that is held above or below its pane. `None` while neither
+    /// is so, and so for a session of shells alone with the mouse at rest.
     pub fn due(&self) -> Option<Instant> {
-        let (panes, remember) = (self.panes.due(), self.remember.due());
-        match (panes, remember) {
-            (Some(panes), Some(remember)) => Some(panes.min(remember)),
-            (panes, remember) => panes.or(remember),
-        }
+        let (panes, remember, mouse) = (self.panes.due(), self.remember.due(), self.mouse_due());
+        let soonest = |one: Option<Instant>, other: Option<Instant>| match (one, other) {
+            (Some(one), Some(other)) => Some(one.min(other)),
+            (one, other) => one.or(other),
+        };
+        soonest(soonest(panes, remember), mouse)
     }
 
     /// Says how many cells the window has for its panes. Those on show are
@@ -734,6 +767,11 @@ impl Session {
             match (&mut self.normal, pane) {
                 (Some(normal), Some(pane)) => normal.overlay(pane.terminal(), &mut self.overlay),
                 _ => self.overlay = Overlay::default(),
+            }
+            // What the mouse marked is drawn as the selection of visual mode
+            // is, and does not change the mode.
+            if let Some(pane) = pane {
+                self.mouse.highlight(pane, &mut self.overlay);
             }
             // Normal mode has nothing of the kind, and so leaves what a
             // modal put there before.
@@ -952,6 +990,10 @@ impl Session {
         }
         if change.focus {
             self.modal = None;
+            // What the mouse marked was in the pane that lost the focus, and
+            // the programs of the two panes are told of the move.
+            self.drop_marked();
+            self.report_focus_moved(focused, self.tabs.focused());
             // What leaving normal mode does to a pane is done to the one
             // the focus leaves, if it is still there.
             if let Some(left) = focused.and_then(|pane| self.panes.get_mut(pane)) {
@@ -1085,6 +1127,12 @@ impl Session {
     fn terminal_changed(&mut self) {
         self.browse(|_, _| {});
         let pane = self.tabs.focused().and_then(|pane| self.panes.get(pane));
+        // What the mouse marked stays with its text, and is dropped with it.
+        if let Some(pane) = pane
+            && self.mouse.anchor(pane)
+        {
+            self.overlay_stale = true;
+        }
         if let (Some(modal), Some(pane)) = (&mut self.modal, pane) {
             let became = modal.terminal_changed(pane.terminal());
             self.follow(became);
@@ -1110,9 +1158,9 @@ impl Session {
                 self.modal = None;
                 self.launch(&profile);
             }
-            modal::Outcome::Connect(ssh) => {
+            modal::Outcome::Connect(run) => {
                 self.modal = None;
-                let profile = self.catalog.connect(ssh);
+                let profile = self.catalog.connect(run);
                 self.launch(&profile);
             }
             modal::Outcome::RenameTab(name) => {
@@ -1123,6 +1171,10 @@ impl Session {
             modal::Outcome::TabColor(color) => {
                 self.modal = None;
                 self.color_active_tab(color);
+            }
+            modal::Outcome::SaveOutput(path) => {
+                self.modal = None;
+                self.save_output(&path);
             }
             modal::Outcome::Scheme(scheme) => {
                 self.modal = None;
@@ -1177,7 +1229,13 @@ impl Session {
     /// is there now. It is not when there is no selection, as in insert
     /// mode, and when the clipboard cannot be written, which is noted on
     /// stderr and changes nothing.
+    ///
+    /// What the mouse marked is the selection if it has marked any, in any
+    /// mode, and otherwise it is that of visual mode.
     fn copy_selection(&mut self) -> bool {
+        if let Some(copied) = self.copy_marked() {
+            return copied;
+        }
         let Some((pane, Some(normal))) = self.focus() else {
             return false;
         };
@@ -1208,6 +1266,7 @@ impl Session {
                     let id = pane.id();
                     self.broadcast(id, |pane| pane.paste(&text));
                 }
+                self.drop_marked();
                 self.enter_insert();
             }
             Err(error) => eprintln!("ferterm: cannot paste from the clipboard: {error}"),
@@ -1231,7 +1290,9 @@ mod tests {
     use crate::command::Motion;
     use std::time::Instant;
 
+    mod extras;
     mod modal;
+    mod mouse;
     mod panes;
     mod playing;
     mod profiles;

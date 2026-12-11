@@ -49,7 +49,7 @@ pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
 use crate::config::Scheme;
-use crate::profiles::{Profile, Ssh};
+use crate::profiles::{Profile, Run};
 use crate::render::Rgb;
 
 /// Something that has the keyboard to itself, over the pane with the focus.
@@ -111,13 +111,17 @@ pub enum Outcome {
     Scheme(&'static Scheme),
     /// Take the modal down and then open a tab that runs this profile.
     Launch(Box<Profile>),
-    /// Take the modal down and then open a tab that connects here, with the
-    /// profile that connections made of what is typed have.
-    Connect(Ssh),
+    /// Take the modal down and then open a tab that connects here, by SSH,
+    /// by Telnet or to a serial port, with the profile that connections made
+    /// of what is typed have.
+    Connect(Run),
     /// Take the modal down and then give the tab on show this name, or the
     /// title of its shell again if the name is empty.
     RenameTab(String),
     /// Take the modal down and then give the tab on show this colour, or
     /// none.
     TabColor(Option<Rgb>),
+    /// Take the modal down and then write the text of the focused pane to
+    /// the file at this path, as the user typed it.
+    SaveOutput(String),
 }

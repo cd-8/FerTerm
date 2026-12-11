@@ -58,6 +58,7 @@ mod view;
 
 use ferterm_core::{Key, Mods, Point, Span, Terminal};
 
+pub use self::motion::{position, text_line};
 pub use self::search::Direction;
 use self::search::Search;
 pub use self::view::{Scroll, View};
@@ -154,6 +155,9 @@ impl Normal {
     ///   oldest line or at the live screen, the cursor still goes the whole
     ///   way, as far as the first or last line held: a page down on the
     ///   last page ends on the last line.
+    /// - By everything (`scroll_to_top`, `scroll_to_bottom`) it is as by
+    ///   pages that go on to the end: the view is at the oldest line or at
+    ///   the live screen, and the cursor on the first line held or the last.
     pub fn scroll(&mut self, scroll: Scroll, amount: ScrollAmount, terminal: &Terminal) -> i32 {
         self.anchor(terminal);
         let lines = scroll.lines(amount, terminal.size().rows);
@@ -163,7 +167,7 @@ impl Normal {
                 let in_view = view.lines();
                 self.cursor.line.clamp(in_view.start, in_view.end - 1)
             }
-            ScrollAmount::HalfPage | ScrollAmount::Page => {
+            ScrollAmount::HalfPage | ScrollAmount::Page | ScrollAmount::All => {
                 let held = terminal.lines();
                 let line = self.cursor.line.saturating_add_signed(-i64::from(lines));
                 line.clamp(held.start, held.end - 1)
@@ -190,6 +194,19 @@ impl Normal {
     pub fn select(&mut self, kind: Selection) {
         let start = self.selection.map_or(self.cursor, |(start, _)| start);
         self.selection = Some((start, kind));
+    }
+
+    /// Selects whole lines, from the oldest line the terminal holds to the
+    /// newest one with anything on it, as visual mode by lines does, and
+    /// leaves the cursor on that last line. A selection that was started
+    /// before is replaced. What is selected is everything there is to
+    /// copy: the scrollback and the screen, without the blank rows below
+    /// the last of the text.
+    pub fn select_all(&mut self, terminal: &Terminal) {
+        self.move_cursor(Motion::Top, terminal);
+        self.selection = None;
+        self.select(Selection::Lines);
+        self.move_cursor(Motion::Bottom, terminal);
     }
 
     /// Drops the selection, if there is one.
@@ -406,7 +423,7 @@ fn shell_cursor(terminal: &Terminal) -> Point {
 /// is the one `Terminal::text` reads it as: the first cell held if its line
 /// has left from the front, the last if its line is past the end, and
 /// otherwise the nearest cell on its line.
-fn within_reach(point: Point, terminal: &Terminal) -> Point {
+pub fn within_reach(point: Point, terminal: &Terminal) -> Point {
     let held = terminal.lines();
     let last_col = terminal.size().cols - 1;
     if point.line < held.start {

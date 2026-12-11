@@ -46,10 +46,10 @@ pub use self::dock::Side;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
-use ferterm_core::{Size, Terminal};
+use ferterm_core::{MouseButton as Pressed, MouseKind, Size, Terminal};
 use softbuffer::{Context, SoftBufferError, Surface};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::window::{
     CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttributes, WindowLevel,
@@ -59,8 +59,8 @@ use self::exposure::Exposure;
 use self::place::{Shape, Tracker};
 use self::pointer::{Action, Pointer};
 use super::area::Area;
-use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
-use super::pane::PaneId;
+use super::frame::{Edge, Frame, PaneView, Pixels, Rect, Target};
+use super::mouse::{Event, Place, PointerShape};
 use super::strip::TabLook;
 use crate::render::{Fonts, Theme};
 use crate::state;
@@ -81,6 +81,10 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// this long after ([`View::redraw_due`]), and until it has been made every
 /// present is of all of the picture.
 const SETTLE: Duration = Duration::from_millis(500);
+
+/// How many lines of text a notch of the wheel is. It is what a touchpad's
+/// pixels are counted in, and what a mouse wheel scrolls by.
+const LINES_PER_NOTCH: f64 = 3.0;
 
 /// What the window is asked to be, by the settings: where it is put, whether
 /// it is kept above the others, and how much of it shows. The default is a
@@ -119,9 +123,9 @@ pub enum Request {
     /// Show the tab at this place among the tabs the view was last told
     /// of, counted from 0 at the left.
     SelectTab(usize),
-    /// Give the keyboard to this pane, which is one of those the view last
-    /// drew.
-    FocusPane(PaneId),
+    /// The mouse did something in the panes, or between them, which is the
+    /// session's to make sense of: where, and what, in cells of the grid.
+    Mouse(Event),
     /// Close the tab at this place among the tabs the view was last told
     /// of, which may not be the one shown.
     CloseTab(usize),
@@ -169,6 +173,15 @@ pub struct View {
     pointer_at: Option<PhysicalPosition<f64>>,
     /// What the pointer has hold of in the window.
     pointer: Pointer,
+    /// The cell of the grid that the pointer was last in, which is where it
+    /// was when it left the window.
+    pointer_place: Place,
+    /// What the pointer last did in the panes, as told by the request that
+    /// said so: the cell and the kind of motion. The same is not told twice.
+    last_motion: Option<(Place, MouseKind)>,
+    /// The shape that the session has asked for over the panes, which is
+    /// the one the pointer has while it is over them.
+    pane_cursor: Option<PointerShape>,
     /// The shape the pointer was last given.
     cursor: CursorIcon,
     /// What the window was asked to be when it was opened.
@@ -241,6 +254,9 @@ impl View {
             drawn: None,
             pointer_at: None,
             pointer: Pointer::new(),
+            pointer_place: Place::new(0, 0),
+            last_motion: None,
+            pane_cursor: None,
             cursor: CursorIcon::Default,
             options,
             always_on_top: options.always_on_top,
@@ -522,11 +538,35 @@ impl View {
     /// where the pointer is followed to while a button is held down.
     ///
     /// Returns the move of a tab if the pointer, with the left button down
-    /// on a tab, has dragged it past the middle of another.
+    /// on a tab, has dragged it past the middle of another. Returns the
+    /// pointer coming to another cell of the grid if it is in the panes, or
+    /// between them, or has a button down that went down there: with the
+    /// button that is held, if one is. The pointer moving within a cell is
+    /// not told.
     #[must_use]
     pub fn pointer_moved(&mut self, position: PhysicalPosition<f64>) -> Option<Request> {
         self.pointer_at = Some(position);
-        self.follow_pointer()
+        if let Some(dragged) = self.follow_pointer() {
+            return Some(dragged);
+        }
+        let at = self.cell_under(position);
+        self.pointer_place = at;
+        let kind = match self.pointer.held_in_panes() {
+            Some(button) => MouseKind::Motion(Some(button)),
+            None if self.over_panes() => MouseKind::Motion(None),
+            None => {
+                self.last_motion = None;
+                return None;
+            }
+        };
+        if self.last_motion.replace((at, kind)) == Some((at, kind)) {
+            return None;
+        }
+        Some(Request::Mouse(Event {
+            kind,
+            at,
+            clicks: 1,
+        }))
     }
 
     /// Tells the view that the pointer has left the window.
@@ -537,9 +577,10 @@ impl View {
 
     /// Tells the view that a mouse button went down or came up. The left
     /// one makes a button of the strip do its job, and the rest of the strip
-    /// move the window, an edge resize it, and a press in a pane ask for the
-    /// keyboard to go there. The middle one closes a tab, and the right one
-    /// asks for the menu of a tab. None of it reaches a terminal.
+    /// move the window, and an edge resize it. The middle one closes a tab,
+    /// and the right one asks for the menu of a tab. A button that goes
+    /// down in a pane, or between the panes, and its coming up wherever it
+    /// does, are for the session to see to.
     ///
     /// What the window can do to itself, it does. Returns what is left for
     /// the caller to do, if the click asks for any of that. On a button of
@@ -548,33 +589,51 @@ impl View {
     /// asked for as the button goes down.
     #[must_use]
     pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> Option<Request> {
+        // Two presses make a double click by how far apart they are to the
+        // hand, whatever the display's scale.
+        let scale = self.window().scale_factor();
+        let at = self.pointer_at.unwrap_or_default();
+        let (now, place) = (Instant::now(), (at.x / scale, at.y / scale));
         let action = match (button, state) {
             (MouseButton::Left, ElementState::Pressed) => {
                 // What is under a pointer that has not moved can have
                 // changed with a draw since: the panes are where the last
                 // one put them.
                 let _ = self.follow_pointer();
-                // Two presses make a double click by how far apart they are
-                // to the hand, whatever the display's scale.
-                let scale = self.window().scale_factor();
-                let at = self.pointer_at.unwrap_or_default();
-                self.pointer
-                    .pressed(Instant::now(), (at.x / scale, at.y / scale))
+                self.pointer.pressed(now, place)
             }
-            (MouseButton::Left, ElementState::Released) => self.pointer.released(),
+            (MouseButton::Left, ElementState::Released) => self
+                .pointer
+                .pane_released(Pressed::Left)
+                .or_else(|| self.pointer.released()),
             (MouseButton::Middle, ElementState::Pressed) => {
                 let _ = self.follow_pointer();
-                self.pointer.middle_pressed();
-                None
+                let pane = self.pointer.pane_pressed(Pressed::Middle, now, place);
+                pane.or_else(|| {
+                    self.pointer.middle_pressed();
+                    None
+                })
             }
-            (MouseButton::Middle, ElementState::Released) => self.pointer.middle_released(),
+            (MouseButton::Middle, ElementState::Released) => self
+                .pointer
+                .pane_released(Pressed::Middle)
+                .or_else(|| self.pointer.middle_released()),
             (MouseButton::Right, ElementState::Pressed) => {
                 let _ = self.follow_pointer();
-                self.pointer.right_pressed()
+                let pane = self.pointer.pane_pressed(Pressed::Right, now, place);
+                pane.or_else(|| self.pointer.right_pressed())
+            }
+            (MouseButton::Right, ElementState::Released) => {
+                self.pointer.pane_released(Pressed::Right)
             }
             _ => return None,
         };
         self.frame.mark_button(self.pointer.marked());
+        // Whatever the pointer has hold of has changed, and with it the
+        // shape of the pointer.
+        self.show_cursor();
+        // What it does next in the same cell is news.
+        self.last_motion = None;
 
         let window = self.window();
         match action {
@@ -592,7 +651,13 @@ impl View {
             Some(Action::Close) => return Some(Request::Close),
             Some(Action::NewTab) => return Some(Request::NewTab),
             Some(Action::SelectTab(tab)) => return Some(Request::SelectTab(tab)),
-            Some(Action::FocusPane(pane)) => return Some(Request::FocusPane(pane)),
+            Some(Action::PanePress { button, clicks }) => {
+                let kind = MouseKind::Press(button);
+                return Some(self.mouse_request(kind, clicks));
+            }
+            Some(Action::PaneRelease(button)) => {
+                return Some(self.mouse_request(MouseKind::Release(button), 1));
+            }
             Some(Action::CloseTab(tab)) => return Some(Request::CloseTab(tab)),
             Some(Action::RenameTab(tab)) => return Some(Request::RenameTab(tab)),
             Some(Action::TabMenu(tab)) => return Some(Request::TabMenu(tab)),
@@ -602,6 +667,71 @@ impl View {
             None => {}
         }
         None
+    }
+
+    /// Tells the view that the wheel turned by `delta`. Returns where the
+    /// pointer is, in cells of the grid, and how far the wheel turned in
+    /// notches, positive away from the user, which is up: for a wheel that
+    /// turns in notches the notches, and for a touchpad its pixels, three
+    /// lines of text to a notch. `None` unless the pointer is in a pane or
+    /// between them, or the wheel turned sideways only.
+    pub fn wheel_turned(&mut self, delta: MouseScrollDelta) -> Option<(Place, f64)> {
+        if !self.over_panes() {
+            return None;
+        }
+        let notches = match delta {
+            MouseScrollDelta::LineDelta(_, lines) => f64::from(lines),
+            MouseScrollDelta::PixelDelta(pixels) => {
+                pixels.y / (f64::from(self.frame.cell_size().1) * LINES_PER_NOTCH)
+            }
+        };
+        (notches != 0.0).then(|| {
+            (
+                self.cell_under(self.pointer_at.unwrap_or_default()),
+                notches,
+            )
+        })
+    }
+
+    /// Where the pointer is, in cells of the grid, if what it does is the
+    /// session's to say: it is in a pane or between the panes, or has a
+    /// button down that went down there, which keeps it from leaving.
+    pub fn pane_pointer(&self) -> Option<Place> {
+        (self.over_panes() || self.pointer.held_in_panes().is_some()).then_some(self.pointer_place)
+    }
+
+    /// Sets the shape that the pointer has while it is over the panes, and
+    /// while a button that went down there is held, as the session says it
+    /// should be. `None` is the shape that it has anywhere else.
+    pub fn set_pane_cursor(&mut self, shape: Option<PointerShape>) {
+        if self.pane_cursor != shape {
+            self.pane_cursor = shape;
+            self.show_cursor();
+        }
+    }
+
+    /// The pointer is in a pane, or between the panes.
+    fn over_panes(&self) -> bool {
+        matches!(self.pointer.over(), Some(Target::Pane(_) | Target::Between))
+    }
+
+    /// The cell of the grid that `position` is in.
+    fn cell_under(&self, position: PhysicalPosition<f64>) -> Place {
+        let (col, row) = self.frame.cell_at(position.x, position.y);
+        Place::new(col, row)
+    }
+
+    /// What the mouse did, at the cell where the pointer is, as a request.
+    fn mouse_request(&mut self, kind: MouseKind, clicks: u8) -> Request {
+        // Where the pointer last was, if it has left the window.
+        if let Some(at) = self.pointer_at {
+            self.pointer_place = self.cell_under(at);
+        }
+        Request::Mouse(Event {
+            kind,
+            at: self.pointer_place,
+            clicks,
+        })
     }
 
     /// Sets the window's title: the one the system knows it by, which is
@@ -802,17 +932,26 @@ impl View {
         });
         self.frame.mark_button(self.pointer.marked());
 
-        let cursor = match self.pointer.edge() {
-            Some(edge) => direction(edge).into(),
-            None => CursorIcon::Default,
+        self.show_cursor();
+        match dragged {
+            Some(Action::MoveTab(from, to)) => Some(Request::MoveTab(from, to)),
+            _ => None,
+        }
+    }
+
+    /// Gives the pointer the shape that goes with where it is: the one of
+    /// the edge it is over, else the one the session has asked for if it is
+    /// in the panes, and otherwise the plain arrow.
+    fn show_cursor(&mut self) {
+        let in_panes = self.over_panes() || self.pointer.held_in_panes().is_some();
+        let cursor = match (self.pointer.edge(), self.pane_cursor) {
+            (Some(edge), _) => direction(edge).into(),
+            (None, Some(shape)) if in_panes => icon(shape),
+            (None, _) => CursorIcon::Default,
         };
         if cursor != self.cursor {
             self.window().set_cursor(cursor);
             self.cursor = cursor;
-        }
-        match dragged {
-            Some(Action::MoveTab(from, to)) => Some(Request::MoveTab(from, to)),
-            _ => None,
         }
     }
 }
@@ -908,6 +1047,17 @@ fn direction(edge: Edge) -> ResizeDirection {
         Edge::TopRight => ResizeDirection::NorthEast,
         Edge::BottomLeft => ResizeDirection::SouthWest,
         Edge::BottomRight => ResizeDirection::SouthEast,
+    }
+}
+
+/// The shape of the pointer that the session asks for.
+fn icon(shape: PointerShape) -> CursorIcon {
+    match shape {
+        PointerShape::Arrow => CursorIcon::Default,
+        PointerShape::Text => CursorIcon::Text,
+        PointerShape::Link => CursorIcon::Pointer,
+        PointerShape::ResizeAcross => CursorIcon::ColResize,
+        PointerShape::ResizeDown => CursorIcon::RowResize,
     }
 }
 

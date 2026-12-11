@@ -274,18 +274,29 @@ fn program_of(profile: &Profile) -> state::Program {
     if profile.name.is_empty() {
         return state::Program::Default;
     }
-    if let Run::Ssh(ssh) = &profile.run {
+    if let Some(typed) = typed_for(&profile.run) {
         // The profile that a connection made on the spot is.
-        let mut plain = Profile::connecting(ssh.clone());
+        let mut plain = Profile::connection(profile.run.clone());
         plain.on_exit = profile.on_exit;
         plain.directory.clone_from(&profile.directory);
-        let target = ssh.target();
-        let again = profiles::quick_connect(&target).is_some_and(|quick| quick.ssh == *ssh);
+        let again = profiles::quick_connect(&typed).is_some_and(|quick| quick.run == profile.run);
         if plain == *profile && again {
-            return state::Program::Connect(target);
+            return state::Program::Connect(typed);
         }
     }
     state::Program::Profile(profile.name.clone())
+}
+
+/// What is typed in the list of profiles to make the connection that `run`
+/// is: an SSH connection, a Telnet one or a serial port. `None` for a
+/// program, which is not a connection.
+fn typed_for(run: &Run) -> Option<String> {
+    match run {
+        Run::Program { .. } => None,
+        Run::Ssh(ssh) => Some(ssh.target()),
+        Run::Telnet(telnet) => Some(format!("telnet://{}", telnet.target())),
+        Run::Serial(serial) => Some(format!("{}:{}", serial.target(), serial.settings.baud)),
+    }
 }
 
 /// The file's account of tabs described by `notes`, of which the one at

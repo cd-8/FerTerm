@@ -8,7 +8,7 @@ use super::*;
 use crate::command::{Direction, Motion};
 use crate::config::layout::tests::every_key;
 use crate::config::schemes;
-use crate::config::settings::{Colors, Dock, Font, Session, Shell, Tabs, Window};
+use crate::config::settings::{Colors, Dock, Font, Mouse, RightClick, Session, Shell, Tabs, Window};
 
 /// The settings of a text that must read without a warning.
 fn settings(text: &str) -> Settings {
@@ -59,7 +59,7 @@ fn a_text_that_sets_nothing_gives_the_defaults() {
         "",
         "\n\n",
         "# only a comment\n",
-        "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[recordings]\n[tabs]\n[colors]\n[colors.ansi]\n[session]\n",
+        "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[recordings]\n[tabs]\n[mouse]\n[colors]\n[colors.ansi]\n[session]\n",
         "[keys]\n[keys.insert]\n[keys.normal]\n[keys.visual]\n",
         "font = {}\nkeys = { normal = {} }\n",
         "profiles = []\n",
@@ -105,6 +105,12 @@ directory = 'D:\Casts'
 [tabs]
 show_index = false
 close_button = false
+
+[mouse]
+copy_on_select = false
+right_click = "paste"
+middle_click_paste = true
+word_separators = " /:"
 
 [session]
 restore = false
@@ -183,6 +189,12 @@ fn every_key_is_applied() {
         tabs: Tabs {
             show_index: false,
             close_button: false,
+        },
+        mouse: Mouse {
+            copy_on_select: false,
+            right_click: RightClick::Paste,
+            middle_click_paste: true,
+            word_separators: " /:".to_owned(),
         },
         session: Session { restore: false },
         colors: Colors {
@@ -317,6 +329,26 @@ fn the_tabs_are_remembered_unless_the_file_says_not_to() {
     assert_eq!(
         refused("[session]\nsave = true\n"),
         "line 2: session.save: unknown key, ignored; the only one known here is restore"
+    );
+}
+
+#[test]
+fn what_the_mouse_does_is_three_switches_and_a_string() {
+    let read = settings("[mouse]\nright_click = \"off\"\n");
+    assert_eq!(read.mouse.right_click, RightClick::Off);
+    assert!(read.mouse.copy_on_select && !read.mouse.middle_click_paste);
+    // What a double click stops at, with nothing in it: only blanks do.
+    let read = settings("[mouse]\nword_separators = \"\"\n");
+    assert_eq!(read.mouse.word_separators, "");
+
+    assert_eq!(
+        refused("[mouse]\nright_click = \"menu\"\n"),
+        "line 2: mouse.right_click: expected one of \"clipboard\", \"paste\" or \"off\", found \
+         \"menu\"; the default is used"
+    );
+    assert_eq!(
+        refused("[mouse]\ncopy_on_select = 1\n"),
+        "line 2: mouse.copy_on_select: expected true or false, found 1; the default is used"
     );
 }
 
@@ -874,7 +906,7 @@ fn a_text_of_nothing_but_mistakes_is_read_like_any_other() {
         [
             format!(
                 "line 1: \"{cut}…\": unknown key, ignored; the known ones here are font, window, \
-                 scrollback, shell, profiles, hints, recordings, tabs, colors, session and keys"
+                 scrollback, shell, profiles, hints, recordings, tabs, mouse, colors, session and keys"
             ),
             format!(
                 "line 3: keys.normal.q: unknown command \"{}…, the binding is ignored",
@@ -894,7 +926,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("title = \"mine\"\n"),
         [
             "line 1: title: unknown key, ignored; the known ones here are font, window, \
-          scrollback, shell, profiles, hints, recordings, tabs, colors, session and keys"
+          scrollback, shell, profiles, hints, recordings, tabs, mouse, colors, session and keys"
         ]
     );
     assert_eq!(
@@ -946,7 +978,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("[\"my table\"]\n\"a key\" = 1\n"),
         [
             "line 1: \"my table\": unknown table, ignored; the known ones here are font, \
-          window, scrollback, shell, profiles, hints, recordings, tabs, colors, session and keys"
+          window, scrollback, shell, profiles, hints, recordings, tabs, mouse, colors, session and keys"
         ]
     );
 }
@@ -1106,7 +1138,7 @@ fn every_mistake_gets_its_own_warning_in_the_order_of_the_file() {
             "line 6: window.columns: expected a whole number from 20 to 1000, found 3; the \
              default is used",
             "line 8: sidebar: unknown table, ignored; the known ones here are font, window, \
-             scrollback, shell, profiles, hints, recordings, tabs, colors, session and keys",
+             scrollback, shell, profiles, hints, recordings, tabs, mouse, colors, session and keys",
             "line 12: colors.cursor: expected a colour written as \"#RRGGBB\", found \"white\"; \
              the default is used",
             "line 15: keys.normal.\"g x\": unknown command \"explode\", the binding is ignored",

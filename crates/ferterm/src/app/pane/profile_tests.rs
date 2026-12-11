@@ -9,7 +9,7 @@ use ferterm_core::{Key, Mods, Size};
 
 use super::tests::{SCROLLBACK, close, feed, pump_until, rows, screen, scripted};
 use super::{Pane, PaneId};
-use crate::profiles::{OnExit, Profile, Run, Ssh};
+use crate::profiles::{OnExit, Profile, Run, Serial, Ssh, Telnet};
 
 const ID: PaneId = PaneId(5);
 const SIZE: Size = Size::new(80, 24);
@@ -302,21 +302,40 @@ fn a_program_that_cannot_be_started_again_leaves_the_pane_as_it_is() {
 
 #[test]
 fn what_a_pane_that_is_kept_says_names_the_code_in_the_way_windows_gives_it() {
+    let program = Run::Program {
+        program: "cmd.exe".into(),
+        args: Vec::new(),
+    };
+    let ssh = Run::Ssh(Ssh::to("host"));
     assert_eq!(
-        super::ended(false, Some(3)),
+        super::ended(&program, Some(3)),
         "[Process exited with code 3. Press Enter to restart.]"
     );
     assert_eq!(
-        super::ended(false, Some(0xC000_013A)),
+        super::ended(&program, Some(0xC000_013A)),
         "[Process exited with code 0xC000013A. Press Enter to restart.]"
     );
     assert_eq!(
-        super::ended(true, Some(255)),
+        super::ended(&ssh, Some(255)),
         "[Connection closed with code 255. Press any key to reconnect.]"
     );
     assert_eq!(
-        super::ended(false, None),
+        super::ended(&program, None),
         "[Process exited. Press Enter to restart.]"
+    );
+}
+
+#[test]
+fn what_a_pane_that_is_kept_says_of_a_connection_or_a_port_that_is_over_is_that_it_is_closed() {
+    let telnet = Run::Telnet(Telnet::to("host"));
+    let serial = Run::Serial(Serial::on("COM3"));
+    assert_eq!(
+        super::ended(&telnet, None),
+        "[Connection closed. Press any key to reconnect.]"
+    );
+    assert_eq!(
+        super::ended(&serial, None),
+        "[Port closed. Press any key to reconnect.]"
     );
 }
 

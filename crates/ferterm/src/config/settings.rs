@@ -44,6 +44,8 @@ pub struct Settings {
     /// [`default_recordings_dir`]: super::default_recordings_dir
     pub recordings_dir: Option<PathBuf>,
     pub tabs: Tabs,
+    /// What the mouse does in the panes.
+    pub mouse: Mouse,
     pub colors: Colors,
     pub session: Session,
     /// The changes to the built-in key bindings, in the order to make them:
@@ -66,6 +68,7 @@ impl Default for Settings {
             hint_alphabet: "asdfghjklqwertyuiopzxcvbnm".to_owned(),
             recordings_dir: None,
             tabs: Tabs::default(),
+            mouse: Mouse::default(),
             colors: Colors::default(),
             session: Session::default(),
             keys: Vec::new(),
@@ -228,6 +231,54 @@ impl Default for Tabs {
             close_button: true,
         }
     }
+}
+
+/// What the mouse does in the panes, as Tabby does it on Windows unless the
+/// file says otherwise. Whether a program that has asked for the mouse takes
+/// it first is not a setting: it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mouse {
+    /// Whether a selection that the mouse has made is put on the clipboard
+    /// when its button comes up.
+    pub copy_on_select: bool,
+    /// What a click of the right button does.
+    pub right_click: RightClick,
+    /// Whether a click of the middle button pastes.
+    pub middle_click_paste: bool,
+    /// The characters that a double click does not take into a word, besides
+    /// blanks, which are never part of one.
+    pub word_separators: String,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Mouse {
+            copy_on_select: true,
+            right_click: RightClick::default(),
+            middle_click_paste: false,
+            word_separators: " ()[]{}'\"".to_owned(),
+        }
+    }
+}
+
+/// What a click of the right button does in a pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RightClick {
+    /// Copies the selection if there is one, and else pastes.
+    #[default]
+    Clipboard,
+    /// Pastes.
+    Paste,
+    /// Does nothing.
+    Off,
+}
+
+impl RightClick {
+    /// Every choice, in the order of [`RightClick::NAMES`].
+    pub const ALL: [RightClick; 3] = [RightClick::Clipboard, RightClick::Paste, RightClick::Off];
+
+    /// What each choice is called in the config file.
+    pub const NAMES: [&'static str; 3] = ["clipboard", "paste", "off"];
 }
 
 /// What is remembered of the tabs from one run of the program to the next.
@@ -553,6 +604,17 @@ mod tests {
         assert_eq!(window.opacity, 1.0);
         assert!(Window::DOCK_SIZES.contains(&window.dock_size));
         assert!(Window::OPACITIES.contains(&window.opacity));
+    }
+
+    /// What Tabby does on Windows, which is what the mouse does without a
+    /// config file.
+    #[test]
+    fn the_default_mouse_is_tabbys_on_windows() {
+        let mouse = Settings::default().mouse;
+        assert!(mouse.copy_on_select);
+        assert_eq!(mouse.right_click, RightClick::Clipboard);
+        assert!(!mouse.middle_click_paste);
+        assert_eq!(mouse.word_separators, " ()[]{}'\"");
     }
 
     #[test]
