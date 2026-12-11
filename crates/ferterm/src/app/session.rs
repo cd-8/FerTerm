@@ -1221,11 +1221,13 @@ mod tests {
 
     mod modal;
     mod panes;
+    mod paste;
     mod playing;
     mod profiles;
     mod recording;
     mod scheme;
     mod settings;
+    mod signals;
     mod tabs;
     mod window;
 
