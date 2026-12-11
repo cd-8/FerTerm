@@ -161,6 +161,10 @@ shell ─► PTY reader thread ─(bounded channel)─► Terminal::advance(byte
     - [x] Tabs and connections: pinning a tab, a tab exploded into one tab per pane and all tabs combined into one, switching the profile of a pane, typing into every tab at once, and login scripts that answer what a connection prints (not for passwords).
   - Left out, and why: plugins, and themes written in CSS (Tabby is a web page in Electron; FerTerm draws its own pixels); font ligatures (they need a text shaper, which is several times the rest of the renderer); Zmodem transfers and the SFTP panel (a file manager of their own; `sftp.exe` and `scp.exe` run in a pane meanwhile); an encrypted vault (OpenSSH keeps keys in its agent and files, and FerTerm keeps no secrets); syncing the config to a cloud; Clink; the web app.
 
+- [ ] **M13 Profiles saved from the program.** Asked for on 2026-12-11: to save profiles, SSH places among them, from FerTerm itself as Tabby does, and not only by writing the config file. A profile that is saved is a `[[profiles]]` table of the config file, written there as the colour scheme is: the rest of the file stays as it was, and a file that cannot be changed with certainty is left alone and the user told. The file stays the one place profiles are kept, and saving it by hand still works. FerTerm keeps no passwords: `ssh` asks for one itself, and keys and the OpenSSH agent are the way not to be asked.
+  - [ ] Writing profiles: a profile put into the file, in place of one of the same name or after the others, or taken out of it, with what reading it back would warn of told before it is written; and a group for each profile.
+  - [ ] Saving and editing: a form over the pane to make or change a profile, field by field, with the fields of its kind; a profile made of a connection that was typed, of the pane in front, or of a shell that was found; editing and deleting from the list of profiles; the profiles of a group listed together.
+
 ## Working agreements
 
 - Commit incrementally, one coherent step per commit.
