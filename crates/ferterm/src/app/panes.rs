@@ -119,12 +119,37 @@ impl Panes {
     /// its shell cannot be started. Nothing has changed then, the next id
     /// included.
     pub fn start(&mut self, size: Size, source: Source<'_>) -> Result<PaneId, String> {
-        let id = self.next_id();
+        self.start_as(self.next_id(), size, source)
+    }
+
+    /// As [`Panes::start`], for the pane that has been given the id `id`
+    /// and not the next one: a pane that the model of tabs holds already,
+    /// and has no shell yet. No pane is open with that id, and none is
+    /// to be started with it twice. The ids that are given out from now on
+    /// are higher than it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Panes::start`], with nothing changed: the ids as well.
+    pub fn start_as(
+        &mut self,
+        id: PaneId,
+        size: Size,
+        source: Source<'_>,
+    ) -> Result<PaneId, String> {
+        debug_assert!(self.index(id).is_none(), "{id:?} is open already");
         let pane = (self.spawn)(id, size, source)?;
         debug_assert_eq!(pane.id(), id);
-        self.next += 1;
+        self.next = self.next.max(id.0 + 1);
         self.open.push(Open { pane, area: None });
         Ok(id)
+    }
+
+    /// Sees to it that the ids that [`Panes::start`] gives out from now on
+    /// are not lower than `next`: for a model of tabs that holds panes that
+    /// have been given ids and are not started yet.
+    pub fn reserve(&mut self, next: u32) {
+        self.next = self.next.max(next);
     }
 
     /// Closes `pane` and tells its shell to end, without waiting for the

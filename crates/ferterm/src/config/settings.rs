@@ -53,6 +53,7 @@ pub struct Settings {
     /// What the mouse does in the panes.
     pub mouse: Mouse,
     pub colors: Colors,
+    pub session: Session,
     /// The changes to the built-in key bindings, in the order to make them:
     /// every removal comes before any binding, so that a prefix freed by
     /// the removals can be bound. Within that they are in the order of the
@@ -78,6 +79,7 @@ impl Default for Settings {
             tabs: Tabs::default(),
             mouse: Mouse::default(),
             colors: Colors::default(),
+            session: Session::default(),
             keys: Vec::new(),
         }
     }
@@ -414,6 +416,26 @@ impl RightClick {
 
     /// What each choice is called in the config file.
     pub const NAMES: [&'static str; 3] = ["clipboard", "paste", "off"];
+}
+
+/// What is remembered of the tabs from one run of the program to the next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// Whether the program opens with the tabs it was left with: in the
+    /// order they were, each with its name and colour, its panes as they
+    /// were divided, and what ran in each of them, in the directory it was
+    /// in. The size and place of the window are kept too. Nothing of what
+    /// was on a pane's screen is, and no program that ran keeps running.
+    ///
+    /// With this off the tabs are not written down either, so that the
+    /// next start is as the first one was.
+    pub restore: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session { restore: true }
+    }
 }
 
 /// An opaque colour: red, green and blue.

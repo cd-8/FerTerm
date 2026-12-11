@@ -27,6 +27,7 @@ mod render;
 // The app wires this next.
 #[allow(dead_code)]
 mod serial;
+mod state;
 // The app wires this next.
 #[allow(dead_code)]
 mod telnet;

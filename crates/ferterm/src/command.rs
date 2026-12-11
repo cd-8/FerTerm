@@ -221,6 +221,12 @@ pub enum Command {
     /// Start the program of the focused pane again in that pane, with
     /// what the pane shows kept above it.
     RestartPane,
+    /// Open again the tab that was closed last, where it was: with its
+    /// name and colour, its panes as they were divided, and in each what
+    /// ran in it, in the directory it was in. What the panes showed is
+    /// gone. The last ten tabs that were closed are kept, each coming back
+    /// in turn; nothing happens when there are none.
+    ReopenClosedTab,
     /// Turn on or off, for the current tab, being told when something is
     /// printed in it that nobody is looking at: the tab is marked and the
     /// window's taskbar button flashes.
@@ -380,6 +386,7 @@ command_names! {
     "choose_profile"        => ChooseProfile,
     "duplicate_tab"         => DuplicateTab,
     "restart_pane"          => RestartPane,
+    "reopen_closed_tab"     => ReopenClosedTab,
     "toggle_notify_on_activity" => ToggleNotifyOnActivity,
     "toggle_notify_when_done"   => ToggleNotifyWhenDone,
 
@@ -518,6 +525,7 @@ impl Command {
             ChooseProfile => "Open a tab with a profile chosen from a list",
             DuplicateTab => "Open a tab like this one",
             RestartPane => "Start the pane's program again, keeping its text",
+            ReopenClosedTab => "Open the tab that was closed last again",
             ToggleNotifyOnActivity => "Tell when output comes in this tab unseen, or stop",
             ToggleNotifyWhenDone => "Tell when this tab's output stops unseen, or stop",
 
@@ -701,6 +709,7 @@ mod tests {
                 "choose_profile",
                 "duplicate_tab",
                 "restart_pane",
+                "reopen_closed_tab",
                 "toggle_notify_on_activity",
                 "toggle_notify_when_done",
                 "increase_font_size",

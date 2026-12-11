@@ -26,6 +26,9 @@
 //!   in, forget the scrollback.
 //! - `recording`: what the commands that record a pane and play a recording
 //!   do, and what a tab shows of a recording.
+//! - `remembering`: that the tabs are opened again at the next start, with
+//!   their shells started only when each tab is first shown, that a tab
+//!   that was closed can be opened again, and what the file is told.
 //! - `scheme`: the colour scheme, which the window is shown in, and the
 //!   list of schemes that previews each as the selection moves.
 //! - `settings`: what a config file that was saved again changes in a
@@ -99,6 +102,7 @@ mod mouse;
 mod paste;
 mod profiles;
 mod recording;
+mod remembering;
 mod scheme;
 mod settings;
 mod signals;
@@ -119,6 +123,7 @@ use super::normal::{Direction, Normal, Scroll, Selection};
 use super::pane::{Pane, PaneId, UNTITLED};
 use super::panes::{Panes, Source, Spawn};
 use super::recordings::Recordings;
+use super::remember::Remember;
 use super::strip::{Progress, TabLook};
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
@@ -191,6 +196,9 @@ pub struct Session {
     recordings: Recordings,
     /// The profiles that a tab can be opened with.
     catalog: Catalog,
+    /// The panes that are held back until their tab is shown, the tabs that
+    /// were closed, and when the tabs are next written down.
+    remember: Remember,
     /// The lines of the notice that is up. None when there is no notice.
     notice: Vec<String>,
     /// What the window shows over the focused pane, as last worked out.
@@ -255,6 +263,7 @@ impl Session {
             hint_alphabet: hint_alphabet.to_owned(),
             recordings,
             catalog: Catalog::default(),
+            remember: Remember::default(),
             notice: Vec::new(),
             overlay: Overlay::default(),
             overlay_stale: false,
@@ -501,8 +510,8 @@ impl Session {
             Command::CloseTab => self.change(|tabs, _| tabs.close_tab()),
             Command::RenameTab => self.ask_tab_name(),
             Command::SetTabColor => self.choose_tab_color(),
-            Command::MoveTabLeft => self.titles_stale |= self.tabs.move_tab_left(),
-            Command::MoveTabRight => self.titles_stale |= self.tabs.move_tab_right(),
+            Command::MoveTabLeft => self.moved_tab(Tabs::move_tab_left),
+            Command::MoveTabRight => self.moved_tab(Tabs::move_tab_right),
             Command::GoToTab(place) => {
                 let tab = usize::from(place).checked_sub(1);
                 self.change(|tabs, _| tab.map_or(Change::NONE, |tab| tabs.select_tab(tab)));
@@ -517,6 +526,7 @@ impl Session {
             Command::ChooseProfile => self.choose_profile(),
             Command::DuplicateTab => self.duplicate_tab(),
             Command::RestartPane => self.restart_pane(),
+            Command::ReopenClosedTab => self.reopen_closed_tab(),
 
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
@@ -578,8 +588,14 @@ impl Session {
     /// tab on show stays on show. Does nothing if either place has no tab or
     /// they are the same.
     pub fn move_tab(&mut self, from: usize, to: usize) {
-        if self.tabs.move_tab(from, to) {
+        self.moved_tab(|tabs| tabs.move_tab(from, to));
+    }
+
+    /// Does `moving`, which moves a tab and says whether it did.
+    fn moved_tab(&mut self, moving: impl FnOnce(&mut Tabs) -> bool) {
+        if moving(&mut self.tabs) {
             self.titles_stale = true;
+            self.touch();
         }
     }
 
@@ -631,8 +647,11 @@ impl Session {
         // The panes of tabs that are not shown that printed something. What
         // a pane on show changed is for [`Session::take_changed`] to find.
         let (tabs, mut printed) = (&self.tabs, Vec::new());
+        let (remember, now) = (&mut self.remember, Instant::now());
         let more = self.panes.pump(budget, |pane| {
             in_focus |= Some(pane.id()) == focused;
+            // A shell that has changed directory changes what is remembered.
+            remember.saw_directory(pane.id(), pane.terminal().working_directory(), now);
             if pane.has_ended() {
                 ended.push(pane.id());
             }
@@ -676,8 +695,11 @@ impl Session {
     /// is so, and so for a session of shells alone with the mouse at rest.
     pub fn due(&self) -> Option<Instant> {
         earlier(
-            earlier(self.panes.due(), self.signals_due()),
-            self.mouse_due(),
+            earlier(
+                earlier(self.panes.due(), self.signals_due()),
+                self.mouse_due(),
+            ),
+            self.remember.due(),
         )
     }
 
@@ -862,7 +884,13 @@ impl Session {
                 match (mark.name, self.panes.get(pane)) {
                     (Some(name), _) => title.push_str(name),
                     (None, Some(pane)) => pane.title(title),
-                    (None, None) => title.push_str(UNTITLED),
+                    // A pane that is held back is called what it is to run.
+                    (None, None) => {
+                        let held = self.remember.held(pane);
+                        let profile = held.and_then(|start| start.profile.as_ref());
+                        let name = profile.map(|profile| profile.name.as_str());
+                        title.push_str(name.filter(|name| !name.is_empty()).unwrap_or(UNTITLED));
+                    }
                 }
                 if let Some(mode) = mode.filter(|_| Some(tab) == active) {
                     title.extend([" [", mode, "]"]);
@@ -971,6 +999,8 @@ impl Session {
             // new tab it leaves the tab next to it on show, which need not
             // be the one that was.
             let _ = self.tabs.close(new);
+            // The tab that never was is not one that was closed.
+            let _ = self.tabs.take_closed();
             if let Some(tab) = tab {
                 let _ = self.tabs.select_tab(tab);
             }
@@ -981,8 +1011,10 @@ impl Session {
             }
             return;
         }
+        self.bury_closed();
         let mut told = Vec::new();
         for &pane in &change.closed {
+            self.remember.forget(pane);
             told.extend(self.panes.end(pane));
             self.signals.forget(pane);
         }
@@ -1012,6 +1044,9 @@ impl Session {
         self.terminal_changed();
         self.overlay_stale = true;
         self.titles_stale = true;
+        if change != Change::NONE {
+            self.touch();
+        }
     }
 
     /// Starts `new`, a pane that the model has just been given, with what
@@ -1047,10 +1082,16 @@ impl Session {
     /// layout changed, and when the grid has.
     fn lay_out(&mut self) {
         let layout = self.tabs.layout(self.grid);
+        let failed = self.start_waiting(&layout.panes);
         self.panes.show(&layout.panes);
         self.separators.clear();
         let lines = layout.separators.iter().map(|separator| separator.area);
         self.separators.extend(lines);
+        // A pane with no shell is no pane. It goes once the layout is in
+        // place, as the model is changed again by it.
+        for pane in failed {
+            self.change(|tabs, _| tabs.close(pane));
+        }
     }
 
     /// Takes down the notice that is up, if one is.
@@ -1291,6 +1332,7 @@ mod tests {
     mod playing;
     mod profiles;
     mod recording;
+    mod remembering;
     mod scheme;
     mod settings;
     mod signals;

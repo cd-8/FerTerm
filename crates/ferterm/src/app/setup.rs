@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use ferterm_core::Size;
 
 use super::args::Args;
+use super::remember::{Restored, Start};
 use super::strip::Position as TabBar;
 use super::window::{Options as WindowOptions, Side};
 use crate::config::{self, Binding, Colors, Dock, Scheme, Settings, Warning};
@@ -39,6 +40,7 @@ use crate::open;
 use crate::profiles::{self, Catalog, Detect, Profile, Run, Ssh, Telnet};
 use crate::pty::Shell;
 use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
+use crate::state;
 
 /// The keys of the config file that the warnings made here are about, each
 /// as the file's own warnings name it.
@@ -153,6 +155,19 @@ pub struct Setup {
     /// worked out, and how far it has fallen back since.
     first: Option<Profile>,
     stage: Stage,
+    /// The file that the tabs of the last run are in, and that those of
+    /// this one are written to. `None` where they are neither: the
+    /// settings say not, or the command line asks for something of its own,
+    /// or the platform has no place to keep it.
+    session_file: Option<PathBuf>,
+    /// What the file of the last run's tabs makes, once it was asked for.
+    resumed: Resume,
+}
+
+/// Whether the tabs of the last run have been read, and what became of them.
+enum Resume {
+    Unread,
+    Read(Option<Restored>),
 }
 
 impl Setup {
@@ -164,7 +179,14 @@ impl Setup {
     /// in [`Setup::problems`]. A file at the platform's place that is not
     /// there is nothing wrong; one that the command line names is.
     pub fn load(args: Args) -> Setup {
-        Setup::read(args, config::default_path)
+        let plain = args.is_plain();
+        let mut setup = Setup::read(args, config::default_path);
+        // Where the settings leave the tabs alone, they are not read or
+        // written, and the platform has a place to keep them.
+        if plain && setup.settings.session.restore {
+            setup.session_file = config::state_dir().map(|folder| state::file_in(&folder));
+        }
+        setup
     }
 
     /// As [`Setup::load`], with `default_path` asked for the platform's
@@ -176,6 +198,7 @@ impl Setup {
             profile,
             cwd,
             shell,
+            no_restore: _,
         } = args;
         let (file, (settings, mut warnings)) = match config {
             Some(named) => {
@@ -215,6 +238,101 @@ impl Setup {
             chosen: None,
             first: None,
             stage: Stage::Default,
+            session_file: None,
+            resumed: Resume::Unread,
+        }
+    }
+
+    /// The file that the tabs are written to as they change and as the
+    /// program ends, and were read from at the start. `None` where they are
+    /// neither written nor read: `[session] restore` is false, the command
+    /// line asked for a first tab of its own, or there is no place to keep
+    /// the file.
+    pub fn session_file(&self) -> Option<&Path> {
+        self.session_file.as_deref()
+    }
+
+    /// Where the window was when the program last ran, if the tabs of the
+    /// last run are to be opened again and the file says.
+    pub fn resumed_window(&mut self) -> Option<state::Window> {
+        self.resume();
+        match &self.resumed {
+            Resume::Read(Some(restored)) => restored.window,
+            _ => None,
+        }
+    }
+
+    /// The tabs of the last run, if they are to be opened again and there
+    /// are any, as this run starts them: for the window to open on. They are
+    /// handed over once, and [`Setup::first_profile`] is what the first of
+    /// them is started with.
+    pub fn take_resumed(&mut self) -> Option<Restored> {
+        self.resume();
+        match &mut self.resumed {
+            Resume::Read(restored) => restored.take(),
+            Resume::Unread => None,
+        }
+    }
+
+    /// Reads the file of the last run's tabs, if that has not been done and
+    /// they are to be read at all. A file that is not there or cannot be
+    /// understood is no tabs: the program starts as it does the first time.
+    fn resume(&mut self) {
+        if matches!(self.resumed, Resume::Read(_)) {
+            return;
+        }
+        let saved = self.session_file.as_deref().and_then(state::load);
+        let restored = saved.and_then(|saved| Restored::new(&saved, |pane| self.start_listed(pane)));
+        self.resumed = Resume::Read(restored);
+    }
+
+    /// What a pane that the file of the last run lists is started with now.
+    ///
+    /// A profile or shell that is not there any more is the one that new
+    /// tabs open with, and so is what a profile that cannot be started
+    /// falls back to, in the same directory. A directory that is not a
+    /// folder any more is not one to start in, and the profile has its own.
+    /// A connection is the one that was typed, made as the list of
+    /// profiles makes it.
+    fn start_listed(&mut self, pane: &state::Pane) -> Start {
+        let directory = pane.directory.clone().filter(|directory| directory.is_dir());
+        let mut default = self.profile();
+        if directory.is_some() {
+            default.directory.clone_from(&directory);
+        }
+        let asked = match &pane.program {
+            state::Program::Default => None,
+            state::Program::Profile(name) => match self.catalog.find(name) {
+                Some(mut profile) => {
+                    // What a connection does in a directory is its own
+                    // business: it is of the machine that it runs on.
+                    if let (Some(directory), Run::Program { .. }) = (&directory, &profile.run) {
+                        profile.directory = Some(directory.clone());
+                    }
+                    Some(profile)
+                }
+                None => {
+                    let said = format!(
+                        "the profile {name:?} of the last run is not there any more; \
+                         the default profile is used"
+                    );
+                    if !self.notices.contains(&said) {
+                        self.notices.push(said);
+                    }
+                    None
+                }
+            },
+            state::Program::Connect(target) => {
+                let quick = profiles::quick_connect(target);
+                quick.map(|quick| self.catalog.connect(quick.run))
+            }
+        };
+        match asked {
+            Some(profile) => Start {
+                profile: Some(profile),
+                fallback: Some(default),
+            },
+            None => Start::of(Some(default)),
         }
     }
 
@@ -288,6 +406,22 @@ impl Setup {
     pub fn first_profile(&mut self) -> Profile {
         if let Some(first) = &self.first {
             return first.clone();
+        }
+        self.resume();
+        if let Resume::Read(Some(restored)) = &self.resumed
+            && let Some(Start {
+                profile: Some(profile),
+                fallback,
+            }) = restored.first().cloned()
+        {
+            // A first pane that cannot be started gives way to the default
+            // profile, in the directory that it was in.
+            self.directory = fallback.as_ref().and_then(|usual| usual.directory.clone());
+            if fallback.is_some() {
+                self.stage = Stage::Asked;
+            }
+            self.first = Some(profile.clone());
+            return profile;
         }
         let mut profile = None;
         if let Some(name) = self.asked.take() {
@@ -3307,5 +3441,258 @@ args = ["-v"]
                 "shell.program: {why}; the platform's shell is run instead"
             )]
         );
+    }
+
+    // The tabs of the last run.
+
+    /// A folder in the temporary folder for the file of the last run's
+    /// tabs, which is gone when the test is over.
+    struct TempFolder(PathBuf);
+
+    impl TempFolder {
+        fn new(name: &str) -> TempFolder {
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let folder = format!("ferterm-resume-{}-{number}-{name}", process::id());
+            TempFolder(env::temp_dir().join(folder))
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn pane_of(program: state::Program, directory: Option<&Path>) -> state::Pane {
+        state::Pane {
+            program,
+            directory: directory.map(Path::to_path_buf),
+        }
+    }
+
+    /// A file with one tab of the panes `panes` in a row, and the second of
+    /// two tabs with `last` in it, shown.
+    fn last_run(panes: Vec<state::Pane>, window: Option<state::Window>) -> state::Saved {
+        let mut tab = state::Tab::of(panes[0].clone());
+        for pane in &panes[1..] {
+            tab.layout = state::Node::Split(Box::new(state::Split {
+                axis: state::Axis::Vertical,
+                share: 30_000,
+                first: tab.layout,
+                second: state::Node::Pane(pane.clone()),
+            }));
+        }
+        state::Saved {
+            tabs: vec![tab],
+            active: 0,
+            window,
+        }
+    }
+
+    /// A setup that has the profiles of `text` and `saved` as the tabs of
+    /// the last run, and the folder that holds the file of them.
+    fn resuming(name: &str, text: &str, saved: &state::Saved) -> (Setup, TempFolder) {
+        let folder = TempFolder::new(name);
+        let file = state::file_in(&folder.0);
+        state::save(&file, saved).unwrap();
+        let mut setup = with_profiles(name, text, Args::default());
+        setup.session_file = Some(file);
+        (setup, folder)
+    }
+
+    #[test]
+    fn without_the_place_for_a_file_of_tabs_there_are_none_to_open_again() {
+        let mut setup = without_a_file();
+        assert_eq!(setup.session_file(), None);
+        assert_eq!(setup.take_resumed(), None);
+        assert_eq!(setup.resumed_window(), None);
+    }
+
+    #[test]
+    fn a_file_of_tabs_that_is_not_there_or_is_damaged_is_no_tabs_and_not_a_problem() {
+        let folder = TempFolder::new("not-there");
+        let mut setup = with_profiles("resume-none", "", Args::default());
+        let file = state::file_in(&folder.0);
+        setup.session_file = Some(file.clone());
+        let usual = setup.first_profile();
+        assert_eq!(setup.take_resumed(), None);
+        assert_eq!(setup.first_profile(), usual);
+        assert_eq!(told(&setup), [] as [&str; 0]);
+
+        fs::create_dir_all(&folder.0).unwrap();
+        fs::write(&file, b"\xff\xfe not a session at all").unwrap();
+        let mut setup = with_profiles("resume-damaged", "", Args::default());
+        setup.session_file = Some(file);
+        assert_eq!(setup.take_resumed(), None);
+        assert_eq!(told(&setup), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_first_pane_is_started_with_what_the_last_run_had_in_the_pane_with_the_keyboard() {
+        let there = TempFolder::new("there");
+        fs::create_dir_all(&there.0).unwrap();
+        let saved = last_run(
+            vec![
+                pane_of(state::Program::Profile("Work".into()), Some(&there.0)),
+                pane_of(state::Program::Profile("Play".into()), None),
+            ],
+            None,
+        );
+        let text = table("Work", "nu.exe") + &table("Play", "fish.exe");
+        let (mut setup, _folder) = resuming("resume-first", &text, &saved);
+        let first = setup.first_profile();
+        assert_eq!(first.name, "Work");
+        assert_eq!(first.directory.as_deref(), Some(there.0.as_path()));
+        // Asked again, it is the same, and the tabs are still to be had.
+        assert_eq!(setup.first_profile(), first);
+        let restored = setup.take_resumed().expect("there are tabs");
+        assert_eq!(restored.tabs.len(), 1);
+        assert_eq!(restored.pane_count(), 2);
+        // The first of them is started as the first pane is.
+        let start = restored.first().unwrap();
+        assert_eq!(start.profile.as_ref(), Some(&first));
+        assert_eq!(setup.take_resumed(), None);
+        assert_eq!(told(&setup), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_profile_that_is_gone_is_the_default_one_in_the_same_directory_and_is_told_once() {
+        let there = TempFolder::new("gone-there");
+        fs::create_dir_all(&there.0).unwrap();
+        let ghost = pane_of(state::Program::Profile("Ghost".into()), Some(&there.0));
+        let saved = last_run(vec![ghost.clone(), ghost], None);
+        let (mut setup, _folder) = resuming("resume-ghost", "", &saved);
+        let usual = setup.profile();
+        let first = setup.first_profile();
+        assert_eq!(first.run, usual.run);
+        assert_eq!(first.directory.as_deref(), Some(there.0.as_path()));
+        let restored = setup.take_resumed().unwrap();
+        for (_, start) in restored.shown() {
+            assert_eq!(start.profile.as_ref().unwrap().run, usual.run);
+        }
+        // A notice, which has no heading as the file's own warnings have.
+        let said = setup.problems();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("\"Ghost\""), "{said:?}");
+    }
+
+    #[test]
+    fn a_directory_that_is_gone_is_left_to_the_profile_and_so_is_one_of_a_connection() {
+        let gone = TempFolder::new("gone-dir");
+        let saved = last_run(
+            vec![
+                pane_of(state::Program::Profile("Work".into()), Some(&gone.0)),
+                pane_of(state::Program::Default, Some(&gone.0)),
+            ],
+            None,
+        );
+        let text = "[[profiles]]\nname = \"Work\"\nprogram = \"nu.exe\"\ndirectory = \"C:/own\"\n";
+        let (mut setup, _folder) = resuming("resume-gone-dir", text, &saved);
+        let first = setup.first_profile();
+        assert_eq!(first.directory.as_deref(), Some(Path::new("C:/own")));
+        let restored = setup.take_resumed().unwrap();
+        let usual = restored.tabs[0].starts.values().find(|start| start.profile != Some(first.clone()));
+        assert_eq!(usual.unwrap().profile.as_ref().unwrap().directory, None);
+    }
+
+    #[test]
+    fn a_connection_that_was_typed_is_made_again_as_the_list_of_profiles_makes_it() {
+        let saved = last_run(
+            vec![
+                pane_of(state::Program::Default, None),
+                pane_of(state::Program::Connect("ada@example.com:2222".into()), None),
+            ],
+            None,
+        );
+        let (mut setup, _folder) = resuming("resume-connect", "", &saved);
+        let _ = setup.first_profile();
+        let restored = setup.take_resumed().unwrap();
+        let connections: Vec<&Profile> = restored
+            .shown()
+            .filter_map(|(_, start)| start.profile.as_ref())
+            .filter(|profile| profile.run.is_connection())
+            .collect();
+        assert_eq!(connections.len(), 1);
+        assert_eq!(connections[0].name, "ada@example.com:2222");
+        assert!(matches!(connections[0].run, Run::Ssh(_)));
+
+        // A Telnet connection and a serial port are made again the same way.
+        let saved = last_run(
+            vec![
+                pane_of(state::Program::Default, None),
+                pane_of(state::Program::Connect("telnet://example.com:2323".into()), None),
+                pane_of(state::Program::Connect("COM3:9600".into()), None),
+            ],
+            None,
+        );
+        let (mut setup, _folder) = resuming("resume-links", "", &saved);
+        let _ = setup.first_profile();
+        let restored = setup.take_resumed().unwrap();
+        let mut made: Vec<Profile> = restored
+            .shown()
+            .filter_map(|(_, start)| start.profile.clone())
+            .filter(|profile| profile.run.is_connection())
+            .collect();
+        made.sort_by_key(|profile| profile.name.clone());
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[0].name, "COM3");
+        let Run::Serial(serial) = &made[0].run else {
+            panic!("{:?}", made[0]);
+        };
+        assert_eq!(serial.settings.baud, 9600);
+        let Run::Telnet(telnet) = &made[1].run else {
+            panic!("{:?}", made[1]);
+        };
+        assert_eq!((telnet.host.as_str(), telnet.port), ("example.com", 2323));
+        // Where that cannot be read as one, it is the default profile.
+        let saved = last_run(
+            vec![pane_of(state::Program::Connect("-oProxyCommand=x".into()), None)],
+            None,
+        );
+        let (mut setup, _folder) = resuming("resume-connect-bad", "", &saved);
+        assert!(!setup.first_profile().run.is_connection());
+    }
+
+    #[test]
+    fn a_first_pane_that_cannot_be_started_gives_way_to_the_default_in_its_directory() {
+        let there = TempFolder::new("fall-there");
+        fs::create_dir_all(&there.0).unwrap();
+        let saved = last_run(
+            vec![pane_of(state::Program::Profile("Work".into()), Some(&there.0))],
+            None,
+        );
+        let (mut setup, _folder) = resuming("resume-fall", &table("Work", "nu.exe"), &saved);
+        let usual = setup.profile();
+        assert_eq!(setup.first_profile().name, "Work");
+        let why = "cannot start nu.exe: no such program";
+        let next = setup.start_failed(why.to_owned()).unwrap();
+        assert_eq!(next.run, usual.run);
+        assert_eq!(next.directory.as_deref(), Some(there.0.as_path()));
+        assert_eq!(
+            setup.problems(),
+            [format!("{why}; the default profile is used instead")]
+        );
+    }
+
+    #[test]
+    fn the_window_of_the_last_run_comes_with_its_tabs() {
+        let window = state::Window {
+            width: 900,
+            height: 600,
+            position: Some((10, 20)),
+            maximised: false,
+        };
+        let saved = last_run(vec![pane_of(state::Program::Default, None)], Some(window));
+        let (mut setup, _folder) = resuming("resume-window", "", &saved);
+        assert_eq!(setup.resumed_window(), Some(window));
+        assert_eq!(setup.take_resumed().unwrap().window, Some(window));
+    }
+
+    #[test]
+    fn a_setup_that_is_read_is_not_given_a_file_of_tabs_whatever_the_settings_say() {
+        // Where the file is is the platform's, and found by `load`.
+        let setup = with_profiles("resume-read", "[session]\nrestore = true\n", Args::default());
+        assert_eq!(setup.session_file(), None);
     }
 }

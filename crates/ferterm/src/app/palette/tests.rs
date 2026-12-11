@@ -346,6 +346,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "move_tab_right",
             "toggle_last_tab",
             "close_other_tabs",
+            "reopen_closed_tab",
             "close_tabs_to_the_left",
             "close_tabs_to_the_right",
             "quit",
