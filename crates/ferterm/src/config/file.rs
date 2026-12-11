@@ -1,6 +1,6 @@
 //! What the program does to the config file on the disk, apart from reading
-//! it at the start: making it, changing the colour scheme in it, and
-//! reading it again once it has changed.
+//! it at the start: making it, changing the colour scheme in it, writing and
+//! deleting profiles in it, and reading it again once it has changed.
 
 use std::fs;
 use std::io::{self, Write};
@@ -65,6 +65,80 @@ pub fn create_from_example(path: &Path) -> io::Result<bool> {
 pub fn write_color_scheme(path: &Path, name: &str) -> Result<(), String> {
     let text = text_of(path)?.unwrap_or_default();
     let changed = edit::set_color_scheme(&text, name)?;
+    write_changed(path, &text, &changed)
+}
+
+/// Writes `profile` into the config file at `path` as a `[[profiles]]`
+/// table, as [`edit::put_profile`] does to its text. With `replacing`, the
+/// table of the profile of that name (ignoring case) is replaced where it
+/// is, with its comments, and the profile may have another name, which no
+/// other profile has; without, the profile is added after the others. The
+/// rest of the file stays as it is. A file that is not there is made, with its
+/// folder, and has nothing in it but the profile.
+///
+/// The file is written where it is and not replaced by another, so that a
+/// file that is a link to somewhere stays one.
+///
+/// # Errors
+///
+/// A message for the user if the file cannot be read, is not text that can
+/// be changed with certainty, has no profile called `replacing`, has another
+/// profile with the name of this one, if `profile` would not be read back as
+/// it is (see [`profile_problems`]), or if the file cannot be written.
+/// Nothing is written then.
+pub fn write_profile(
+    path: &Path,
+    replacing: Option<&str>,
+    profile: &super::Profile,
+) -> Result<(), String> {
+    let text = text_of(path)?.unwrap_or_default();
+    let changed = edit::put_profile(&text, replacing, profile)?;
+    write_changed(path, &text, &changed)
+}
+
+/// Takes the `[[profiles]]` table of the profile called `name` (ignoring
+/// case) out of the config file at `path`, and the blank line that
+/// separated it, as [`edit::take_profile`] does to its text. The rest of the
+/// file stays as it is.
+///
+/// # Errors
+///
+/// A message for the user if the file cannot be read or is not there, has
+/// no such profile, is not text that can be changed with certainty, or cannot
+/// be written. Nothing is written then.
+pub fn delete_profile(path: &Path, name: &str) -> Result<(), String> {
+    let Some(text) = text_of(path)? else {
+        return Err(format!(
+            "there is no profile called {name:?}: there is no file {}",
+            path.display()
+        ));
+    };
+    let changed = edit::take_profile(&text, name)?;
+    write_changed(path, &text, &changed)
+}
+
+/// What would be wrong with `profile` once written to a config file and
+/// read back, as lines for the user, which say which key is wrong where there
+/// is one: a name that is empty or blank, no program for a profile that runs
+/// one, no host for an SSH or Telnet profile, no port for a serial one, a
+/// colour scheme that there is none of, a colour that is not one, a key that
+/// its kind does not have, a group that is blank. Empty for a profile that
+/// would be read back as it is.
+///
+/// This is what reading the file back would warn of, found by writing the
+/// profile as a table of its own and reading that, as the file is read.
+/// Whether another profile has the name is not looked at here; the writing
+/// of the profile says. Nor is what only the app can tell, which reading a
+/// file does not look at: that a host is one that `ssh` takes, or that a
+/// serial frame, parity, flow control or newline is a word a serial port
+/// has.
+pub fn profile_problems(profile: &super::Profile) -> Vec<String> {
+    edit::profile_problems(profile)
+}
+
+/// Writes `changed` to the file at `path`, where it is, with the folder of
+/// the file made if there is none, unless it is what is there, `text`.
+fn write_changed(path: &Path, text: &str, changed: &str) -> Result<(), String> {
     if changed == text {
         return Ok(());
     }
@@ -76,50 +150,6 @@ pub fn write_color_scheme(path: &Path, name: &str) -> Result<(), String> {
             .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
     }
     fs::write(path, changed).map_err(|error| format!("cannot write {}: {error}", path.display()))
-}
-
-/// Writes `profile` into the config file at `path` as a `[[profiles]]`
-/// table. With `replacing`, the table of the profile of that name (ignoring
-/// case) is replaced where it is; without, the profile is added after the
-/// others. The rest of the file stays as it is. A file that is not there is
-/// made, with nothing in it but the profile.
-///
-/// # Errors
-///
-/// A message for the user if the file cannot be read, is not text that can
-/// be changed with certainty, has no profile called `replacing`, or cannot
-/// be written. Nothing is written then.
-pub fn write_profile(
-    path: &Path,
-    replacing: Option<&str>,
-    profile: &super::Profile,
-) -> Result<(), String> {
-    let _ = (path, replacing, profile);
-    Err("profiles cannot be saved yet".to_owned())
-}
-
-/// Takes the `[[profiles]]` table of the profile called `name` (ignoring
-/// case) out of the config file at `path`. The rest of the file stays as it
-/// is.
-///
-/// # Errors
-///
-/// A message for the user if the file cannot be read, has no such profile,
-/// is not text that can be changed with certainty, or cannot be written.
-/// Nothing is written then.
-pub fn delete_profile(path: &Path, name: &str) -> Result<(), String> {
-    let _ = (path, name);
-    Err("profiles cannot be deleted yet".to_owned())
-}
-
-/// What would be wrong with `profile` once written to a config file and
-/// read back, in the words the warnings have: a host missing from an SSH
-/// profile, a colour that is not one, a key its kind does not have. Empty
-/// for a profile that would be read back as it is. Whether another profile
-/// has its name is not looked at here.
-pub fn profile_problems(profile: &super::Profile) -> Vec<String> {
-    let _ = profile;
-    Vec::new()
 }
 
 /// Reads the config file at `path` again, as it is now that it has been

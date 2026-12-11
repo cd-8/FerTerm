@@ -12,6 +12,11 @@
 use super::document::{self, Entry, Table, Value};
 use super::read::on_a_big_stack;
 
+// Profiles as `[[profiles]]` tables: put in, replaced and taken out.
+mod profiles;
+
+pub use profiles::{profile_problems, put_profile, take_profile};
+
 /// The text of a config file with its colour scheme set to `name`, and
 /// everything else in it as it was, character for character.
 ///

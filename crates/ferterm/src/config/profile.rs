@@ -291,10 +291,7 @@ pub(super) fn only(kinds: &[Kind]) -> String {
 pub(super) const PROFILE: Keys = &[
     ("name", Takes::Text(|s, name| s.row().name = name)),
     // As written: a group that is blank is told of, once the profile is read.
-    (
-        "group",
-        Takes::Text(|s, group| s.row().group = Some(group)),
-    ),
+    ("group", Takes::Text(|s, group| s.row().group = Some(group))),
     (
         "type",
         Takes::Choice(KINDS, |s, word| s.row().kind = Kind::ALL[word]),
