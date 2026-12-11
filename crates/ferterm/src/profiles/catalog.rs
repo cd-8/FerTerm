@@ -11,6 +11,11 @@
 //! not kept: an adapter that is plugged in is there the next time the list
 //! is, and one that is unplugged is gone from it. Looking costs a read of one
 //! key of the registry.
+//!
+//! The profiles of the config file that name a group are listed together:
+//! the group is listed where the file has the first of its profiles, and the
+//! others follow it, in the order of the file. What groups are is the file's;
+//! what a list is, is this file's, which is why the order is made here.
 
 use super::{OnExit, Profile, Run};
 
@@ -65,9 +70,12 @@ impl Catalog {
     /// then the shells that the machine has, and then its serial ports, but
     /// those that have the name of a profile of the file: the file's profile
     /// takes the place of such a shell or port.
+    ///
+    /// The profiles of a group are together, where the file has the first of
+    /// them: see [`Catalog::list_own`].
     pub fn list(&mut self) -> Vec<Profile> {
-        let mut all = self.own.clone();
-        let own = self.own.len();
+        let mut all = self.list_own();
+        let own = all.len();
         let mut found = self.shells().to_vec();
         found.extend(self.ports());
         for profile in found {
@@ -76,6 +84,33 @@ impl Catalog {
             }
         }
         all
+    }
+
+    /// The profiles of the config file, in the order of a list: in the order
+    /// the file has them, but for those of a group, which are all listed
+    /// where the first of them is, in the order the file has them in. So the
+    /// groups are in the order they first appear in the file, among the
+    /// profiles that have none. Nothing is looked for on the machine.
+    pub fn list_own(&self) -> Vec<Profile> {
+        let mut listed = Vec::with_capacity(self.own.len());
+        let mut placed = vec![false; self.own.len()];
+        for (index, profile) in self.own.iter().enumerate() {
+            if std::mem::replace(&mut placed[index], true) {
+                continue;
+            }
+            listed.push(profile.clone());
+            let Some(group) = group_of(profile) else {
+                continue;
+            };
+            let later = self.own.iter().enumerate().skip(index + 1);
+            for (index, member) in later {
+                if !placed[index] && group_of(member).is_some_and(|other| same(other, group)) {
+                    placed[index] = true;
+                    listed.push(member.clone());
+                }
+            }
+        }
+        listed
     }
 
     /// The profile of the config file that is called `name`, without regard
@@ -133,6 +168,14 @@ impl Catalog {
 /// Whether two names are the same name: a name is asked for by a person.
 fn same(one: &str, other: &str) -> bool {
     one.trim().to_lowercase() == other.trim().to_lowercase()
+}
+
+/// The group `profile` is listed in, if it is in one: a group that is
+/// nothing but blanks is none. Groups are named as profiles are, and two are
+/// the same group where [`same`] says so.
+fn group_of(profile: &Profile) -> Option<&str> {
+    let group = profile.group.as_deref()?.trim();
+    (!group.is_empty()).then_some(group)
 }
 
 #[cfg(test)]
@@ -332,5 +375,65 @@ mod tests {
             (typed.on_exit, typed.name.as_str()),
             (OnExit::Reconnect, "COM7")
         );
+    }
+
+    fn in_group(name: &str, group: &str) -> Profile {
+        Profile {
+            group: Some(group.to_owned()),
+            ..named(name, "ssh.exe")
+        }
+    }
+
+    #[test]
+    fn the_profiles_of_a_group_are_listed_together_where_the_file_has_the_first_of_them() {
+        let own = vec![
+            in_group("build", "Work"),
+            named("Home", "ssh.exe"),
+            in_group("lab", "Lab"),
+            in_group("db", "Work"),
+            named("Scratch", "ssh.exe"),
+            in_group("bench", "Lab"),
+        ];
+        let catalog = Catalog::new(own, None, OnExit::Auto);
+        // Work was first in the file, then Lab, and the profiles of no group
+        // stay where they were among the groups.
+        assert_eq!(
+            names(&catalog.list_own()),
+            ["build", "db", "Home", "lab", "bench", "Scratch"]
+        );
+    }
+
+    #[test]
+    fn a_group_is_the_same_group_whatever_its_case_and_blanks() {
+        let own = vec![
+            in_group("a", "Work"),
+            in_group("b", "Lab"),
+            in_group("c", " work "),
+            Profile {
+                group: Some("  ".to_owned()),
+                ..named("d", "ssh.exe")
+            },
+            named("e", "ssh.exe"),
+        ];
+        let catalog = Catalog::new(own, None, OnExit::Auto);
+        // A group of blanks is no group, and stays where it is.
+        assert_eq!(names(&catalog.list_own()), ["a", "c", "b", "d", "e"]);
+    }
+
+    #[test]
+    fn the_list_has_the_groups_of_the_file_before_the_shells_that_were_found() {
+        let own = vec![in_group("a", "G"), named("b", "x"), in_group("c", "G")];
+        let mut catalog = Catalog::new(own, Some(shells), OnExit::Auto);
+        assert_eq!(
+            names(&catalog.list()),
+            ["a", "c", "b", "Command Prompt", "Git Bash"]
+        );
+    }
+
+    #[test]
+    fn a_profile_that_replaces_a_shell_of_its_name_is_listed_in_its_group() {
+        let own = vec![in_group("Git Bash", "Mine"), named("x", "x")];
+        let mut catalog = Catalog::new(own, Some(shells), OnExit::Auto);
+        assert_eq!(names(&catalog.list()), ["Git Bash", "x", "Command Prompt"]);
     }
 }

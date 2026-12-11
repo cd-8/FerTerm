@@ -957,7 +957,10 @@ fn own_profiles(
 
 /// What `wanted` says as a profile that can be started. The error says, for
 /// the user, why not.
-fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<Profile, String> {
+pub(super) fn profile_from(
+    wanted: &config::Profile,
+    on_exit: profiles::OnExit,
+) -> Result<Profile, String> {
     let run = match wanted.kind {
         config::Kind::Program => {
             let program = wanted.program.as_deref().unwrap_or_default();
@@ -996,6 +999,7 @@ fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<P
     };
     Ok(Profile {
         name: wanted.name.clone(),
+        group: wanted.group.clone(),
         run,
         directory: wanted.directory.as_ref().map(PathBuf::from),
         env: wanted
