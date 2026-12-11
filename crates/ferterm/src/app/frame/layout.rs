@@ -178,6 +178,31 @@ impl Layout {
         }
     }
 
+    /// The width and height in pixels of one cell, as (width, height).
+    pub fn cell_size(&self) -> (u32, u32) {
+        (self.cell_width, self.cell_height)
+    }
+
+    /// The cell of the grid that the pixel at (x, y) is in, as (column,
+    /// row), counted from 0 at the top-left cell of the grid.
+    ///
+    /// Unlike [`Layout::target_at`], this does not find the nearest cell for
+    /// a pixel that is in none: the space around the grid, the strip and
+    /// what is outside the window are in cells with a number below 0 or past
+    /// the last of the grid, as far as a pointer that is dragged there gets.
+    /// A position that is not a number is in cell (0, 0).
+    pub fn cell_at(&self, x: f64, y: f64) -> (i32, i32) {
+        let along = |pixel: f64, origin: u32, cell: u32| {
+            let index = ((pixel - f64::from(origin)) / f64::from(cell)).floor();
+            // Saturates, and is 0 for what is not a number.
+            index as i32
+        };
+        (
+            along(x, self.pad_sides, self.cell_width),
+            along(y, self.above_grid(), self.cell_height),
+        )
+    }
+
     /// Where the line of `separator` is drawn, which is one of the
     /// `separators` between the panes that are shown.
     ///
@@ -1029,6 +1054,37 @@ mod tests {
                 "at {scale}"
             );
         }
+    }
+
+    #[test]
+    fn a_pixel_is_in_the_cell_that_the_painting_puts_there_and_in_others_beyond_the_grid() {
+        let layout = layout(800, 600);
+        let (left, top) = (layout.col_left(0), layout.row_top(0));
+        let (width, height) = (CELL.0 as i32, CELL.1 as i32);
+        let at = |x: i32, y: i32| layout.cell_at(f64::from(x), f64::from(y));
+        assert_eq!(layout.cell_size(), CELL);
+        assert_eq!(at(left, top), (0, 0));
+        assert_eq!(at(left + width - 1, top + height - 1), (0, 0));
+        assert_eq!(at(left + width, top + height), (1, 1));
+        assert_eq!(at(left + 5 * width + 3, top + 7 * height + 18), (5, 7));
+        // The cell that `col_left` and `row_top` are the corner of.
+        for (col, row) in [(0u16, 0u16), (3, 2), (60, 20)] {
+            let (x, y) = (layout.col_left(col), layout.row_top(row));
+            assert_eq!(at(x, y), (i32::from(col), i32::from(row)));
+        }
+        // The space around the grid and what is beyond the window go on
+        // counting.
+        assert_eq!(at(left - 1, top - 1), (-1, -1));
+        let corner = at(0, 0);
+        assert_eq!(corner.0, -2);
+        assert!(corner.1 < -1, "{corner:?}");
+        assert_eq!(at(left - width * 4, top), (-4, 0));
+        assert_eq!(at(left + 10 * width, top + 1000 * height), (10, 1000));
+        assert_eq!(layout.cell_at(f64::NAN, f64::NAN), (0, 0));
+        assert_eq!(
+            layout.cell_at(f64::INFINITY, f64::NEG_INFINITY),
+            (i32::MAX, i32::MIN)
+        );
     }
 
     #[test]

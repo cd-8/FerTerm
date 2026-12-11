@@ -68,7 +68,9 @@ pub use profile::{Kind, OnExit, Profile, Serial};
 #[allow(unused_imports)]
 pub use path::state_dir;
 pub use schemes::Scheme;
-pub use settings::{Binding, Colors, Dock, Font, Resolved, Rgb, Settings, Shell, Tabs};
+pub use settings::{
+    Binding, Colors, Dock, Font, Mouse, Resolved, Rgb, RightClick, Settings, Shell, Tabs,
+};
 pub use warning::Warning;
 
 /// The largest file that is read. A config file with every key set and a
