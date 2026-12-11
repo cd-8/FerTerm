@@ -55,8 +55,6 @@
 //! [`Tabs::new_tab`] or [`Tabs::split`] starts it again.
 
 mod arrange;
-// The session wires this next.
-#[allow(dead_code)]
 mod shape;
 mod splits;
 
@@ -67,7 +65,6 @@ use std::mem;
 
 use ferterm_core::Size;
 
-#[allow(unused_imports)]
 pub use self::shape::{Closed, Shape, TabShape};
 use self::splits::Splits;
 use super::area::Area;

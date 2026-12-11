@@ -325,6 +325,8 @@ pub struct Restored {
     pub tabs: Vec<TabNote>,
     /// The tab that is shown.
     pub active: usize,
+    /// Where the window was and how big, if the file says.
+    pub window: Option<state::Window>,
 }
 
 impl Restored {
@@ -368,6 +370,7 @@ impl Restored {
         Some(Restored {
             tabs: tabs.collect(),
             active,
+            window: saved.window,
         })
     }
 

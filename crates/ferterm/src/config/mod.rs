@@ -62,9 +62,6 @@ use std::path::Path;
 pub use file::{create_from_example, reload, write_color_scheme};
 pub use path::{default_path, default_recordings_dir};
 pub use profile::{Kind, OnExit, Profile};
-// For the parts of the program that remember something between runs, which
-// there are none of yet.
-#[allow(unused_imports)]
 pub use path::state_dir;
 pub use schemes::Scheme;
 pub use settings::{Binding, Colors, Dock, Font, Resolved, Rgb, Settings, Shell, Tabs};

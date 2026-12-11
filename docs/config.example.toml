@@ -274,8 +274,9 @@ close_button = true
 # open or close one, split or close a pane, name or colour a tab, or a shell
 # changes directory. They are neither restored nor written when FerTerm is
 # started with a profile, a directory, a command or a recording to play on
-# its command line, since that is not the window you left, and neither
-# does the window that new_window opens. With restore = false nothing is
+# its command line, or with --no-restore, since that is not the window you
+# left, and neither does the window that new_window opens, which is
+# started with --no-restore. With restore = false nothing is
 # read or written, and every start is the same as the first.
 #
 # The file is session.txt in the folder where FerTerm keeps what it

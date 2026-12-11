@@ -15,11 +15,17 @@ use std::process::{Command, Stdio};
 /// program was started with, if it was started with one, so that both run
 /// on the same settings. Without, the new one finds the file where this one
 /// did.
+///
+/// It is told not to open the tabs of the last run again, which are this
+/// window's, and then it has no tabs of its own to write down either.
 fn arguments(config: Option<&Path>) -> Vec<OsString> {
-    match config {
-        Some(file) => vec![OsString::from("--config"), file.into()],
-        None => Vec::new(),
+    let mut arguments = Vec::new();
+    if let Some(file) = config {
+        arguments.push(OsString::from("--config"));
+        arguments.push(file.into());
     }
+    arguments.push(OsString::from("--no-restore"));
+    arguments
 }
 
 /// Starts the program that is running, again, in a window of its own, and
@@ -69,20 +75,24 @@ mod tests {
         let file = Path::new(r"C:\Users\ada\work.toml");
         assert_eq!(
             arguments(Some(file)),
-            [OsString::from("--config"), file.into()]
+            [
+                OsString::from("--config"),
+                file.into(),
+                OsString::from("--no-restore")
+            ]
         );
     }
 
     #[test]
-    fn without_a_config_file_it_is_given_nothing() {
-        assert!(arguments(None).is_empty());
+    fn without_a_config_file_it_is_given_only_what_keeps_it_from_opening_the_old_tabs() {
+        assert_eq!(arguments(None), [OsString::from("--no-restore")]);
     }
 
     /// A path with blanks in it is one argument: the system quotes it.
     #[test]
     fn a_path_is_one_argument_whatever_is_in_it() {
         let file = Path::new(r"C:\My Files\a b.toml");
-        assert_eq!(arguments(Some(file)).len(), 2);
+        assert_eq!(arguments(Some(file)).len(), 3);
     }
 
     #[test]

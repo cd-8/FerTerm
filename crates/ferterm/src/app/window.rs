@@ -27,11 +27,16 @@
 //! ([`View::toggle_visibility`]). Each time it is brought back it is put
 //! against its edge again, on the monitor that the pointer is on
 //! (`screen`). Another window is another process, started by `relaunch`.
+//!
+//! Where the window was and how big it was, which the program keeps for its
+//! next run, is followed as the window moves and is resized, and put back
+//! when the window is opened (`place`).
 
 mod dock;
 mod exposure;
 mod icon;
 mod opacity;
+mod place;
 mod pointer;
 pub mod relaunch;
 mod screen;
@@ -51,12 +56,14 @@ use winit::window::{
 };
 
 use self::exposure::Exposure;
+use self::place::{Shape, Tracker};
 use self::pointer::{Action, Pointer};
 use super::area::Area;
 use super::frame::{Edge, Frame, PaneView, Pixels, Rect};
 use super::pane::PaneId;
 use super::strip::TabLook;
 use crate::render::{Fonts, Theme};
+use crate::state;
 
 /// The least time between two draws: one frame of a 60 Hz display. Output
 /// that arrives faster is drawn together.
@@ -170,6 +177,9 @@ pub struct View {
     /// ask for, until the command that toggles it is run. A docked window
     /// is above the others besides.
     always_on_top: bool,
+    /// The size and place that the window last had of its own, and whether
+    /// it fills the screen: what is kept for the next run.
+    place: Tracker,
 }
 
 impl View {
@@ -221,7 +231,7 @@ impl View {
         let surface = Context::new(event_loop.owned_display_handle())
             .and_then(|context| Surface::new(&context, window))
             .map_err(|error| format!("cannot draw in the window: {error}"))?;
-        Ok(View {
+        let mut view = View {
             surface,
             frame,
             unsettled: Some(Instant::now()),
@@ -234,7 +244,86 @@ impl View {
             cursor: CursorIcon::Default,
             options,
             always_on_top: options.always_on_top,
-        })
+            place: Tracker::default(),
+        };
+        view.track();
+        Ok(view)
+    }
+
+    /// Opens the window as it was when the program last ran, as `saved`
+    /// says: its size, kept to what a monitor can show, its place if some of
+    /// it is on a monitor now, and whether it fills the screen. Does
+    /// nothing for a docked window, which is where its edge puts it. Call it
+    /// before the window is shown, and ask [`View::grid_size`] after.
+    pub fn restore_place(&mut self, saved: &state::Window) {
+        if self.options.dock.is_some() {
+            return;
+        }
+        let window = self.window();
+        let monitors: Vec<dock::Bounds> = window
+            .available_monitors()
+            .map(|monitor| {
+                let (position, size) = (monitor.position(), monitor.size());
+                dock::Bounds {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                }
+            })
+            .collect();
+        let (size, position) = place::fit(saved, &monitors);
+        // The place first, for the size is then that of the monitor that
+        // the window is to be on.
+        if let Some((x, y)) = position {
+            window.set_outer_position(PhysicalPosition::new(x, y));
+        }
+        let wanted = PhysicalSize::new(size.0, size.1);
+        let granted = window
+            .request_inner_size(wanted)
+            .unwrap_or_else(|| window.inner_size());
+        if saved.maximised {
+            window.set_maximized(true);
+        }
+        self.frame.resize(granted.width, granted.height);
+        // What the file said is what the window is, until the system says
+        // otherwise.
+        self.place.note(Shape::Plain, size, position);
+        if saved.maximised {
+            self.place.note(Shape::Maximised, size, None);
+        }
+    }
+
+    /// The size and place of the window, and whether it fills the screen,
+    /// as they are to be kept for the next run. `None` for a docked window,
+    /// which is where its edge puts it, and before anything is known of it.
+    pub fn place(&self) -> Option<state::Window> {
+        match self.options.dock {
+            Some(_) => None,
+            None => self.place.window(),
+        }
+    }
+
+    /// The window has been moved, or resized: takes in what it now is.
+    pub fn moved(&mut self) {
+        self.track();
+    }
+
+    /// Asks the window what it is, for [`View::place`]. A window that is
+    /// minimised, or fills all of the screen, is not what it is when put
+    /// back.
+    fn track(&mut self) {
+        let window = self.window();
+        let size = window.inner_size();
+        let shape = if window.is_minimized() == Some(true) || window.fullscreen().is_some() {
+            Shape::Away
+        } else if window.is_maximized() {
+            Shape::Maximised
+        } else {
+            Shape::Plain
+        };
+        let position = window.outer_position().ok().map(|at| (at.x, at.y));
+        self.place.note(shape, (size.width, size.height), position);
     }
 
     /// Puts the window on the screen. Draw right after: until the first
@@ -353,6 +442,7 @@ impl View {
             self.frame.set_maximized(self.window().is_maximized());
             self.follow_pointer();
         }
+        self.track();
     }
 
     /// Tells the view the scale of the display the window is now on, which
