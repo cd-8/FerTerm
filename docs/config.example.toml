@@ -208,10 +208,27 @@ on_exit = "auto"
 # and is left out, and the others are read all the same. A profile whose
 # name another has, ignoring case, is left out.
 #
+# Profiles can also be made, changed and deleted from FerTerm itself, with
+# the commands new_profile, edit_profile, delete_profile and save_profile.
+# They write the [[profiles]] table into this file: a new profile after the
+# others, and a profile that is changed in the place of its table, which is
+# written again whole, so the comments that were in it go. A profile that is
+# deleted takes its table with it. The rest of the file, its comments, its
+# order and its blank lines, is left as it is. A file that cannot be changed
+# with certainty, as one that writes its profiles as profiles = [...] and not
+# as [[profiles]] tables, is left alone, and FerTerm says so, for the
+# profile to be written here by hand.
+#
 # [[profiles]]
 # What the profile is called, in the list and for `profile` above and
 # `--profile`: a string.
 # name = "WSL Ubuntu"
+# The group the profile is listed in, as "Work" or "Lab": a string. Profiles
+# of the same group are listed together, under its name. A profile of any
+# kind can have one, and without this key it is in no group. A group that is
+# empty or only blanks is warned of and left out, and the blanks around a
+# group are not part of it.
+# group = "Linux"
 # Whether the profile runs a program, makes a connection or opens a serial
 # port: one of "local", "ssh", "telnet" or "serial". Without this key it is
 # "local".
