@@ -43,11 +43,15 @@
 //!   program's state, and where a portable program keeps them.
 //! - `warning`: what a warning is and how it reads.
 
+mod chrome;
 mod document;
+pub mod edit;
+mod file;
 mod layout;
 mod path;
 mod profile;
 mod read;
+pub mod schemes;
 mod settings;
 mod warning;
 
@@ -55,6 +59,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+pub use file::{create_from_example, reload, write_color_scheme};
 pub use path::documents_dir;
 pub use path::{default_path, default_recordings_dir};
 pub use profile::{Kind, OnExit, Profile};
@@ -62,7 +67,8 @@ pub use profile::{Kind, OnExit, Profile};
 // there are none of yet.
 #[allow(unused_imports)]
 pub use path::state_dir;
-pub use settings::{Binding, Colors, Dock, Font, Rgb, Settings, Shell, Tabs};
+pub use schemes::Scheme;
+pub use settings::{Binding, Colors, Dock, Font, Resolved, Rgb, Settings, Shell, Tabs};
 pub use warning::Warning;
 
 /// The largest file that is read. A config file with every key set and a

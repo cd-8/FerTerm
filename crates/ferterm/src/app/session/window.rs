@@ -23,6 +23,10 @@ pub enum WindowRequest {
     /// Start the program again, to have a window of its own: the window is
     /// no more a part of the session than the window that is asked for is.
     NewWindow,
+    /// Open the config file in the user's editor, making it first if there
+    /// is none: where the file is, and what an editor is, are not the
+    /// session's to know.
+    OpenSettings,
 }
 
 impl Session {

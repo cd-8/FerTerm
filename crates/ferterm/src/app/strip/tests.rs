@@ -282,6 +282,60 @@ fn the_text_of_the_strip_is_in_its_fonts_at_every_scale() {
 }
 
 #[test]
+fn a_strip_in_new_colours_is_drawn_as_one_made_in_them() {
+    let other = Theme {
+        strip: Rgb(0x30, 0x60, 0x90),
+        strip_text: Rgb(0xE0, 0xE0, 0x20),
+        background: Rgb(0x10, 0x10, 0x10),
+        foreground: Rgb(0xF0, 0xF0, 0xF0),
+        close_hover: Rgb(0xFF, 0x00, 0xFF),
+        ..theme()
+    };
+    let (Some(mut changed), Some(mut made)) = (strip(), strip_in(1.0, &other)) else {
+        return;
+    };
+    for strip in [&mut changed, &mut made] {
+        strip.set_tabs(["one", "two"].map(TabLook::titled), 1);
+        strip.mark(Some((Button::Close, Look::Hover)));
+    }
+    draw(&mut changed, 600);
+    assert!(!changed.is_stale());
+    // The colours it has are no change.
+    changed.set_theme(1.0, &theme()).unwrap();
+    assert!(!changed.is_stale());
+
+    changed.set_theme(1.0, &other).unwrap();
+    assert!(changed.is_stale());
+    let after = draw(&mut changed, 600);
+    assert!(after.pixels == draw(&mut made, 600).pixels);
+    assert_eq!(after.pixels[0], pixel(other.strip));
+    assert!(!changed.is_stale());
+    changed.set_theme(1.0, &other).unwrap();
+    assert!(!changed.is_stale());
+}
+
+#[test]
+fn a_strip_in_new_fonts_is_drawn_as_one_made_in_them() {
+    let (Some(file), Some(mut changed)) = (font_file(), strip()) else {
+        return;
+    };
+    let fonts = Fonts::from_file(&file).unwrap();
+    let mut made = Strip::new(1.0, fonts.clone(), &theme()).unwrap();
+    for strip in [&mut changed, &mut made] {
+        strip.set_tabs([TabLook::titled("Sphinx of black quartz")], 0);
+    }
+    let before = draw(&mut changed, 600);
+    changed.set_fonts(1.0, fonts).unwrap();
+    assert!(changed.is_stale());
+    let after = draw(&mut changed, 600);
+    assert!(after.pixels == draw(&mut made, 600).pixels);
+    assert!(
+        after.pixels != before.pixels,
+        "the title is in the same font"
+    );
+}
+
+#[test]
 fn a_strip_without_tabs_is_bar_and_buttons() {
     let Some(mut strip) = strip() else { return };
     let drawing = draw(&mut strip, 1000);

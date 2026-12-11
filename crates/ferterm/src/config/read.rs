@@ -7,6 +7,7 @@ use std::thread;
 use super::document::{self, Entry, Item, Lines, Table, Value};
 use super::layout::{self, Keys, Takes};
 use super::profile::{self, Connection, Kind, Place, Profile};
+use super::schemes;
 use super::settings::{Binding, Rgb, Settings};
 use super::warning::{Warning, key_path, quoted};
 use crate::command::{Command, Mode};
@@ -33,31 +34,58 @@ const STACK_BYTES: usize = 64 * 1024 * 1024;
 /// of the file still applies. Only a text that is not TOML at all applies
 /// as a whole or not: it gives the defaults and one warning.
 pub(super) fn read(text: &str) -> (Settings, Vec<Warning>) {
-    // On a thread of its own for the sake of its stack, and waited for.
+    match read_whole(text) {
+        Ok(read) => read,
+        // A text that is not TOML at all applies as the defaults, with the
+        // warning that says so.
+        Err(warning) => (Settings::default(), vec![warning]),
+    }
+}
+
+/// Reads `text` as [`read`] does, but says whether the text could be read
+/// as a whole: only a text that is not TOML, or that could not be read for
+/// lack of a thread, cannot, and the warning that is the error says why.
+/// What a caller that already has settings makes of that is its own to
+/// decide, where [`read`] has none to fall back on.
+pub(super) fn read_whole(text: &str) -> Result<(Settings, Vec<Warning>), Warning> {
+    match on_a_big_stack(|| read_on_this_stack(text)) {
+        Ok(read) => read,
+        Err(problem) => Err(Warning {
+            line: None,
+            key: String::new(),
+            message: format!("{problem}; the defaults are used"),
+        }),
+    }
+}
+
+/// Does `work` on a thread of its own with the stack that a TOML text of any
+/// depth may take, and waits for it. The error says, for the user, why that
+/// could not be done.
+pub(super) fn on_a_big_stack<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, String> {
     let outcome = thread::scope(|scope| {
         thread::Builder::new()
             .stack_size(STACK_BYTES)
-            .spawn_scoped(scope, || read_on_this_stack(text))
-            .map(|reading| reading.join())
+            .spawn_scoped(scope, work)
+            .map(|working| working.join())
     });
-    let problem = match outcome {
-        Ok(Ok(read)) => return read,
+    match outcome {
+        Ok(Ok(done)) => Ok(done),
         // Only where a panic unwinds. Where it aborts, as in a release
         // build, there is nobody left to tell.
-        Ok(Err(_)) => "reading the file went wrong inside FerTerm, which is a bug".to_owned(),
-        Err(error) => format!("the file could not be read for lack of a thread ({error})"),
-    };
-    let warning = Warning {
-        line: None,
-        key: String::new(),
-        message: format!("{problem}; the defaults are used"),
-    };
-    (Settings::default(), vec![warning])
+        Ok(Err(_)) => Err("reading the file went wrong inside FerTerm, which is a bug".to_owned()),
+        Err(error) => Err(format!(
+            "the file could not be read for lack of a thread ({error})"
+        )),
+    }
 }
 
-/// Reads `text` as [`read`] does, on the stack of the calling thread.
-fn read_on_this_stack(text: &str) -> (Settings, Vec<Warning>) {
-    let document = document::parse(text);
+/// Reads `text` as [`read`] does, on the stack of the calling thread. The
+/// error is the warning for a text that is not TOML.
+fn read_on_this_stack(text: &str) -> Result<(Settings, Vec<Warning>), Warning> {
+    let document = match document::parse(text) {
+        Ok(root) => root,
+        Err(error) => return Err(not_toml(text, &error)),
+    };
     let mut reader = Reader {
         text,
         lines: Lines::of(text),
@@ -66,10 +94,7 @@ fn read_on_this_stack(text: &str) -> (Settings, Vec<Warning>) {
         unbound: Vec::new(),
         warnings: Vec::new(),
     };
-    match &document {
-        Ok(root) => reader.table(layout::ROOT, root),
-        Err(error) => reader.not_toml(error),
-    }
+    reader.table(layout::ROOT, &document);
     let Reader {
         mut settings,
         unbound: mut keys,
@@ -79,7 +104,27 @@ fn read_on_this_stack(text: &str) -> (Settings, Vec<Warning>) {
     // The removals first, then the bindings, each in the order of the file.
     keys.append(&mut settings.keys);
     settings.keys = keys;
-    (settings, warnings)
+    Ok((settings, warnings))
+}
+
+/// The warning for `text` not being TOML.
+fn not_toml(text: &str, error: &document::SyntaxError) -> Warning {
+    let (line, place) = match error.at {
+        Some(at) => {
+            let (line, column) = document::position(text, at);
+            (Some(line), format!(" at column {column}"))
+        }
+        None => (None, String::new()),
+    };
+    Warning {
+        line,
+        key: String::new(),
+        message: format!(
+            "not valid TOML{place}: {}; nothing in the file is applied until this is put \
+             right",
+            error.message
+        ),
+    }
 }
 
 struct Reader<'a> {
@@ -152,8 +197,15 @@ impl<'a> Reader<'a> {
                 set(&mut self.settings, place.ok_or(item)?);
             }
             (Takes::Color(place), Value::Text(text)) => {
-                *place(&mut self.settings.colors) = color(text).ok_or(item)?;
+                *place(&mut self.settings.colors) = Some(color(text).ok_or(item)?);
             }
+            (Takes::Scheme(set), Value::Text(name)) => match schemes::find(name) {
+                Some(scheme) => set(&mut self.settings, scheme),
+                None => {
+                    let message = self.unknown_scheme(name, item);
+                    self.warn(item.at.start, message);
+                }
+            },
             (Takes::Tint(set), Value::Text(text)) => {
                 set(&mut self.settings, color(text).ok_or(item)?);
             }
@@ -327,6 +379,28 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// What a warning says of a colour scheme that there is none of: that
+    /// the default is used, and which schemes the name may have been meant
+    /// for.
+    fn unknown_scheme(&self, name: &str, item: &Item) -> String {
+        let found = self.quote(item);
+        let fallback = schemes::DEFAULT.name;
+        let near = nearest_schemes(name);
+        match near.as_slice() {
+            [] => format!("unknown colour scheme {found}; \"{fallback}\" is used"),
+            [only] => format!(
+                "unknown colour scheme {found}; \"{fallback}\" is used; did you mean \"{only}\"?"
+            ),
+            [rest @ .., last] => {
+                let rest: Vec<String> = rest.iter().map(|name| format!("\"{name}\"")).collect();
+                format!(
+                    "unknown colour scheme {found}; \"{fallback}\" is used; did you mean {} or \"{last}\"?",
+                    rest.join(", ")
+                )
+            }
+        }
+    }
+
     /// Warns of a key that the table it is in does not have.
     fn unknown(&mut self, keys: Keys, entry: &Entry) {
         let what = match entry.item.value {
@@ -339,26 +413,6 @@ impl<'a> Reader<'a> {
             None => known(names),
         };
         self.warn(entry.key_at, format!("unknown {what}, ignored; {hint}"));
-    }
-
-    /// Warns that the text is not TOML.
-    fn not_toml(&mut self, error: &document::SyntaxError) {
-        let (line, place) = match error.at {
-            Some(at) => {
-                let (line, column) = document::position(self.text, at);
-                (Some(line), format!(" at column {column}"))
-            }
-            None => (None, String::new()),
-        };
-        self.warnings.push(Warning {
-            line,
-            key: String::new(),
-            message: format!(
-                "not valid TOML{place}: {}; nothing in the file is applied until this is \
-                 put right",
-                error.message
-            ),
-        });
     }
 
     /// Adds a warning about the key at `self.path`, on the line of the byte
@@ -470,6 +524,44 @@ fn nearest<'n>(word: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n s
         .filter(|(edits, name)| close(*edits, name))
         .min_by_key(|(edits, _)| *edits)
         .map(|(_, name)| name)
+}
+
+/// The most schemes a warning suggests for a name that is none's.
+const MOST_SUGGESTED: usize = 3;
+
+/// The names of the colour schemes that `word` may be a slip of or the
+/// start of, the nearest first, and at most [`MOST_SUGGESTED`] of them.
+/// Case does not count, and neither do the blanks that a name has between
+/// its words.
+pub(super) fn nearest_schemes(word: &str) -> Vec<&'static str> {
+    let simple = |name: &str| {
+        name.chars()
+            .filter(|letter| !letter.is_whitespace() && *letter != '-' && *letter != '_')
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let word = simple(word);
+    let mut found: Vec<(usize, &'static str)> = schemes::ALL
+        .iter()
+        .filter_map(|scheme| {
+            let name = simple(scheme.name);
+            let wrong = edits(&word, &name);
+            let slip = wrong * 3 <= name.len().max(word.len());
+            let start = !word.is_empty() && name.contains(&word);
+            // A name that holds the word is nearer than any slip of it.
+            match (start, slip) {
+                (true, _) => Some((0, scheme.name)),
+                (false, true) => Some((wrong + 1, scheme.name)),
+                (false, false) => None,
+            }
+        })
+        .collect();
+    found.sort_by_key(|(wrong, _)| *wrong);
+    found
+        .into_iter()
+        .take(MOST_SUGGESTED)
+        .map(|(_, name)| name)
+        .collect()
 }
 
 /// How many letters have to be added, dropped, replaced or swapped with

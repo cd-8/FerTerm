@@ -4,6 +4,7 @@
 //! Not yet run on a real machine.
 
 use std::io;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -33,6 +34,35 @@ pub fn launch(address: &str) -> io::Result<()> {
     // It is over in a moment, and has to be waited for to be gone for
     // good. Without a thread to do that on, it stays until this program
     // ends.
+    let reaper = thread::Builder::new().name("opener".into());
+    let _ = reaper.spawn(move || {
+        let _ = opener.wait();
+    });
+    Ok(())
+}
+
+/// Hands the config file at `path` to the desktop to open, if it is called
+/// `.toml`, which is the program's own file and is opened in whatever the
+/// user has chosen for such files. Any other file is not opened here: the
+/// opener runs or opens a file as its name suggests, and there is no plain
+/// editor that every desktop has. The error says so, for the user.
+///
+/// Returns once the opener has been started, as [`launch`] does.
+pub fn launch_file(path: &Path) -> io::Result<()> {
+    let is_toml = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"));
+    if !is_toml {
+        return Err(io::Error::other(
+            "only a file called .toml is opened for you: open the config file in your editor yourself",
+        ));
+    }
+    let mut opener = Command::new(OPENER)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     let reaper = thread::Builder::new().name("opener".into());
     let _ = reaper.spawn(move || {
         let _ = opener.wait();

@@ -75,6 +75,14 @@
 //! its own that sleeps until it is pressed and then wakes the event loop,
 //! which shows or hides the window.
 //!
+//! The config file is watched by a thread of its own in the same way. When
+//! the file has been saved, the event loop reads it again and applies what
+//! is different in it to the window that is open: the colours, the fonts,
+//! the key bindings, the window's own settings and the hotkey at once, and
+//! the shell and the scrollback to the panes that are opened from then on.
+//! What is wrong with the file is told as a notice, as it is at the start,
+//! and a file that cannot be used at all leaves everything as it is.
+//!
 //! ```text
 //! key press ─► keys::translate ─► Session::key_press ─► command, or the key to the
 //!                                                        focused pane: its shell's
@@ -85,6 +93,10 @@
 //! Session::due, by the clock ─────────┘   the panes in turns                    per frame
 //!
 //! the thread of the hotkey ─► Wake::Hotkey ─► the window is shown or hidden
+//!
+//! the thread of the watch ─► Wake::ConfigChanged ─► Setup::reload ─► the window, the
+//!                                                   session and the starter are
+//!                                                   given what is different
 //!
 //! Session::take_window_requests ─► the window is kept above others, fills the
 //!                                  screen, or another one is started
@@ -112,6 +124,7 @@ mod tabs;
 mod window;
 
 use std::ffi::OsString;
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -133,8 +146,10 @@ use self::session::{Session, WindowRequest};
 use self::setup::Setup;
 use self::window::{Request, View};
 use crate::command::Command;
+use crate::config::Scheme;
 use crate::hotkey;
 use crate::profiles::Profile;
+use crate::watch;
 
 /// How long shell output is applied before other events get their turn.
 const SLICE: Duration = Duration::from_millis(4);
@@ -163,6 +178,9 @@ enum Wake {
     /// From the thread of the global hotkey: it was pressed, and the window
     /// is to be shown or hidden.
     Hotkey,
+    /// From the thread that watches the config file: it was saved, and is
+    /// to be read again.
+    ConfigChanged,
 }
 
 /// Runs the program until its window is closed or its last pane closes.
@@ -234,11 +252,14 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         session,
         view,
         hotkey,
+        watcher,
         ..
     }) = app.ui
     {
-        // Not to be a hotkey that nothing answers while the shells end.
+        // Not to be a hotkey that nothing answers while the shells end, nor
+        // a watch that wakes an event loop that is gone.
         drop(hotkey);
+        drop(watcher);
         drop(view);
         gone &= session.close(CLOSE_TIMEOUT);
     }
@@ -437,6 +458,7 @@ impl ApplicationHandler<Wake> for App {
         match wake {
             Wake::Pane(pane) => ui.session.woken(pane),
             Wake::Hotkey => ui.hotkey_pressed(),
+            Wake::ConfigChanged => ui.config_changed(&mut self.setup, &mut self.starter),
         }
     }
 
@@ -448,7 +470,7 @@ impl ApplicationHandler<Wake> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(ui) = &mut self.ui {
-            ui.settle(event_loop);
+            ui.settle(event_loop, &mut self.setup);
         }
     }
 }
@@ -466,6 +488,13 @@ fn spawner(starter: Starter, first: Pane) -> Spawn {
         }
         None => starter.pane(id, size, source),
     })
+}
+
+/// What starts every pane that is opened from now on, as `spawner` does for
+/// the panes that are opened from the start on, but for the first one that
+/// has been taken by then.
+fn plain_spawner(starter: Starter) -> Spawn {
+    Box::new(move |id, size, source| starter.pane(id, size, source))
 }
 
 /// Registers the global hotkey that the settings of `setup` ask for, if they
@@ -534,6 +563,15 @@ struct Ui {
     /// The config file that this program was started with, which another
     /// window is started with too.
     config: Option<PathBuf>,
+    /// The colour scheme that the window is drawn in, which is the one the
+    /// session asks for as last looked at.
+    scheme: &'static Scheme,
+    /// The way to wake the event loop from another thread, for what is
+    /// started later.
+    proxy: Option<EventLoopProxy<Wake>>,
+    /// The watch on the config file, while there is one: there is not
+    /// where the file's folder is not there yet.
+    watcher: Option<watch::Watcher>,
 }
 
 impl Ui {
@@ -608,6 +646,7 @@ impl Ui {
         let recordings = Recordings::new(setup.recordings_dir());
         let alphabet = setup.hint_alphabet();
         let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
+        session.set_color_scheme(setup.scheme());
         session.set_profiles(setup.catalog());
         let hotkey = launch
             .proxy
@@ -641,7 +680,11 @@ impl Ui {
             hotkey,
             hide_on_focus_loss: setup.hide_on_focus_loss(),
             config: launch.config.clone(),
+            scheme: setup.scheme(),
+            proxy: launch.proxy.clone(),
+            watcher: None,
         };
+        ui.watch_config(setup);
         // The first picture is put in the window as it comes on the screen,
         // and not left for the system to ask for: until it is there, the
         // window has nothing of its own to show.
@@ -687,9 +730,8 @@ impl Ui {
                     // which is `WindowEvent::CursorMoved`'s to see to.
                     Some(Request::MoveTab(from, to)) => self.session.move_tab(from, to),
                     Some(Request::ChooseProfile) => self.session.execute(Command::ChooseProfile),
-                    // `open_settings` is the settings' to bring. Until it is
-                    // connected a click on the cog does nothing.
-                    Some(Request::OpenSettings) => {}
+                    // The cog is what `ctrl+,` is.
+                    Some(Request::OpenSettings) => self.session.execute(Command::OpenSettings),
                     // The tab is shown first: what is asked of it is what the
                     // commands ask of the tab on show.
                     Some(Request::RenameTab(tab)) => {
@@ -746,9 +788,15 @@ impl Ui {
     }
 
     /// Does what commands asked of the window since the last time.
-    fn do_window_requests(&mut self) {
+    fn do_window_requests(&mut self, setup: &Setup) {
         for request in self.session.take_window_requests() {
             match request {
+                WindowRequest::OpenSettings => match setup.open_file() {
+                    // The file and its folder are there now, if they were
+                    // not.
+                    Ok(()) => self.watch_config(setup),
+                    Err(said) => self.session.notify(vec![said]),
+                },
                 WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
                 WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
                 WindowRequest::NewWindow => {
@@ -759,6 +807,118 @@ impl Ui {
                     }
                 }
             }
+        }
+    }
+
+    /// Has the window drawn in the colour scheme that the session asks for:
+    /// the one in use, or the one that the list of schemes has selected for
+    /// as long as it is up. A scheme that the user has chosen from the list
+    /// is made the settings' own, and is written to the config file.
+    fn follow_color_scheme(&mut self, setup: &mut Setup) {
+        if let Some(kept) = self.session.take_kept_scheme() {
+            match setup.keep_scheme(kept) {
+                Ok(()) => self.watch_config(setup),
+                Err(said) => self.session.notify(vec![said]),
+            }
+        }
+        let wanted = self.session.color_scheme();
+        if !std::ptr::eq(wanted, self.scheme) {
+            self.view.set_theme(setup.theme_for(wanted));
+            self.scheme = wanted;
+        }
+    }
+
+    /// Has the config file watched, if it is not yet, so that it is read
+    /// again each time it is saved. A file whose folder is not there cannot
+    /// be: this is asked again where the folder may have been made. Where
+    /// there is no file, or no event loop to wake, there is nothing to
+    /// watch.
+    fn watch_config(&mut self, setup: &Setup) {
+        if self.watcher.is_some() {
+            return;
+        }
+        let (Some(file), Some(proxy)) = (setup.file(), self.proxy.clone()) else {
+            return;
+        };
+        let wake = move || {
+            // Fails only once the event loop is gone, when nobody is left
+            // to wake.
+            let _ = proxy.send_event(Wake::ConfigChanged);
+        };
+        match watch::watch(file, wake) {
+            Ok(watcher) => self.watcher = Some(watcher),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("ferterm: cannot watch the config file for changes: {error}"),
+        }
+    }
+
+    /// The config file was saved: reads it again and gives the window, the
+    /// session and `starter` what is different in it, and no more. What is
+    /// wrong with the file is told in a notice, as at the start.
+    fn config_changed(&mut self, setup: &mut Setup, starter: &mut Starter) {
+        let changes = setup.reload();
+        let mut told = Vec::new();
+        if changes.colors {
+            self.session.set_color_scheme(setup.scheme());
+            // The scheme that is shown is the one in use, or the one that
+            // the list has selected while it is up: either is drawn with
+            // the colours of the file that were set in place of its own.
+            let shown = self.session.color_scheme();
+            self.view.set_theme(setup.theme_for(shown));
+            self.scheme = shown;
+        }
+        if changes.fonts {
+            match setup.fonts() {
+                Ok(fonts) => self.view.set_fonts(fonts),
+                Err(said) => told.push(said),
+            }
+        }
+        if changes.font_size {
+            self.session.set_usual_font_px(setup.font_px());
+        }
+        // Asked for whether or not they changed: what is wrong with the
+        // bindings is told at each save.
+        let keymap = setup.keymap();
+        if changes.keys {
+            self.session.set_keymap(keymap);
+        }
+        if changes.hint_alphabet {
+            self.session.set_hint_alphabet(setup.hint_alphabet());
+        }
+        if changes.recordings {
+            let recordings = Recordings::new(setup.recordings_dir());
+            self.session.set_recordings(recordings);
+        }
+        if changes.window {
+            self.view.set_options(setup.window_options());
+            self.hide_on_focus_loss = setup.hide_on_focus_loss();
+        }
+        if changes.hotkey {
+            // The old one goes first, since the new one may be the same key
+            // with another modifier or the same key held by this listener.
+            self.hotkey = None;
+            let proxy = self.proxy.as_ref();
+            self.hotkey = proxy.and_then(|proxy| listen_for_hotkey(setup, proxy));
+        }
+        if changes.shell || changes.scrollback {
+            if changes.shell {
+                // The profile first, which is worked out from the catalog
+                // that the session is then given.
+                starter.profile = setup.profile();
+                self.session.set_profiles(setup.catalog());
+            }
+            if changes.scrollback {
+                starter.scrollback = setup.scrollback();
+            }
+            self.session.set_spawn(plain_spawner(starter.clone()));
+        }
+        let mut problems = setup.problems();
+        problems.append(&mut told);
+        for line in &problems {
+            eprintln!("ferterm: {line}");
+        }
+        if !problems.is_empty() {
+            self.session.notify(problems);
         }
     }
 
@@ -796,7 +956,7 @@ impl Ui {
     /// it arrives. However much is queued, and in however many panes, the
     /// key presses that came in meanwhile are handled between two slices,
     /// so Ctrl+C is never stuck behind the flood it is meant to stop.
-    fn settle(&mut self, event_loop: &ActiveEventLoop) {
+    fn settle(&mut self, event_loop: &ActiveEventLoop, setup: &mut Setup) {
         self.apply_output();
         if self.session.is_over() {
             self.view.hide();
@@ -806,7 +966,8 @@ impl Ui {
 
         // The window follows the session: its font size, which changes the
         // grid, its title, its tabs and its mode.
-        self.do_window_requests();
+        self.do_window_requests(setup);
+        self.follow_color_scheme(setup);
         self.view.set_font_px(self.session.font_px());
         self.fit_panes();
         self.view.set_title(self.session.title());
@@ -988,6 +1149,39 @@ mod tests {
             assert_eq!(lines_held(&pane), 4 + 3, "{id:?}");
             close(pane);
         }
+    }
+
+    #[test]
+    fn a_plain_spawner_starts_each_pane_as_its_starter_does_now() {
+        let (mut starter, _) = starter(shell("cmd.exe", &[]));
+        starter.scrollback = 3;
+        let size = Size::new(40, 4);
+        let mut spawn = plain_spawner(starter.clone());
+        let mut pane = spawn(PaneId(5), size, Source::Shell).unwrap();
+        assert_eq!(pane.id(), PaneId(5));
+        pane.terminal_mut().advance(&b"line\r\n".repeat(50));
+        assert_eq!(lines_held(&pane), 4 + 3);
+        close(pane);
+
+        // Another starter is another spawner, which has what that has.
+        starter.scrollback = 6;
+        let mut spawn = plain_spawner(starter.clone());
+        let mut pane = spawn(PaneId(6), size, Source::Shell).unwrap();
+        pane.terminal_mut().advance(&b"line\r\n".repeat(50));
+        assert_eq!(lines_held(&pane), 4 + 6);
+        close(pane);
+
+        // And a shell that cannot be started is told, for the user.
+        starter.profile = setup::profile_of(
+            shell("ferterm-no-such-program.exe", &[]),
+            profiles::OnExit::Auto,
+        );
+        let mut spawn = plain_spawner(starter);
+        let said = spawn(PaneId(7), size, Source::Shell).err().unwrap();
+        assert!(
+            said.starts_with("cannot start ferterm-no-such-program.exe"),
+            "{said}"
+        );
     }
 
     #[test]

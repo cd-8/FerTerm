@@ -132,6 +132,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // has no keys: it is wanted once, and the palette has it.
     (ANY,    "f11",              "toggle_fullscreen"),
     (ANY,    "ctrl+shift+n",     "new_window"),
+    // The settings, on the chord that editors and browsers have for them.
+    // A comma is nothing to a shell, so the keys take nothing from it.
+    (ANY,    "ctrl+,",           "open_settings"),
 
     // Modes.
     (NORMAL, "i",                "enter_insert"),
@@ -219,6 +222,7 @@ pub(super) const PALETTE_ONLY: &[&str] = &[
     "toggle_always_on_top",
     "equalize_panes",
     "restart_pane",
+    "choose_color_scheme",
     "set_tab_color",
     "toggle_last_tab",
     "close_other_tabs",
@@ -383,6 +387,7 @@ mod tests {
     const WINDOW: &[(&str, Command)] = &[
         ("f11", Command::ToggleFullscreen),
         ("ctrl+shift+n", Command::NewWindow),
+        ("ctrl+,", Command::OpenSettings),
     ];
 
     /// Types a key sequence and returns the outcome of its last press, having
@@ -521,6 +526,7 @@ mod tests {
             ),
             (KeyPress::new(Key::F(11), Mods::empty()), WINDOW[0].1),
             (KeyPress::new(Key::Char('N'), ctrl_shift), WINDOW[1].1),
+            (KeyPress::new(Key::Char(','), Mods::CTRL), WINDOW[2].1),
             (
                 KeyPress::new(Key::Char('R'), ctrl_shift),
                 Command::ToggleRecording,
@@ -640,7 +646,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 56);
+        assert_eq!(taken.len(), 57);
 
         let named = [
             Key::Enter,
@@ -682,7 +688,7 @@ mod tests {
         // is kept (space and Enter, F11 which Shift does not change, and the
         // Tab and page keys of the tabs, and the keys that scroll, which
         // all have their Shift as a part of the chord).
-        assert_eq!(commands, 43 * 2 + 3 + 4 + 6);
+        assert_eq!(commands, 44 * 2 + 3 + 4 + 6);
     }
 
     #[test]

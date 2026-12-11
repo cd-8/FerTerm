@@ -7,6 +7,7 @@ use ferterm_core::Size;
 use super::*;
 use crate::command::{Direction, Motion};
 use crate::config::layout::tests::every_key;
+use crate::config::schemes;
 use crate::config::settings::{Colors, Dock, Font, Shell, Tabs, Window};
 
 /// The settings of a text that must read without a warning.
@@ -106,6 +107,7 @@ show_index = false
 close_button = false
 
 [colors]
+scheme = "dracula"
 foreground = "#010203"
 background = "#040506"
 cursor = "#070809"
@@ -180,19 +182,20 @@ fn every_key_is_applied() {
             close_button: false,
         },
         colors: Colors {
-            foreground: [1, 2, 3],
-            background: [4, 5, 6],
-            cursor: [7, 8, 9],
-            ansi: std::array::from_fn(|index| [0, 0, index as u8 + 1]),
-            selection: [10, 11, 12],
-            search_match: [13, 14, 15],
-            current_match: [16, 17, 18],
-            hint: [34, 35, 36],
-            strip: [19, 20, 21],
-            strip_text: [22, 23, 24],
-            close_hover: [25, 26, 27],
-            separator: [28, 29, 30],
-            accent: [31, 32, 33],
+            scheme: schemes::find("Dracula").unwrap(),
+            foreground: Some([1, 2, 3]),
+            background: Some([4, 5, 6]),
+            cursor: Some([7, 8, 9]),
+            ansi: std::array::from_fn(|index| Some([0, 0, index as u8 + 1])),
+            selection: Some([10, 11, 12]),
+            search_match: Some([13, 14, 15]),
+            current_match: Some([16, 17, 18]),
+            hint: Some([34, 35, 36]),
+            strip: Some([19, 20, 21]),
+            strip_text: Some([22, 23, 24]),
+            close_hover: Some([25, 26, 27]),
+            separator: Some([28, 29, 30]),
+            accent: Some([31, 32, 33]),
         },
         keys: vec![
             binding(Mode::Normal, "Z Z", None),
@@ -236,7 +239,7 @@ fn a_setting_changes_nothing_but_itself() {
 
     let read = settings("[colors.ansi]\nblue = \"#0000FF\"\n");
     let mut expected = Settings::default();
-    expected.colors.ansi[4] = [0, 0, 255];
+    expected.colors.ansi[4] = Some([0, 0, 255]);
     assert_eq!(read, expected);
 }
 
@@ -339,7 +342,7 @@ fn a_table_can_be_written_in_any_way_toml_has() {
     for text in [dotted, inline, quoted, split] {
         let read = settings(text);
         assert_eq!(read.font.size, 20.0, "{text}");
-        assert_eq!(read.colors.ansi[1], [255, 0, 0], "{text}");
+        assert_eq!(read.colors.ansi[1], Some([255, 0, 0]), "{text}");
     }
     let inline_keys = "[keys]\nnormal = { \"g x\" = \"quit\" }\n";
     assert_eq!(
@@ -614,7 +617,7 @@ fn a_colour_is_six_hexadecimal_digits_after_a_hash() {
         ("#102030", [0x10, 0x20, 0x30]),
     ] {
         let read = settings(&format!("[colors]\ncursor = \"{written}\"\n"));
-        assert_eq!(read.colors.cursor, rgb, "{written}");
+        assert_eq!(read.colors.cursor, Some(rgb), "{written}");
         assert_eq!(color(written), Some(rgb));
     }
     for written in [
@@ -646,6 +649,132 @@ fn a_colour_is_six_hexadecimal_digits_after_a_hash() {
             )
         );
     }
+}
+
+// --- Colour schemes ---
+
+#[test]
+fn a_file_that_names_no_scheme_has_tabbys() {
+    assert_eq!(
+        settings("[colors]\ncursor = \"#FFFFFF\"\n")
+            .colors
+            .scheme
+            .name,
+        "Tabby Default"
+    );
+    assert_eq!(settings("").colors.scheme.name, "Tabby Default");
+}
+
+#[test]
+fn a_scheme_is_named_in_whichever_case() {
+    for written in ["Nord", "nord", "NORD", "nOrD"] {
+        let read = settings(&format!("[colors]\nscheme = \"{written}\"\n"));
+        assert!(
+            std::ptr::eq(read.colors.scheme, schemes::find("Nord").unwrap()),
+            "{written}"
+        );
+        // The scheme alone sets no colour of its own.
+        assert_eq!(read.colors, Colors::of(read.colors.scheme));
+    }
+}
+
+#[test]
+fn a_scheme_can_be_named_where_a_table_can_be_written_in_any_way() {
+    for text in [
+        "colors.scheme = \"Nord\"\n",
+        "colors = { scheme = \"Nord\" }\n",
+        "[\"colors\"]\n'scheme' = 'Nord'\n",
+    ] {
+        assert_eq!(settings(text).colors.scheme.name, "Nord", "{text}");
+    }
+}
+
+#[test]
+fn a_colour_that_is_set_stays_set_wherever_the_scheme_is_named() {
+    let before = settings("[colors]\nscheme = \"Nord\"\ncursor = \"#123456\"\n");
+    let after = settings("[colors]\ncursor = \"#123456\"\nscheme = \"Nord\"\n");
+    assert_eq!(before, after);
+    assert_eq!(before.colors.scheme.name, "Nord");
+    assert_eq!(before.colors.cursor, Some([0x12, 0x34, 0x56]));
+    // And what is not set is not.
+    assert_eq!(before.colors.background, None);
+    assert_eq!(before.colors.ansi, [None; 16]);
+}
+
+#[test]
+fn a_scheme_that_there_is_none_of_is_a_warning_and_leaves_tabbys() {
+    let (read, found) = read("[colors]\nscheme = \"Tabbi Default\"\ncursor = \"#FFFFFF\"\n");
+    assert_eq!(read.colors.scheme.name, "Tabby Default");
+    // The rest of the file still applies.
+    assert_eq!(read.colors.cursor, Some([255, 255, 255]));
+    assert_eq!(
+        lines(&found),
+        [
+            "line 2: colors.scheme: unknown colour scheme \"Tabbi Default\"; \"Tabby Default\" \
+             is used; did you mean \"Tabby Default\"?"
+        ]
+    );
+}
+
+#[test]
+fn the_warning_for_a_scheme_that_is_none_suggests_the_names_that_are_near() {
+    let suggestion = |word: &str| {
+        let found = warnings(&format!("[colors]\nscheme = \"{word}\"\n"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].clone()
+    };
+    // A slip.
+    assert!(suggestion("Draculla").ends_with("did you mean \"Dracula\"?"));
+    // A word that begins or is in a name, which is how people look for one.
+    assert!(suggestion("gruvbox").ends_with("did you mean \"Gruvbox Dark\" or \"Gruvbox Light\"?"));
+    // Blanks and case are not what is different.
+    assert!(suggestion("solarizeddark").ends_with("did you mean \"Solarized Dark\"?"));
+    assert!(suggestion("catppuccin").contains("\"Catppuccin Latte\""));
+    // At most three, however many there are.
+    let many = suggestion("dark");
+    assert!(
+        many.ends_with("\", \"Everforest Dark Hard\" or \"GitHub Dark Default\"?"),
+        "{many}"
+    );
+    assert_eq!(many.matches(" or ").count(), 1, "{many}");
+    // Nothing that is near, nothing to suggest.
+    assert_eq!(
+        suggestion("zzzzzzzzzzzz"),
+        "line 2: colors.scheme: unknown colour scheme \"zzzzzzzzzzzz\"; \"Tabby Default\" is used"
+    );
+    assert_eq!(
+        suggestion(""),
+        "line 2: colors.scheme: unknown colour scheme \"\"; \"Tabby Default\" is used"
+    );
+}
+
+#[test]
+fn the_names_a_warning_suggests_are_names_of_schemes() {
+    for word in [
+        "Draculla", "gruvbox", "dark", "light", "tokyo", "nordd", "github", "mocha",
+    ] {
+        let near = nearest_schemes(word);
+        assert!(near.len() <= 3, "{word}: {near:?}");
+        for name in &near {
+            assert!(schemes::find(name).is_some(), "{word}: {name}");
+        }
+    }
+    assert_eq!(nearest_schemes("mocha"), ["Catppuccin Mocha"]);
+    assert_eq!(nearest_schemes("zzzzzzzzzzzz"), [] as [&str; 0]);
+}
+
+#[test]
+fn a_scheme_that_is_not_a_name_is_a_value_that_is_not_what_the_key_takes() {
+    assert_eq!(
+        refused("[colors]\nscheme = 3\n"),
+        "line 2: colors.scheme: expected the name of a colour scheme, found 3; the default \
+         is used"
+    );
+    assert_eq!(
+        refused("[colors]\nscheme = [\"Nord\"]\n"),
+        "line 2: colors.scheme: expected the name of a colour scheme, found an array; the \
+         default is used"
+    );
 }
 
 // --- Warnings ---
@@ -771,8 +900,8 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
     assert_eq!(
         warnings("[colors.dim]\nred = \"#800000\"\n"),
         [
-            "line 1: colors.dim: unknown table, ignored; the known ones here are foreground, \
-          background, cursor, selection, search_match, current_match, hint, strip, \
+            "line 1: colors.dim: unknown table, ignored; the known ones here are scheme, \
+          foreground, background, cursor, selection, search_match, current_match, hint, strip, \
           strip_text, close_hover, separator, accent and ansi"
         ]
     );
@@ -932,7 +1061,7 @@ fn one_bad_key_among_good_ones_is_the_only_one_not_applied() {
     let mut expected = Settings::default();
     expected.font.family = Some("Consolas".to_owned());
     expected.grid = Size::new(120, 40);
-    expected.colors.cursor = [0, 255, 0];
+    expected.colors.cursor = Some([0, 255, 0]);
     expected.keys = vec![binding(Mode::Normal, "g x", Some(Command::Quit))];
     assert_eq!(read, expected);
 }

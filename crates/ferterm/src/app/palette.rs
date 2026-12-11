@@ -317,6 +317,18 @@ impl Palette {
         self.follow();
     }
 
+    /// Selects the entry that stands at `place` among those the palette
+    /// was made of, if the list has it, and puts it on show. This is for
+    /// a list that is opened at the entry that is in use, as the entries
+    /// are listed in the order they were given in until something is
+    /// typed. Does nothing if the entry is not listed.
+    pub fn select_entry(&mut self, place: usize) {
+        if let Some(listed) = self.listed.iter().position(|listed| listed.entry == place) {
+            self.selected = listed;
+            self.follow();
+        }
+    }
+
     /// Sets how many rows of the list are on show, for when the window has
     /// another size. The selected entry stays selected and on show.
     pub fn set_height(&mut self, height: usize) {

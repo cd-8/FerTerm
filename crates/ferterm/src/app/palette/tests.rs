@@ -829,6 +829,42 @@ fn whatever_is_typed_and_wherever_the_selection_goes_the_palette_is_sound() {
     assert!(emptied > 0 && emptied < 6000, "{emptied}");
 }
 
+#[test]
+fn an_entry_can_be_selected_by_its_place_and_is_then_on_show() {
+    let mut palette = Palette::new(
+        ["a", "b", "c", "d", "e", "f"]
+            .map(|name| entry(name, "some entry"))
+            .to_vec(),
+        3,
+    );
+    assert_eq!(palette.chosen(), Some(0));
+    palette.select_entry(4);
+    assert_eq!(palette.chosen(), Some(4));
+    assert_eq!(names(&palette), ["c", "d", "e"]);
+    // The selection goes on from there.
+    palette.select(Step::Down);
+    assert_eq!(palette.chosen(), Some(5));
+    palette.select_entry(0);
+    assert_eq!(names(&palette), ["a", "b", "c"]);
+    assert_eq!(palette.chosen(), Some(0));
+}
+
+#[test]
+fn an_entry_that_is_not_there_or_not_listed_leaves_the_selection_where_it_is() {
+    let entries = ["alpha", "beta", "gamma"]
+        .map(|name| entry(name, "x"))
+        .to_vec();
+    let mut palette = Palette::new(entries, 3);
+    palette.select_entry(1);
+    palette.select_entry(7);
+    assert_eq!(palette.chosen(), Some(1));
+    // `beta` is not found for what is typed.
+    palette.type_text("gam");
+    assert_eq!(palette.chosen(), Some(2));
+    palette.select_entry(1);
+    assert_eq!(palette.chosen(), Some(2));
+}
+
 // The entries of a tab.
 
 #[test]

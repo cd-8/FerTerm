@@ -246,6 +246,29 @@ impl Strip {
         Ok(())
     }
 
+    /// Changes the colours the strip is drawn in, on a display of the given
+    /// scale, which is the scale it was last given. On an error the strip
+    /// stays as it was.
+    pub fn set_theme(&mut self, scale: f64, theme: &Theme) -> io::Result<()> {
+        if *theme == self.theme {
+            return Ok(());
+        }
+        self.text = text_renderer(scale, &self.fonts, theme)?;
+        self.theme = theme.clone();
+        self.stale = true;
+        Ok(())
+    }
+
+    /// Changes the fonts the strip's text is in, on a display of the given
+    /// scale, which is the scale it was last given. On an error the strip
+    /// stays as it was.
+    pub fn set_fonts(&mut self, scale: f64, fonts: Fonts) -> io::Result<()> {
+        self.text = text_renderer(scale, &fonts, &self.theme)?;
+        self.fonts = fonts;
+        self.stale = true;
+        Ok(())
+    }
+
     /// The sizes of the strip at its scale.
     pub fn metrics(&self) -> Metrics {
         self.metrics
