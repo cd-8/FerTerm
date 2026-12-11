@@ -55,6 +55,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+pub use path::documents_dir;
 pub use path::{default_path, default_recordings_dir};
 pub use profile::{Kind, OnExit, Profile};
 // For the parts of the program that remember something between runs, which
