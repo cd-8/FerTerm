@@ -119,6 +119,7 @@ mod normal;
 mod palette;
 mod pane;
 mod panes;
+mod paste;
 mod recordings;
 mod session;
 mod setup;
@@ -651,6 +652,8 @@ impl Ui {
         let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
         session.set_color_scheme(setup.scheme());
         session.set_profiles(setup.catalog());
+        let (bell, cursor, paste) = setup.signals();
+        session.set_signals(bell, cursor, paste);
         let hotkey = launch
             .proxy
             .as_ref()
@@ -802,6 +805,7 @@ impl Ui {
                 },
                 WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
                 WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
+                WindowRequest::Attention => self.view.request_attention(),
                 WindowRequest::NewWindow => {
                     let started = window::relaunch::start(self.config.as_deref());
                     if let Err(error) = started {
@@ -903,6 +907,10 @@ impl Ui {
             let proxy = self.proxy.as_ref();
             self.hotkey = proxy.and_then(|proxy| listen_for_hotkey(setup, proxy));
         }
+        if changes.signals {
+            let (bell, cursor, paste) = setup.signals();
+            self.session.set_signals(bell, cursor, paste);
+        }
         if changes.shell || changes.scrollback {
             if changes.shell {
                 // The profile first, which is worked out from the catalog
@@ -960,6 +968,10 @@ impl Ui {
     /// key presses that came in meanwhile are handled between two slices,
     /// so Ctrl+C is never stuck behind the flood it is meant to stop.
     fn settle(&mut self, event_loop: &ActiveEventLoop, setup: &mut Setup) {
+        // The session is told the time and whether the window has the
+        // keyboard before it applies output: what a bell or a notification
+        // comes to depends on both.
+        self.session.tick(Instant::now(), self.active);
         self.apply_output();
         if self.session.is_over() {
             self.view.hide();

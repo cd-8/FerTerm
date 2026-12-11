@@ -127,7 +127,10 @@ fn the_keys_of_several_modes_are_listed_once_each() {
     assert_eq!(keys_of(Command::Move(Motion::Down)), ["j", "down"]);
     // In the order of the modes given.
     assert_eq!(keys_of(Command::Copy), ["ctrl+shift+c"]);
-    assert_eq!(keys_of(Command::Paste), ["ctrl+shift+v", "p"]);
+    assert_eq!(
+        keys_of(Command::Paste),
+        ["ctrl+shift+v", "shift+insert", "p"]
+    );
     assert_eq!(
         keys_of(Command::EnterMode(Mode::Normal)),
         ["ctrl+shift+space", "v", "esc"]
@@ -311,8 +314,8 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
     // `tab` is a word of twenty-four names. Its letters are also, in their
-    // order, in what twelve other commands do: as a word in the first six of
-    // them, the one with the shorter name first, and further and further
+    // order, in what fourteen other commands do: as a word in the first eight
+    // of them, the one with the shorter name first, and further and further
     // apart in the rest, down to the `t` of `List`, the `a` of `command`
     // and the `b` of `by`.
     assert_eq!(
@@ -348,6 +351,8 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "choose_profile",
             "toggle_pane_zoom",
             "toggle_broadcast",
+            "toggle_notify_when_done",
+            "toggle_notify_on_activity",
             "split_up",
             "focus_pane_up",
             "split_down",

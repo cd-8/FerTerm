@@ -2,7 +2,7 @@
 //! mode, the command palette, the lists of recordings to play, of profiles
 //! to open a tab with, of colours for a tab and of what can be done to one,
 //! which are the palette with other entries, and the line that asks for the
-//! name of a tab.
+//! name of a tab, and the question that is answered yes or no.
 //!
 //! Each is put up over the pane with the focus by a command, takes every
 //! key for itself while it is up, and is gone again after a few presses,
@@ -31,12 +31,15 @@
 //! - `choosing`: the keys of the palette, and how its list is laid out in
 //!   the cells of a pane, whatever the list is of.
 //! - `asking`: a line of text to answer, and what the answer comes to.
+//! - `confirming`: a question that is answered yes with Enter and no with
+//!   Escape.
 //!
 //! What there is to pick, and which entries are listed for what is typed,
 //! is the knowledge of the models, `hints` and `palette`.
 
 mod asking;
 mod choosing;
+mod confirming;
 mod hinting;
 
 use std::path::PathBuf;
@@ -45,6 +48,7 @@ use ferterm_core::{Key, Mods, Terminal};
 
 pub use self::asking::Asking;
 pub use self::choosing::Choosing;
+pub use self::confirming::Confirming;
 pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
@@ -120,4 +124,7 @@ pub enum Outcome {
     /// Take the modal down and then give the tab on show this colour, or
     /// none.
     TabColor(Option<Rgb>),
+    /// Take the modal down and then paste this text, as it is, to the pane
+    /// with the focus: the user was asked and said yes.
+    Paste(String),
 }

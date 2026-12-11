@@ -255,11 +255,11 @@ fn the_menu_of_a_tab_lists_what_can_be_done_to_it_and_a_choice_has_it_done() {
             "Move left",
             "Move right",
             "Duplicate tab",
+            "[ ] Notify on activity",
+            "[ ] Notify when done",
             "Split right",
             "Split down",
             "Split left",
-            "Split up",
-            "Close tab",
         ]
     );
     press(&mut session, "end");

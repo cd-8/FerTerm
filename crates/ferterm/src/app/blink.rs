@@ -57,7 +57,7 @@ impl Blink {
     /// and always once the cycles have gone on for [`IDLE`].
     pub fn is_lit(&self, now: Instant) -> bool {
         let elapsed = now.saturating_duration_since(self.since);
-        elapsed >= IDLE || (elapsed.as_millis() / HALF.as_millis()) % 2 == 0
+        elapsed >= IDLE || (elapsed.as_millis() / HALF.as_millis()).is_multiple_of(2)
     }
 
     /// When the cursor next changes from shown to hidden or back, after

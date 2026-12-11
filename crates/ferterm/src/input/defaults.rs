@@ -26,6 +26,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (INSERT, "ctrl+shift+space", "enter_normal"),
     (INSERT, "ctrl+shift+c",     "copy"),
     (INSERT, "ctrl+shift+v",     "paste"),
+    // The chord that Windows had for it long before the other, and that
+    // other terminals take too.
+    (INSERT, "shift+insert",     "paste"),
     // Hints: the `f` that they have in normal mode, and `o` for opening.
     (INSERT, "ctrl+shift+f",     "hint_copy"),
     (INSERT, "ctrl+shift+o",     "hint_open"),
@@ -200,6 +203,8 @@ pub(super) const PALETTE_ONLY: &[&str] = &[
     "equalize_panes",
     "restart_pane",
     "choose_color_scheme",
+    "toggle_notify_on_activity",
+    "toggle_notify_when_done",
     "set_tab_color",
     "toggle_last_tab",
     "close_other_tabs",
@@ -553,6 +558,7 @@ mod tests {
             ("ctrl+shift+space", TO_NORMAL),
             ("ctrl+shift+c", Command::Copy),
             ("ctrl+shift+v", Command::Paste),
+            ("shift+insert", Command::Paste),
             ("ctrl+shift+f", HINT_COPY),
             ("ctrl+shift+o", HINT_OPEN),
             ("ctrl+shift+r", Command::ToggleRecording),
@@ -569,7 +575,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 49);
+        assert_eq!(taken.len(), 50);
 
         let named = [
             Key::Enter,
@@ -608,9 +614,9 @@ mod tests {
         }
         // Each chord is met once per state of Shift where Shift is dropped
         // (the letters, the brackets, `=`, `-`, the digits) and once where it
-        // is kept (space and Enter, F11 which Shift does not change, and the
-        // Tab and page keys of the tabs).
-        assert_eq!(commands, 42 * 2 + 3 + 4);
+        // is kept (space and Enter, F11 which Shift does not change, the
+        // Tab and page keys of the tabs, and Insert).
+        assert_eq!(commands, 42 * 2 + 3 + 4 + 1);
     }
 
     #[test]
