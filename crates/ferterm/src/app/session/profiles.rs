@@ -28,6 +28,7 @@
 
 use super::super::modal::Choosing;
 use super::super::panes::Source;
+use super::super::setup;
 use super::super::tabs::Tabs;
 use super::Session;
 use crate::command::Direction;
@@ -40,6 +41,36 @@ impl Session {
     /// been given any lists none, and offers only a place to connect to.
     pub fn set_profiles(&mut self, catalog: Catalog) {
         self.catalog = catalog;
+        self.restyle_panes();
+    }
+
+    /// Has every pane that was started from a profile of the config file
+    /// follow what the file says of that profile now, as far as how the
+    /// pane looks goes: the colour scheme it is drawn in, and whether its
+    /// tab shows the title that its program sets. The profile is found by
+    /// its name, and a pane whose profile is not in the file, or not any
+    /// more, is left as it is.
+    ///
+    /// Only what the file says of a profile is looked at, which is a few
+    /// comparisons for each pane. The colours of a scheme are worked out for
+    /// a pane whose scheme has changed, and for no other.
+    fn restyle_panes(&mut self) {
+        let mut restyled = false;
+        for pane in self.panes.iter_mut() {
+            let Some(started) = pane.profile() else {
+                continue;
+            };
+            let Some(now) = self.catalog.own(&started.name) else {
+                continue;
+            };
+            let theme = if now.color_scheme == started.color_scheme {
+                pane.theme().cloned()
+            } else {
+                setup::profile_theme(now)
+            };
+            restyled |= pane.restyle(now, theme);
+        }
+        self.titles_stale |= restyled;
     }
 
     /// Lists the profiles there are over the pane with the focus, for the

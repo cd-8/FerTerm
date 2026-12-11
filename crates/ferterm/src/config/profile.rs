@@ -107,6 +107,9 @@ pub struct Profile {
     pub tab_color: Option<Rgb>,
     /// The colour scheme of its panes, by name.
     pub color_scheme: Option<String>,
+    /// Whether the tab of its pane shows the title that the program sets.
+    /// `None` is the usual, which is that it does.
+    pub dynamic_title: Option<bool>,
     /// What becomes of its pane when the program has ended. `None` is what
     /// `[shell]` says.
     pub on_exit: Option<OnExit>,
@@ -276,6 +279,10 @@ pub(super) const PROFILE: Keys = &[
         Takes::Text(|s, name| s.row().color_scheme = given(name)),
     ),
     (
+        "dynamic_title",
+        Takes::Flag(|s, on| s.row().dynamic_title = Some(on)),
+    ),
+    (
         "on_exit",
         Takes::Choice(OnExit::WORDS, |s, word| {
             s.row().on_exit = Some(OnExit::ALL[word]);
@@ -438,6 +445,7 @@ mod tests {
                 "env",
                 "tab_color",
                 "color_scheme",
+                "dynamic_title",
                 "on_exit",
                 "host",
                 "port",
@@ -483,7 +491,14 @@ mod tests {
             );
         }
         // The keys of every kind are not among them.
-        for name in ["name", "type", "tab_color", "color_scheme", "on_exit"] {
+        for name in [
+            "name",
+            "type",
+            "tab_color",
+            "color_scheme",
+            "dynamic_title",
+            "on_exit",
+        ] {
             assert_eq!(kinds_with(name), None, "{name}");
         }
     }

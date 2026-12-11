@@ -10,7 +10,9 @@ use std::thread;
 
 use super::modal::{nothing_is_up, patches};
 use super::*;
+use crate::app::setup::scheme_theme;
 use crate::profiles::{Catalog, OnExit, Profile, Run, Serial, Ssh};
+use crate::render::Theme;
 
 /// A profile for `cmd.exe` with these arguments.
 fn cmd(name: &str, args: &[&str]) -> Profile {
@@ -686,5 +688,157 @@ fn what_the_pane_has_to_say_about_a_start_that_failed_is_shown_as_a_notice() {
     assert!(told.contains("ferterm-no-such-program.exe"), "{told}");
     assert!(says(&session, &line));
     assert_eq!(tabs(&mut session), 2);
+    close(session);
+}
+
+// What a change to the profiles of the file does to the panes that are open.
+
+/// The profiles of `catalog()`, but that "Loud" says it is drawn in
+/// `scheme` and whether its tab shows the title that the program sets.
+fn catalog_with(scheme: Option<&str>, dynamic_title: bool) -> Catalog {
+    let loud = Profile {
+        color_scheme: scheme.map(str::to_owned),
+        dynamic_title,
+        ..cmd("Loud", &["/d", "/k", "echo", "loud-start"])
+    };
+    let own = vec![cmd("Quiet", &["/d", "/k", "echo", "quiet-start"]), loud];
+    Catalog::new(own, None, OnExit::Auto)
+}
+
+/// What each open pane is drawn in, by the name of its profile: those of the
+/// file's profiles, and the first pane, which was started from none.
+fn themes(session: &mut Session) -> Vec<(String, Option<Theme>)> {
+    let named = |pane: &mut Pane| {
+        let name = pane.profile().map(|profile| profile.name.clone());
+        (name.unwrap_or_default(), pane.theme().cloned())
+    };
+    session.panes.iter_mut().map(named).collect()
+}
+
+fn dracula() -> Theme {
+    scheme_theme(schemes::find("Dracula").unwrap())
+}
+
+#[test]
+fn a_pane_that_a_profile_with_a_scheme_started_is_drawn_in_it_while_the_others_are_not() {
+    let (mut session, shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t l o u d enter");
+    press(&mut session, "ctrl+shift+t q u i e t enter");
+    assert_eq!(started_from(&shells), ["Loud", "Quiet"]);
+
+    session.set_profiles(catalog_with(Some("Dracula"), true));
+    // The windows' scheme is the window's, whatever the panes have.
+    session.set_color_scheme(schemes::find("Nord").unwrap());
+    let found = themes(&mut session);
+    assert_eq!(
+        found,
+        [
+            (String::new(), None),
+            ("Loud".to_owned(), Some(dracula())),
+            ("Quiet".to_owned(), None)
+        ]
+    );
+
+    // What a draw is given of each pane of the tab in front, which is the one
+    // that "Quiet" was opened in.
+    let (panes, _) = session.scene(true);
+    let shown: Vec<Option<Theme>> = panes.map(|(view, _)| view.theme.cloned()).collect();
+    assert_eq!(shown, [None]);
+    session.execute(Command::PreviousTab);
+    let (panes, _) = session.scene(true);
+    let shown: Vec<Option<Theme>> = panes.map(|(view, _)| view.theme.cloned()).collect();
+    assert_eq!(shown, [Some(dracula())]);
+    close(session);
+}
+
+#[test]
+fn a_scheme_that_the_file_changes_is_taken_by_the_open_panes_of_the_profile() {
+    let (mut session, shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t l o u d enter");
+    assert_eq!(started_from(&shells), ["Loud"]);
+    assert_eq!(themes(&mut session)[1], ("Loud".to_owned(), None));
+    session.take_changed();
+
+    session.set_profiles(catalog_with(Some("Dracula"), true));
+    assert_eq!(themes(&mut session)[1].1, Some(dracula()));
+    // A pane made from this one is started with the scheme it has now.
+    assert_eq!(
+        pane(&session)
+            .profile_here()
+            .unwrap()
+            .color_scheme
+            .as_deref(),
+        Some("Dracula")
+    );
+    // The picture of the pane is due again.
+    assert!(session.take_changed());
+
+    // Another one is the other, and none is the window's.
+    let nord = scheme_theme(schemes::find("Nord").unwrap());
+    session.set_profiles(catalog_with(Some("nord"), true));
+    assert_eq!(themes(&mut session)[1].1, Some(nord));
+    session.set_profiles(catalog_with(None, true));
+    assert_eq!(themes(&mut session)[1].1, None);
+    assert_eq!(pane(&session).profile().unwrap().color_scheme, None);
+    close(session);
+}
+
+#[test]
+fn a_pane_whose_profile_the_file_has_no_more_is_left_as_it_is() {
+    let (mut session, shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t l o u d enter");
+    session.set_profiles(catalog_with(Some("Dracula"), true));
+    assert_eq!(themes(&mut session)[1].1, Some(dracula()));
+
+    // The file has other profiles now, or none that is called "Loud".
+    let own = vec![cmd("Quiet", &["/d", "/k", "echo", "quiet-start"])];
+    session.set_profiles(Catalog::new(own, None, OnExit::Auto));
+    assert_eq!(themes(&mut session)[1].1, Some(dracula()));
+    // And the first pane, which no profile started, never has one.
+    assert_eq!(themes(&mut session)[0], (String::new(), None));
+    assert_eq!(started_from(&shells), ["Loud"]);
+    close(session);
+}
+
+#[test]
+fn whether_the_title_of_the_program_shows_follows_the_file_for_the_open_panes_too() {
+    let (mut session, shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t l o u d enter");
+    wait_for_line(&mut session, &shells, "loud-start");
+    // The program sets a title, which is the tab's.
+    print(&mut session, "\x1b]0;building\x07");
+    assert_eq!(session.tab_titles()[1], "building");
+
+    session.set_profiles(catalog_with(None, false));
+    assert_eq!(session.tab_titles()[1], "Loud");
+    session.set_profiles(catalog_with(None, true));
+    assert_eq!(session.tab_titles()[1], "building");
+    close(session);
+}
+
+#[test]
+fn a_name_given_to_a_tab_stands_over_the_profile_and_over_the_title_the_program_sets() {
+    let (mut session, _shells) = session_with_profiles();
+    press(&mut session, "ctrl+shift+t l o u d enter");
+    // Before it is named: the profile, and then what the program sets.
+    assert_eq!(session.tab_titles()[1], "Loud");
+    print(&mut session, "\x1b]0;C:\\Windows\\System32\\cmd.exe\x07");
+    assert_eq!(session.tab_titles()[1], "Loud");
+    print(&mut session, "\x1b]0;building\x07");
+    assert_eq!(session.tab_titles()[1], "building");
+
+    session.execute(Command::RenameTab);
+    press(&mut session, "ctrl+u m i n e enter");
+    assert_eq!(session.tab_titles()[1], "mine");
+    print(&mut session, "\x1b]0;and on\x07");
+    assert_eq!(session.tab_titles()[1], "mine");
+    session.set_profiles(catalog_with(None, false));
+    assert_eq!(session.tab_titles()[1], "mine");
+
+    // An empty name gives the tab back to the profile, which here keeps
+    // its name whatever the program sets.
+    session.execute(Command::RenameTab);
+    press(&mut session, "ctrl+u enter");
+    assert_eq!(session.tab_titles()[1], "Loud");
     close(session);
 }

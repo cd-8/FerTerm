@@ -1,5 +1,6 @@
 //! A pane that was started from a profile: what becomes of it when its
-//! program has ended, and what starting that program again leaves.
+//! program has ended, what starting that program again leaves, and what a
+//! tab calls it.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use ferterm_core::{Key, Mods, Size};
 use super::tests::{SCROLLBACK, close, feed, pump_until, rows, screen, scripted};
 use super::{Pane, PaneId};
 use crate::profiles::{OnExit, Profile, Run, Serial, Ssh, Telnet};
+use crate::render::{Rgb, Theme};
 
 const ID: PaneId = PaneId(5);
 const SIZE: Size = Size::new(80, 24);
@@ -415,5 +417,200 @@ fn a_pane_is_where_its_program_says_it_is_if_that_is_a_folder_and_else_where_it_
     assert_eq!(pane.working_directory(), Some(started_in));
     drop(script);
     wait_for_line(&mut pane, &wakes, kept, 1);
+    close(pane);
+}
+
+// What a tab calls a pane that was started from a profile.
+
+/// What a tab calls `pane` now.
+fn called(pane: &Pane) -> String {
+    let mut title = String::new();
+    pane.title(&mut title);
+    title
+}
+
+/// A profile that runs `program` and is called `name`.
+fn named(name: &str, program: &str) -> Profile {
+    Profile {
+        name: name.to_owned(),
+        ..Profile::program(program, Vec::new())
+    }
+}
+
+/// The path that a console reports for `powershell.exe` before it sets a
+/// title of its own.
+const POWERSHELL_PATH: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+
+/// Has `pane` be told by its program that it is called `title`.
+fn set_title(
+    pane: &mut Pane,
+    script: &mpsc::Sender<Vec<u8>>,
+    wakes: &Receiver<PaneId>,
+    title: &str,
+) {
+    feed(
+        pane,
+        script,
+        wakes,
+        format!("\x1b]0;{title}\x07").as_bytes(),
+    );
+}
+
+#[test]
+fn a_pane_is_called_after_its_profile_while_its_title_is_the_path_of_its_program() {
+    let (mut pane, script, wakes) = scripted(SIZE);
+    pane.set_profile_for_test(named("Windows PowerShell", "powershell.exe"));
+    assert_eq!(called(&pane), "Windows PowerShell");
+
+    // What the console says first is no name for a tab.
+    set_title(&mut pane, &script, &wakes, POWERSHELL_PATH);
+    assert_eq!(called(&pane), "Windows PowerShell");
+    set_title(&mut pane, &script, &wakes, "powershell.exe");
+    assert_eq!(called(&pane), "Windows PowerShell");
+
+    // What the program sets is a name, from then on.
+    set_title(&mut pane, &script, &wakes, "build: cargo test");
+    assert_eq!(called(&pane), "build: cargo test");
+    // And the profile's name is back with the path.
+    set_title(&mut pane, &script, &wakes, POWERSHELL_PATH);
+    assert_eq!(called(&pane), "Windows PowerShell");
+    drop(script);
+    close(pane);
+}
+
+#[test]
+fn a_profile_that_keeps_its_name_keeps_it_whatever_the_program_sets() {
+    let (mut pane, script, wakes) = scripted(SIZE);
+    let profile = Profile {
+        dynamic_title: false,
+        ..named("Ubuntu", "wsl.exe")
+    };
+    pane.set_profile_for_test(profile);
+    for title in [
+        "C:\\Windows\\System32\\wsl.exe",
+        "me@host: ~",
+        "vim notes.txt",
+    ] {
+        set_title(&mut pane, &script, &wakes, title);
+        assert_eq!(called(&pane), "Ubuntu", "{title}");
+    }
+    drop(script);
+    close(pane);
+}
+
+#[test]
+fn a_connection_is_called_after_its_profile_until_the_host_sets_a_title() {
+    let (mut pane, script, wakes) = scripted(SIZE);
+    let ssh = Profile {
+        name: "Work".to_owned(),
+        ..Profile::connecting(Ssh::to("build.example.com"))
+    };
+    pane.set_profile_for_test(ssh);
+    set_title(
+        &mut pane,
+        &script,
+        &wakes,
+        r"C:\Windows\System32\OpenSSH\ssh.exe",
+    );
+    assert_eq!(called(&pane), "Work");
+    set_title(&mut pane, &script, &wakes, "me@build: ~/src");
+    assert_eq!(called(&pane), "me@build: ~/src");
+
+    // A connection that is typed in is called user@host, and the same goes.
+    let typed = Profile::connecting(Ssh {
+        user: Some("me".into()),
+        ..Ssh::to("host")
+    });
+    assert_eq!(typed.name, "me@host");
+    pane.set_profile_for_test(typed);
+    set_title(&mut pane, &script, &wakes, "ssh.exe");
+    assert_eq!(called(&pane), "me@host");
+    drop(script);
+    close(pane);
+}
+
+#[test]
+fn a_profile_with_no_name_has_nothing_to_stand_in_for_a_title() {
+    let (mut pane, script, wakes) = scripted(SIZE);
+    pane.set_profile_for_test(named("", "powershell.exe"));
+    // The path is none, and the pane is called what it is until it is set.
+    set_title(&mut pane, &script, &wakes, POWERSHELL_PATH);
+    assert_eq!(called(&pane), "FerTerm");
+    set_title(&mut pane, &script, &wakes, "in the middle of something");
+    assert_eq!(called(&pane), "in the middle of something");
+
+    // Without a name to keep, a profile that keeps its name keeps nothing.
+    let profile = Profile {
+        dynamic_title: false,
+        ..named("", "powershell.exe")
+    };
+    pane.set_profile_for_test(profile);
+    assert_eq!(called(&pane), "in the middle of something");
+    drop(script);
+    close(pane);
+}
+
+#[test]
+fn a_pane_that_was_not_started_from_a_profile_is_called_what_its_program_sets() {
+    let (mut pane, script, wakes) = scripted(SIZE);
+    assert_eq!(called(&pane), "FerTerm");
+    set_title(&mut pane, &script, &wakes, POWERSHELL_PATH);
+    assert_eq!(called(&pane), POWERSHELL_PATH);
+    drop(script);
+    close(pane);
+}
+
+// What a pane follows of its profile once the file says something else.
+
+#[test]
+fn a_pane_follows_the_scheme_and_the_title_its_profile_has_in_the_file_now() {
+    let (mut pane, script, _wakes) = scripted(SIZE);
+    pane.set_profile_for_test(named("Work", "cmd.exe"));
+    assert_eq!(pane.theme(), None);
+    pane.take_changed();
+
+    let colours = Theme {
+        foreground: Rgb(1, 2, 3),
+        ..Theme::default()
+    };
+    let now = Profile {
+        color_scheme: Some("Dracula".to_owned()),
+        dynamic_title: false,
+        // Not what a pane follows: what it was started with stays.
+        directory: Some(PathBuf::from("elsewhere")),
+        ..named("Work", "cmd.exe")
+    };
+    assert!(pane.restyle(&now, Some(colours.clone())));
+    assert_eq!(pane.theme(), Some(&colours));
+    let kept = pane.profile().unwrap();
+    assert_eq!(kept.color_scheme.as_deref(), Some("Dracula"));
+    assert!(!kept.dynamic_title);
+    assert_eq!(kept.directory, None);
+    // The picture of it is due again, and a pane made from this one has
+    // the scheme.
+    assert!(pane.take_changed());
+    assert_eq!(
+        pane.profile_here().unwrap().color_scheme.as_deref(),
+        Some("Dracula")
+    );
+
+    // The same again is no change.
+    assert!(!pane.restyle(&now, Some(colours)));
+    assert!(!pane.take_changed());
+    drop(script);
+    close(pane);
+}
+
+#[test]
+fn a_pane_that_no_profile_started_follows_none() {
+    let (mut pane, script, _wakes) = scripted(SIZE);
+    let now = Profile {
+        color_scheme: Some("Dracula".to_owned()),
+        ..named("Work", "cmd.exe")
+    };
+    assert!(!pane.restyle(&now, Some(Theme::default())));
+    assert_eq!(pane.theme(), None);
+    assert!(pane.profile().is_none());
+    drop(script);
     close(pane);
 }

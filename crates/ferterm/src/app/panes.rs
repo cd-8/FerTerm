@@ -267,6 +267,12 @@ impl Panes {
         }
     }
 
+    /// Every pane that is open, on show or not, in the order they were
+    /// started.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
+        self.open.iter_mut().map(|open| &mut open.pane)
+    }
+
     /// The panes on show, each with the cells it takes. They come in the
     /// same order every time, for as long as no pane is started or ended.
     ///
