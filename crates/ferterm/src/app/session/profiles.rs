@@ -42,6 +42,7 @@ impl Session {
     pub fn set_profiles(&mut self, catalog: Catalog) {
         self.catalog = catalog;
         self.restyle_panes();
+        self.refresh_page();
     }
 
     /// Has every pane that was started from a profile of the config file

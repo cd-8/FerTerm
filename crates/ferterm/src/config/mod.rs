@@ -62,6 +62,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+pub use edit::Literal;
 // The profile functions are used once the form that saves profiles is wired.
 #[allow(unused_imports)]
 pub use file::{

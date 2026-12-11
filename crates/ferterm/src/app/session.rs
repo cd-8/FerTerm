@@ -100,6 +100,7 @@
 mod arrange;
 mod extras;
 mod mouse;
+mod page;
 mod paste;
 mod profiles;
 mod recording;
@@ -125,6 +126,7 @@ use super::pane::{Pane, PaneId, UNTITLED};
 use super::panes::{Panes, Source, Spawn};
 use super::recordings::Recordings;
 use super::remember::Remember;
+use super::settings_page::SettingChange;
 use super::strip::{Progress, TabLook};
 use super::tabs::{Change, Tabs};
 use crate::clipboard;
@@ -220,6 +222,10 @@ pub struct Session {
     kept_scheme: Option<&'static Scheme>,
     /// What commands have asked of the window and not been taken yet.
     window_requests: Vec<WindowRequest>,
+    /// The settings that the page asked to put in the config file and have
+    /// not been taken yet, and whether the page is to be given the file.
+    setting_changes: Vec<SettingChange>,
+    settings_wanted: bool,
     /// The bell, the notifications of the tabs and the blink of the cursor.
     signals: signals::Signals,
     /// The user asked to quit.
@@ -278,6 +284,8 @@ impl Session {
             scheme: schemes::DEFAULT,
             kept_scheme: None,
             window_requests: Vec::new(),
+            setting_changes: Vec::new(),
+            settings_wanted: false,
             signals: signals::Signals::new(Instant::now()),
             quit: false,
             broadcast_all: false,
@@ -351,6 +359,7 @@ impl Session {
         // have lost Shift, which the shell is owed.
         pane.send_key(key, mods);
         let id = pane.id();
+        let is_page = pane.is_page();
         // A key can close a pane that plays a recording, and most keys
         // change what such a pane is called. One can also start the program
         // of a pane again, which may not be possible.
@@ -359,6 +368,8 @@ impl Session {
         pane.take_news(&mut news);
         if ended {
             self.change(|tabs, _| tabs.close(id));
+        } else if is_page {
+            self.take_page_requests(id);
         } else {
             self.broadcast(id, |pane| pane.send_key(key, mods));
         }
@@ -548,7 +559,8 @@ impl Session {
             Command::ToggleAlwaysOnTop => self.ask_window(WindowRequest::ToggleAlwaysOnTop),
             Command::ToggleFullscreen => self.ask_window(WindowRequest::ToggleFullscreen),
             Command::NewWindow => self.ask_window(WindowRequest::NewWindow),
-            Command::OpenSettings => self.ask_window(WindowRequest::OpenSettings),
+            Command::OpenSettings => self.open_settings(),
+            Command::OpenConfigFile => self.ask_window(WindowRequest::OpenSettings),
 
             Command::Quit => self.quit = true,
         }

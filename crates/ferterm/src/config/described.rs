@@ -129,6 +129,12 @@ impl Setting {
         format!("{}.{}", self.table, self.key)
     }
 
+    /// What the key takes, in the words a warning has for it: `a whole
+    /// number from 20 to 1000`.
+    pub fn expected(&self) -> String {
+        self.takes.expected()
+    }
+
     /// What the key is made of what is typed, with the limits of the key
     /// checked and a colour or a scheme put as the file writes it.
     ///

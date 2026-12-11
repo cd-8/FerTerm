@@ -272,9 +272,13 @@ pub enum Command {
     /// as the selection moves, and keep it in the config file.
     ChooseColorScheme,
 
+    /// Show the settings in a tab of their own, or the one that shows them,
+    /// to be read and changed there.
+    OpenSettings,
+
     /// Open the config file in the user's editor, making it from the
     /// example first if there is none.
-    OpenSettings,
+    OpenConfigFile,
 
     /// Close every tab and exit.
     Quit,
@@ -422,6 +426,7 @@ command_names! {
     "command_palette"       => Palette,
     "choose_color_scheme"   => ChooseColorScheme,
     "open_settings"         => OpenSettings,
+    "open_config_file"      => OpenConfigFile,
 
     "quit"                  => Quit,
 }
@@ -565,7 +570,8 @@ impl Command {
 
             Palette => "List every command, to find one by typing & run it",
             ChooseColorScheme => "Choose a colour scheme, with a live preview",
-            OpenSettings => "Open the config file in your editor",
+            OpenSettings => "Show the settings in a tab, to change them",
+            OpenConfigFile => "Open the config file in your editor",
 
             Quit => "Close every tab and exit",
         }
@@ -752,6 +758,7 @@ mod tests {
                 "command_palette",
                 "choose_color_scheme",
                 "open_settings",
+                "open_config_file",
                 "quit",
             ]
         );

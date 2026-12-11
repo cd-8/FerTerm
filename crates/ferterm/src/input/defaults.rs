@@ -237,6 +237,7 @@ pub(super) const PALETTE_ONLY: &[&str] = &[
     "equalize_panes",
     "restart_pane",
     "choose_color_scheme",
+    "open_config_file",
     "toggle_notify_on_activity",
     "toggle_notify_when_done",
     "set_tab_color",

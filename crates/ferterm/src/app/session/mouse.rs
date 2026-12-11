@@ -273,6 +273,13 @@ impl Session {
         // The keyboard goes where the button went down, whatever else
         // comes of it.
         self.focus_pane(id);
+        if self.panes.get(id).is_some_and(Pane::is_page) {
+            if button == MouseButton::Left {
+                let (col, row) = cell_in(area, event.at);
+                self.click_page(id, col, row, event.clicks);
+            }
+            return;
+        }
         if self.program_has_mouse(id, mods) {
             let mut down = [false; 3];
             down[slot(button)] = true;
@@ -702,7 +709,8 @@ impl Session {
             Spot::Line(area) => resize_of(area),
             Spot::Nowhere => PointerShape::Arrow,
             Spot::Pane(id, area) => {
-                if self.program_has_mouse(id, mods) {
+                let page = self.panes.get(id).is_some_and(Pane::is_page);
+                if page || self.program_has_mouse(id, mods) {
                     return PointerShape::Arrow;
                 }
                 let over_address = mods.contains(Mods::CTRL)

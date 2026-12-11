@@ -78,6 +78,12 @@ impl Catalog {
         all
     }
 
+    /// The profiles of the config file, in the order it has them. Nothing is
+    /// looked for on the machine.
+    pub fn own_profiles(&self) -> &[Profile] {
+        &self.own
+    }
+
     /// The profile of the config file that is called `name`, without regard
     /// to case. Nothing is looked for on the machine.
     pub fn own(&self, name: &str) -> Option<&Profile> {

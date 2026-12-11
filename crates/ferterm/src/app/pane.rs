@@ -1,7 +1,7 @@
 //! One pane: a terminal, what feeds it, and what takes the keys that are
 //! typed at it.
 //!
-//! There are two kinds of pane, and whoever owns a [`Pane`] does not tell
+//! There are three kinds of pane, and whoever owns a [`Pane`] does not tell
 //! them apart. It pumps the pane when it is woken for it or when the pane
 //! says that something is due, draws its terminal, hands it the keys that
 //! no binding takes, and closes it once it has ended.
@@ -17,8 +17,13 @@
 //!   terminal as time passes, the keys work the player, and the pane has
 //!   ended when the user has closed it.
 //!
-//! This file is what the two have in common: where the viewport is,
-//! whether the picture has changed, and which of the two a pane is.
+//! - `page`: the settings, which FerTerm itself writes into the terminal as
+//!   a program would. The keys and the mouse work the page, and the pane has
+//!   ended when the user has closed it. Nothing feeds it and nothing runs in
+//!   it while it is not being used.
+//!
+//! This file is what the three have in common: where the viewport is,
+//! whether the picture has changed, and which of the three a pane is.
 //!
 //! A pane knows nothing of windows. Whoever makes it says how its owner is
 //! woken, and the pane does so from other threads, for whatever it has for
@@ -29,6 +34,7 @@
 mod connection_tests;
 mod feed;
 mod live;
+mod page;
 #[cfg(test)]
 mod profile_tests;
 mod replay;
@@ -46,8 +52,11 @@ use ferterm_core::{Key, Mods, Size, Terminal};
 use self::feed::Start;
 pub use self::live::Ending;
 use self::live::{Exit, Live};
+use self::page::Page;
 use self::replay::Replay;
 use super::recordings::Recordings;
+use super::settings_page::SettingsPage;
+use crate::config::Scheme;
 use crate::profiles::{Profile, Run, Then};
 use crate::pty::Shell;
 use crate::render::Theme;
@@ -111,6 +120,8 @@ enum Kind {
     /// its own.
     Live(Box<Live>),
     Replay(Replay),
+    /// The settings. Boxed for the same reason: it holds its terminal.
+    Page(Box<Page>),
 }
 
 impl Pane {
@@ -201,6 +212,42 @@ impl Pane {
         let wake = waking(id, wake);
         let replay = Replay::open(file, size, scrollback, Instant::now(), &wake);
         Pane::of(id, Kind::Replay(replay), wake)
+    }
+
+    /// A pane that shows the settings, in `size` cells. It is blank of what
+    /// the config file holds until it is given that
+    /// ([`Pane::edit_page`]). Nothing is started and nothing wakes the owner
+    /// for it: it changes only when a key, a click or what it is given
+    /// changes it.
+    pub fn page(id: PaneId, size: Size) -> Pane {
+        let wake: Wake = Arc::new(|| {});
+        Pane::of(id, Kind::Page(Box::new(Page::new(size))), wake)
+    }
+
+    /// The colour scheme that the page asks the window to be shown in, if
+    /// this is the page and its selection is on a scheme.
+    pub fn page_preview(&self) -> Option<&'static Scheme> {
+        match &self.kind {
+            Kind::Page(page) => page.preview(),
+            _ => None,
+        }
+    }
+
+    /// Whether the pane shows the settings.
+    pub fn is_page(&self) -> bool {
+        matches!(self.kind, Kind::Page(_))
+    }
+
+    /// Does `change` to the page, if this is the pane that shows the
+    /// settings, and has it drawn again where that changed what it shows.
+    /// `None` for any other pane.
+    pub fn edit_page<R>(&mut self, change: impl FnOnce(&mut SettingsPage) -> R) -> Option<R> {
+        let Kind::Page(page) = &mut self.kind else {
+            return None;
+        };
+        let (result, drawn) = page.edit(change);
+        self.changed |= drawn;
+        Some(result)
     }
 
     /// A pane of the given kind that nobody has looked at yet.
@@ -340,7 +387,8 @@ impl Pane {
         let directory = self.working_directory();
         let directory = directory.or_else(|| profile.directory.clone());
         let Kind::Live(live) = &mut self.kind else {
-            return Err("this pane plays a recording, which has no program to change".to_owned());
+            let what = if self.is_page() { "shows the settings" } else { "plays a recording" };
+            return Err(format!("this pane {what}, which has no program to change"));
         };
         let start = Start::of(profile, directory.as_deref());
         live.restart(start, thread_name(self.id), &self.wake)
@@ -370,6 +418,7 @@ impl Pane {
         match &self.kind {
             Kind::Live(live) => live.terminal(),
             Kind::Replay(replay) => replay.terminal(),
+            Kind::Page(page) => page.terminal(),
         }
     }
 
@@ -379,6 +428,7 @@ impl Pane {
         match &mut self.kind {
             Kind::Live(live) => live.terminal_mut(),
             Kind::Replay(replay) => replay.terminal_mut(),
+            Kind::Page(page) => page.terminal_mut(),
         }
     }
 
@@ -388,6 +438,7 @@ impl Pane {
         let terminal = match &mut self.kind {
             Kind::Live(live) => live.terminal_mut(),
             Kind::Replay(replay) => replay.terminal_mut(),
+            Kind::Page(page) => page.terminal_mut(),
         };
         (self.theme.as_ref(), terminal)
     }
@@ -424,6 +475,7 @@ impl Pane {
                 self.changed |= replay.advance(now);
                 replay.due().is_some_and(|due| due <= now)
             }
+            Kind::Page(_) => false,
         }
     }
 
@@ -435,7 +487,7 @@ impl Pane {
     /// its end.
     pub fn due(&self) -> Option<Instant> {
         match &self.kind {
-            Kind::Live(_) => None,
+            Kind::Live(_) | Kind::Page(_) => None,
             Kind::Replay(replay) => replay.due(),
         }
     }
@@ -448,6 +500,7 @@ impl Pane {
         match &self.kind {
             Kind::Live(live) => live.has_exited() && !self.kept,
             Kind::Replay(replay) => replay.is_closed(),
+            Kind::Page(page) => page.is_done(),
         }
     }
 
@@ -467,6 +520,9 @@ impl Pane {
     /// close the pane, and the others that `replay` lists.
     pub fn send_key(&mut self, key: Key, mods: Mods) {
         match &mut self.kind {
+            Kind::Page(_) => {
+                self.edit_page(|page| page.key(key, mods));
+            }
             Kind::Live(_) if self.kept => {
                 // The program has ended: Enter starts it again, and for a
                 // connection any key does. The others do nothing.
@@ -495,6 +551,9 @@ impl Pane {
     /// Sends typed text to the shell as UTF-8 and returns the viewport to the
     /// live screen. A recording that is played has no use for text.
     pub fn send_text(&mut self, text: &str) {
+        if self.edit_page(|page| page.text(text)).is_some() {
+            return;
+        }
         self.send(text.as_bytes());
     }
 
@@ -533,6 +592,9 @@ impl Pane {
         if text.is_empty() {
             return;
         }
+        if self.edit_page(|page| page.text(text)).is_some() {
+            return;
+        }
         let bytes = self.terminal().encode_paste(text);
         self.send(&bytes);
     }
@@ -540,6 +602,9 @@ impl Pane {
     /// Moves the viewport through scrollback: positive `lines` towards older
     /// output, negative towards newer. Stops at either end.
     pub fn scroll(&mut self, lines: i32) {
+        if self.edit_page(|page| page.scroll(lines)).is_some() {
+            return;
+        }
         self.terminal_mut().scroll_viewport(lines);
         self.scrolled_back = true;
         self.changed = true;
@@ -571,6 +636,7 @@ impl Pane {
         self.changed |= match &mut self.kind {
             Kind::Live(live) => live.resize(size),
             Kind::Replay(replay) => replay.fit(size),
+            Kind::Page(page) => page.resize(size),
         };
     }
 
@@ -611,6 +677,7 @@ impl Pane {
                 live.title(title, fallback.unwrap_or(UNTITLED), shown);
             }
             Kind::Replay(replay) => replay.title(title),
+            Kind::Page(_) => title.push_str(page::TITLE),
         }
     }
 
@@ -618,7 +685,7 @@ impl Pane {
     pub fn is_recorded(&self) -> bool {
         match &self.kind {
             Kind::Live(live) => live.is_recorded(),
-            Kind::Replay(_) => false,
+            Kind::Replay(_) | Kind::Page(_) => false,
         }
     }
 
@@ -642,6 +709,7 @@ impl Pane {
         match &mut self.kind {
             Kind::Live(live) => live.record(recordings, &self.wake),
             Kind::Replay(_) => Err("this pane plays a recording, and is not recorded".to_owned()),
+            Kind::Page(_) => Err("this pane shows the settings, and is not recorded".to_owned()),
         }
     }
 
@@ -667,6 +735,7 @@ impl Pane {
         match &mut self.kind {
             Kind::Live(live) => live.take_news(news),
             Kind::Replay(replay) => replay.take_news(news),
+            Kind::Page(_) => {}
         }
     }
 
@@ -683,7 +752,7 @@ impl Pane {
     pub fn end(self) -> Ending {
         match self.kind {
             Kind::Live(live) => live.end(),
-            Kind::Replay(_) => Ending::of_nothing(),
+            Kind::Replay(_) | Kind::Page(_) => Ending::of_nothing(),
         }
     }
 

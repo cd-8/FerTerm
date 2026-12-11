@@ -31,6 +31,7 @@ use ferterm_core::Size;
 
 use super::args::Args;
 use super::remember::{Restored, Start};
+use super::settings_page::SettingChange;
 use super::strip::Position as TabBar;
 use super::window::{Options as WindowOptions, Side};
 use crate::config::{self, Binding, Colors, Dock, Scheme, Settings, Warning};
@@ -819,6 +820,37 @@ impl Setup {
         };
         config::write_color_scheme(file, scheme.name)
             .map_err(|problem| format!("{problem}; {unsaved}"))
+    }
+
+    /// Puts the setting that the page of settings asked for in the config
+    /// file, or takes it out, as [`config::write_setting`] does: the rest of
+    /// the file stays as it is. A file that is not there is made.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no place for a config
+    /// file or the file cannot be changed: it cannot be read or written, or
+    /// it is not TOML that can be changed with certainty. Nothing is
+    /// written then.
+    pub fn write_setting(&self, change: &SettingChange) -> Result<(), String> {
+        let Some(file) = self.file() else {
+            return Err(
+                "this platform has no place for a config file: start the program \
+                 with --config and a file to have one"
+                    .to_owned(),
+            );
+        };
+        config::write_setting(file, &change.table, &change.key, change.to.as_ref())
+    }
+
+    /// The config file as the page of settings shows it: where it is, and
+    /// what it holds now, or `None` if it is not there, or why it cannot be
+    /// read.
+    pub fn settings_file(&self) -> (Option<String>, Result<Option<String>, String>) {
+        let Some(file) = self.file() else {
+            return (None, Ok(None));
+        };
+        (Some(file.display().to_string()), config::read_text(file))
     }
 
     /// The fonts all text is drawn in: those of the file the settings name.
