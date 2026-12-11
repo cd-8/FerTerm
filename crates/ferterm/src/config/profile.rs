@@ -89,6 +89,9 @@ pub struct Profile {
     /// What the profile is called. At least one character that is not a
     /// blank.
     pub name: String,
+    /// The group the profile is listed in, as "Work" or "Lab": profiles of a
+    /// group are listed together, under its name. `None` is no group.
+    pub group: Option<String>,
     pub kind: Kind,
     /// The executable of a program profile: a path, or a file name to
     /// search for the way the platform does.

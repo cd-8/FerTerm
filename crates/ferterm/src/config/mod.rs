@@ -59,7 +59,12 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-pub use file::{create_from_example, reload, write_color_scheme};
+// The profile functions are used once the form that saves profiles is wired.
+#[allow(unused_imports)]
+pub use file::{
+    create_from_example, delete_profile, profile_problems, reload, write_color_scheme,
+    write_profile,
+};
 pub use path::documents_dir;
 pub use path::{default_path, default_recordings_dir};
 pub use profile::{Kind, OnExit, Profile, Serial};

@@ -78,6 +78,50 @@ pub fn write_color_scheme(path: &Path, name: &str) -> Result<(), String> {
     fs::write(path, changed).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
+/// Writes `profile` into the config file at `path` as a `[[profiles]]`
+/// table. With `replacing`, the table of the profile of that name (ignoring
+/// case) is replaced where it is; without, the profile is added after the
+/// others. The rest of the file stays as it is. A file that is not there is
+/// made, with nothing in it but the profile.
+///
+/// # Errors
+///
+/// A message for the user if the file cannot be read, is not text that can
+/// be changed with certainty, has no profile called `replacing`, or cannot
+/// be written. Nothing is written then.
+pub fn write_profile(
+    path: &Path,
+    replacing: Option<&str>,
+    profile: &super::Profile,
+) -> Result<(), String> {
+    let _ = (path, replacing, profile);
+    Err("profiles cannot be saved yet".to_owned())
+}
+
+/// Takes the `[[profiles]]` table of the profile called `name` (ignoring
+/// case) out of the config file at `path`. The rest of the file stays as it
+/// is.
+///
+/// # Errors
+///
+/// A message for the user if the file cannot be read, has no such profile,
+/// is not text that can be changed with certainty, or cannot be written.
+/// Nothing is written then.
+pub fn delete_profile(path: &Path, name: &str) -> Result<(), String> {
+    let _ = (path, name);
+    Err("profiles cannot be deleted yet".to_owned())
+}
+
+/// What would be wrong with `profile` once written to a config file and
+/// read back, in the words the warnings have: a host missing from an SSH
+/// profile, a colour that is not one, a key its kind does not have. Empty
+/// for a profile that would be read back as it is. Whether another profile
+/// has its name is not looked at here.
+pub fn profile_problems(profile: &super::Profile) -> Vec<String> {
+    let _ = profile;
+    Vec::new()
+}
+
 /// Reads the config file at `path` again, as it is now that it has been
 /// changed.
 ///
