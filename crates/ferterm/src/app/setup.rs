@@ -101,6 +101,12 @@ pub struct Changes {
     /// How many lines each pane keeps that have scrolled off its screen:
     /// for the panes that are opened from then on.
     pub scrollback: bool,
+    /// What the bell does, how the cursor looks and what is done with a
+    /// paste: for the panes that are open as well.
+    pub signals: bool,
+    /// What the mouse does in the panes: whether it copies what it selects,
+    /// the right and the middle button, and the characters that end a word.
+    pub mouse: bool,
 }
 
 impl Changes {
@@ -485,6 +491,8 @@ impl Setup {
             hotkey: old.window.global_hotkey != new.window.global_hotkey,
             shell: old.shell != new.shell || old.profiles != new.profiles,
             scrollback: old.scrollback != new.scrollback,
+            signals: (old.bell, old.cursor, old.paste) != (new.bell, new.cursor, new.paste),
+            mouse: old.mouse != new.mouse,
         };
         let carried = self.derived_warnings(|key| match key {
             FONT_FAMILY | FONT_FILE => !changes.fonts,
@@ -588,6 +596,14 @@ impl Setup {
         self.warnings.push(warning(GLOBAL_HOTKEY, message));
     }
 
+    /// What the bell of a pane does, how the cursor of a shell looks when
+    /// the shell asks for nothing of its own, and what is done with a paste
+    /// before it is sent.
+    pub fn signals(&self) -> (config::Bell, config::CursorStyle, config::Paste) {
+        let settings = &self.settings;
+        (settings.bell, settings.cursor, settings.paste)
+    }
+
     /// How many lines that have scrolled off the top of its screen the
     /// terminal of each pane keeps.
     pub fn scrollback(&self) -> usize {
@@ -613,6 +629,11 @@ impl Setup {
     pub fn recordings_dir(&self) -> Option<PathBuf> {
         let named = self.settings.recordings_dir.clone();
         named.or_else(config::default_recordings_dir)
+    }
+
+    /// What the mouse does in the panes.
+    pub fn mouse(&self) -> &config::Mouse {
+        &self.settings.mouse
     }
 
     /// What the tabs along the top of the window show.
@@ -1689,6 +1710,69 @@ mod tests {
                 "[scrollback]\nlines = 500",
                 Changes {
                     scrollback: true,
+                    ..none
+                },
+            ),
+            (
+                "[bell]\nmode = \"visual\"",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[bell]\nflash_taskbar = false",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[cursor]\nshape = \"beam\"",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[cursor]\nblink = false",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[paste]\nwarn_on_multiline = false",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[paste]\ntrim_trailing_whitespace = false",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[mouse]\nright_click = \"paste\"",
+                Changes {
+                    mouse: true,
+                    ..none
+                },
+            ),
+            (
+                "[mouse]\nword_separators = \" /\"",
+                Changes {
+                    mouse: true,
+                    ..none
+                },
+            ),
+            (
+                "[mouse]\ncopy_on_select = false\nmiddle_click_paste = true",
+                Changes {
+                    mouse: true,
                     ..none
                 },
             ),

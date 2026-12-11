@@ -54,6 +54,7 @@
 
 mod arrange;
 mod splits;
+mod watches;
 
 #[cfg(test)]
 mod regroup_tests;
@@ -66,6 +67,7 @@ use ferterm_core::Size;
 
 use self::splits::Splits;
 use super::area::Area;
+use super::attention::Watch;
 use super::pane::PaneId;
 use crate::command::Direction;
 use crate::render::Rgb;
@@ -109,6 +111,8 @@ struct Tab {
     /// row, in the order they were pinned in, and the commands that close
     /// other tabs leave them be.
     pinned: bool,
+    /// What the tab is asked to tell the user of, and what it has not yet.
+    watch: Watch,
 }
 
 impl Tab {
@@ -121,6 +125,7 @@ impl Tab {
             color: None,
             activity: false,
             pinned: false,
+            watch: Watch::default(),
         }
     }
 }
@@ -673,6 +678,7 @@ impl Tabs {
         }
         self.active = index;
         self.tabs[index].activity = false;
+        self.tabs[index].watch.seen();
     }
 
     /// Takes the tabs from index `from` up to but not including `to` out of
@@ -723,6 +729,7 @@ impl Tabs {
         // is shown.
         if let Some(shown) = self.tabs.get_mut(self.active) {
             shown.activity = false;
+            shown.watch.seen();
             if self.last == Some(shown.id) {
                 self.last = None;
             }

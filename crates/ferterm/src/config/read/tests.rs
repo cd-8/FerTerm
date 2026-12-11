@@ -2,13 +2,15 @@
 
 use std::path::PathBuf;
 
-use ferterm_core::Size;
+use ferterm_core::{CursorShape, Size};
 
 use super::*;
 use crate::command::{Direction, Motion};
 use crate::config::layout::tests::every_key;
 use crate::config::schemes;
-use crate::config::settings::{Colors, Dock, Font, Shell, Tabs, Window};
+use crate::config::settings::{
+    Bell, BellMode, Colors, CursorStyle, Dock, Font, Mouse, Paste, RightClick, Shell, Tabs, Window,
+};
 
 /// The settings of a text that must read without a warning.
 fn settings(text: &str) -> Settings {
@@ -59,7 +61,7 @@ fn a_text_that_sets_nothing_gives_the_defaults() {
         "",
         "\n\n",
         "# only a comment\n",
-        "[font]\n[window]\n[scrollback]\n[shell]\n[hints]\n[recordings]\n[tabs]\n[colors]\n[colors.ansi]\n",
+        "[font]\n[window]\n[scrollback]\n[bell]\n[cursor]\n[paste]\n[shell]\n[hints]\n[recordings]\n[tabs]\n[mouse]\n[colors]\n[colors.ansi]\n",
         "[keys]\n[keys.insert]\n[keys.normal]\n[keys.visual]\n",
         "font = {}\nkeys = { normal = {} }\n",
         "profiles = []\n",
@@ -89,6 +91,18 @@ opacity = 0.8
 [scrollback]
 lines = 2000
 
+[bell]
+mode = "audible"
+flash_taskbar = false
+
+[cursor]
+shape = "beam"
+blink = false
+
+[paste]
+warn_on_multiline = false
+trim_trailing_whitespace = false
+
 [shell]
 program = "pwsh.exe"
 args = ["-NoLogo", "-NoProfile"]
@@ -105,6 +119,12 @@ directory = 'D:\Casts'
 [tabs]
 show_index = false
 close_button = false
+
+[mouse]
+copy_on_select = false
+right_click = "paste"
+middle_click_paste = true
+word_separators = " /:"
 
 [colors]
 scheme = "dracula"
@@ -167,6 +187,18 @@ fn every_key_is_applied() {
             opacity: 0.8,
         },
         scrollback: 2000,
+        bell: Bell {
+            mode: BellMode::Audible,
+            flash_taskbar: false,
+        },
+        cursor: CursorStyle {
+            shape: CursorShape::Bar,
+            blink: false,
+        },
+        paste: Paste {
+            warn_on_multiline: false,
+            trim_trailing_whitespace: false,
+        },
         shell: Shell {
             program: Some("pwsh.exe".to_owned()),
             args: vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
@@ -180,6 +212,12 @@ fn every_key_is_applied() {
         tabs: Tabs {
             show_index: false,
             close_button: false,
+        },
+        mouse: Mouse {
+            copy_on_select: false,
+            right_click: RightClick::Paste,
+            middle_click_paste: true,
+            word_separators: " /:".to_owned(),
         },
         colors: Colors {
             scheme: schemes::find("Dracula").unwrap(),
@@ -276,6 +314,40 @@ fn the_folder_for_recordings_is_a_path_taken_as_it_is_written() {
 }
 
 #[test]
+fn the_bell_the_cursor_and_the_paste_are_set_by_their_words_and_switches() {
+    for (word, mode) in [
+        ("off", BellMode::Off),
+        ("visual", BellMode::Visual),
+        ("audible", BellMode::Audible),
+    ] {
+        let read = settings(&format!("[bell]\nmode = \"{word}\"\n"));
+        assert_eq!((read.bell.mode, read.bell.flash_taskbar), (mode, true));
+    }
+    for (word, shape) in [
+        ("block", CursorShape::Block),
+        ("beam", CursorShape::Bar),
+        ("underline", CursorShape::Underline),
+    ] {
+        let read = settings(&format!("[cursor]\nshape = \"{word}\"\n"));
+        assert_eq!((read.cursor.shape, read.cursor.blink), (shape, true));
+    }
+    let read = settings("[paste]\nwarn_on_multiline = false\n");
+    assert!(!read.paste.warn_on_multiline && read.paste.trim_trailing_whitespace);
+
+    // Neither a word that is not one of them nor a bar will do.
+    assert_eq!(
+        refused("[bell]\nmode = \"loud\"\n"),
+        "line 2: bell.mode: expected one of \"off\", \"visual\" or \"audible\", found \"loud\"; \
+         the default is used"
+    );
+    assert_eq!(
+        refused("[cursor]\nshape = \"bar\"\n"),
+        "line 2: cursor.shape: expected one of \"block\", \"beam\" or \"underline\", found \
+         \"bar\"; the default is used"
+    );
+}
+
+#[test]
 fn a_tab_setting_is_true_or_false() {
     let read = settings("[tabs]\nshow_index = false\n");
     assert!(!read.tabs.show_index && read.tabs.close_button);
@@ -292,6 +364,26 @@ fn a_tab_setting_is_true_or_false() {
             )
         );
     }
+}
+
+#[test]
+fn what_the_mouse_does_is_three_switches_and_a_string() {
+    let read = settings("[mouse]\nright_click = \"off\"\n");
+    assert_eq!(read.mouse.right_click, RightClick::Off);
+    assert!(read.mouse.copy_on_select && !read.mouse.middle_click_paste);
+    // What a double click stops at, with nothing in it: only blanks do.
+    let read = settings("[mouse]\nword_separators = \"\"\n");
+    assert_eq!(read.mouse.word_separators, "");
+
+    assert_eq!(
+        refused("[mouse]\nright_click = \"menu\"\n"),
+        "line 2: mouse.right_click: expected one of \"clipboard\", \"paste\" or \"off\", found \
+         \"menu\"; the default is used"
+    );
+    assert_eq!(
+        refused("[mouse]\ncopy_on_select = 1\n"),
+        "line 2: mouse.copy_on_select: expected true or false, found 1; the default is used"
+    );
 }
 
 #[test]
@@ -848,7 +940,7 @@ fn a_text_of_nothing_but_mistakes_is_read_like_any_other() {
         [
             format!(
                 "line 1: \"{cut}…\": unknown key, ignored; the known ones here are font, window, \
-                 scrollback, shell, profiles, hints, recordings, tabs, colors and keys"
+                 scrollback, bell, cursor, paste, shell, profiles, hints, recordings, tabs, mouse, colors and keys"
             ),
             format!(
                 "line 3: keys.normal.q: unknown command \"{}…, the binding is ignored",
@@ -868,7 +960,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("title = \"mine\"\n"),
         [
             "line 1: title: unknown key, ignored; the known ones here are font, window, \
-          scrollback, shell, profiles, hints, recordings, tabs, colors and keys"
+          scrollback, bell, cursor, paste, shell, profiles, hints, recordings, tabs, mouse, colors and keys"
         ]
     );
     assert_eq!(
@@ -920,7 +1012,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         warnings("[\"my table\"]\n\"a key\" = 1\n"),
         [
             "line 1: \"my table\": unknown table, ignored; the known ones here are font, \
-          window, scrollback, shell, profiles, hints, recordings, tabs, colors and keys"
+          window, scrollback, bell, cursor, paste, shell, profiles, hints, recordings, tabs, mouse, colors and keys"
         ]
     );
 }
@@ -1080,7 +1172,7 @@ fn every_mistake_gets_its_own_warning_in_the_order_of_the_file() {
             "line 6: window.columns: expected a whole number from 20 to 1000, found 3; the \
              default is used",
             "line 8: sidebar: unknown table, ignored; the known ones here are font, window, \
-             scrollback, shell, profiles, hints, recordings, tabs, colors and keys",
+             scrollback, bell, cursor, paste, shell, profiles, hints, recordings, tabs, mouse, colors and keys",
             "line 12: colors.cursor: expected a colour written as \"#RRGGBB\", found \"white\"; \
              the default is used",
             "line 15: keys.normal.\"g x\": unknown command \"explode\", the binding is ignored",

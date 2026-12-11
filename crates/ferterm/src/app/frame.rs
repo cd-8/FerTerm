@@ -29,7 +29,7 @@ use std::io;
 use std::mem;
 use std::ops::RangeInclusive;
 
-use ferterm_core::{Size, Terminal};
+use ferterm_core::{CursorShape, Size, Terminal};
 
 use self::layout::Layout;
 pub use self::layout::{Edge, Rect, Target};
@@ -76,6 +76,25 @@ pub struct PaneView<'a> {
     /// along the sides of a pane that `broadcast` sets apart, which here
     /// is all four.
     pub zoomed: bool,
+    /// How the cursor of the pane's shell is drawn besides what the shell
+    /// asks for. Only the pane that the keyboard is in has it set: the
+    /// cursor of every other pane is an outline.
+    pub cursor: CursorLook,
+    /// The pane flashes: the background of all of its cells is moved
+    /// toward the colour of the text, as the pane's bell is told.
+    pub flash: bool,
+}
+
+/// How the cursor of a shell is drawn in the pane that the keyboard is in,
+/// where that is not as its terminal says. The default is as the terminal
+/// says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CursorLook {
+    /// The shape to draw in place of the one the terminal has, if any.
+    pub shape: Option<CursorShape>,
+    /// The cursor is not drawn at all, as it is in the dark half of a
+    /// blink.
+    pub hidden: bool,
 }
 
 /// What is shown over a terminal's own picture. Positions are viewport
@@ -375,6 +394,18 @@ impl Frame {
         let strip = |x, y| self.strip.part_at(x, y);
         let panes = self.panes.iter().map(|shown| (shown.id(), shown.area()));
         self.layout.target_at(x, y, self.maximized, strip, panes)
+    }
+
+    /// The cell of the grid that the pixel at (x, y) of the picture is in,
+    /// as (column, row), which is a cell below 0 or past the last for a
+    /// pixel that is beyond the grid: see [`Layout::cell_at`].
+    pub fn cell_at(&self, x: f64, y: f64) -> (i32, i32) {
+        self.layout.cell_at(x, y)
+    }
+
+    /// The width and height in pixels of one cell.
+    pub fn cell_size(&self) -> (u32, u32) {
+        self.layout.cell_size()
     }
 
     /// Brings the picture in `pixels` up to date with the strip as it has
@@ -756,6 +787,8 @@ pub(super) mod tests {
             focused: true,
             broadcast: false,
             zoomed: false,
+            cursor: CursorLook::default(),
+            flash: false,
         }
     }
 

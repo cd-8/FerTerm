@@ -87,6 +87,54 @@ opacity = 1.0
 # keeps: a whole number from 0 to 100000. With 0 none are kept.
 lines = 10000
 
+[bell]
+# What happens in a pane when a program in it rings the bell (the BEL
+# character, which a shell sends when a completion has nothing to offer and
+# a program sends to say it wants you): one of "off", "visual" or "audible".
+# With "off" nothing happens in the pane. With "visual" the pane flashes
+# once, its background brightened for a moment. With "audible" the system's
+# default sound is played. However often a pane rings, it is told at most
+# five times a second.
+#
+# Whatever this says, a bell in a tab that is not shown puts the same mark on
+# that tab that any other output does, and flash_taskbar applies.
+mode = "off"
+# Whether the button of the window in the taskbar flashes when a bell comes
+# while the window does not have the keyboard, and when a tab that
+# toggle_notify_on_activity or toggle_notify_when_done is on for has
+# something to tell: true or false. It flashes until the window is in front.
+flash_taskbar = true
+
+[cursor]
+# The shape of the cursor of a shell: one of "block", "beam" or "underline".
+# A beam is a thin bar at the left edge of the cell. The cursor of a window
+# that does not have the keyboard, and of a pane that the keyboard is not
+# in, is always the outline of a block. A program that asks for a shape of
+# its own, as editors do, has it until it asks for the default again; it
+# then asks for what the shell had, and so it is the one set here. A request
+# for a blinking block, which is what a terminal has to begin with, cannot
+# be told from no request, so it gets the shape and the blink set here too.
+shape = "block"
+# Whether the cursor blinks, about twice a second, while the window has the
+# keyboard: true or false. It blinks for ten seconds after the last key
+# press or output, and then stays shown, and starts again with the next one,
+# so that an idle window costs nothing. A program that asks for a cursor
+# that blinks, or one that does not, has what it asks for.
+blink = true
+
+[paste]
+# Whether a paste of more than one line asks first: true or false. It asks
+# with a line at the bottom of the pane, "Paste 3 lines? Enter to paste, Esc
+# to cancel", and only where the program in the pane has not turned on
+# bracketed paste: such a program is told that the text is a paste and takes
+# it as one, but a shell that has not would run each line as a command.
+warn_on_multiline = true
+# Whether the blanks and line breaks at the end of what is pasted are left
+# off: true or false. A command that was copied with its line break at the
+# end then waits for Enter instead of running by itself. What is left of
+# the text is counted for warn_on_multiline.
+trim_trailing_whitespace = true
+
 [shell]
 # The program that runs in every pane: a string, either a path or a file
 # name to look for on the PATH. Empty means the platform's usual shell: on
@@ -351,6 +399,37 @@ show_index = true
 # by close_tab all the same.
 close_button = true
 
+# What the mouse does in the panes, which is all the mouse does there that a
+# program does not ask for itself: a program that has asked to be told of the
+# mouse, as vim, htop, tmux and mc do, is sent it, and only while Shift is
+# held does the mouse select, as it always does for any other program.
+#
+# The wheel scrolls the pane under the pointer, three lines to a step, or a
+# page with Shift held. In a program on the alternate screen that did not ask
+# for the mouse, it sends it the arrow keys that go up and down instead.
+# Pressing and dragging selects characters, a double click a word, a triple
+# click a line, and Shift with a click moves the end of the selection. The
+# selection is shown as visual mode's is, but it does not change the mode:
+# typing in insert mode drops it and goes to the shell as ever, copy
+# (ctrl+shift+c) copies it, and a click that is not a drag drops it. Ctrl
+# with a click on an address that starts with http:// or https:// opens it.
+# A line between two panes is dragged to move it.
+[mouse]
+# Whether a selection that the mouse has made is put on the clipboard when
+# the button comes up: true or false.
+copy_on_select = true
+# What a click of the right button does: one of "clipboard", "paste" or
+# "off". With "clipboard" it copies the selection and drops it if there is
+# one, and pastes if there is none. With "paste" it always pastes, and with
+# "off" it does nothing.
+right_click = "clipboard"
+# Whether a click of the middle button pastes: true or false.
+middle_click_paste = false
+# The characters that end a word for a double click, as they are written one
+# after another in a string: a string. Blanks always do, whether or not they
+# are here.
+word_separators = " ()[]{}'\""
+
 # The colours of the terminal and of the window around it.
 #
 # They come from a colour scheme, which gives the text, what lies behind it,
@@ -468,11 +547,12 @@ scheme = "Tabby Default"
 #   move_line_start move_line_end move_top move_bottom
 #   scroll_line_up scroll_line_down
 #   scroll_half_page_up scroll_half_page_down
-#   scroll_page_up scroll_page_down
+#   scroll_page_up scroll_page_down scroll_to_top scroll_to_bottom
 #   yank copy paste
 #   search_forward search_backward search_next search_previous
 #   hint_copy hint_open
 #   toggle_recording play_recording
+#   select_all copy_current_path save_output clear_scrollback
 #   split_left split_down split_up split_right
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
 #   focus_next_pane focus_previous_pane toggle_pane_zoom
@@ -488,6 +568,7 @@ scheme = "Tabby Default"
 #   choose_profile duplicate_tab restart_pane
 #   toggle_pin_tab explode_tab combine_tabs switch_profile
 #   toggle_broadcast_all
+#   toggle_notify_on_activity toggle_notify_when_done
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
 #   command_palette choose_color_scheme open_settings
@@ -633,13 +714,13 @@ scheme = "Tabby Default"
 # with every pane in them. The one shown stays shown. They have no keys.
 #
 # tab_menu lists what can be done to the tab that is shown: rename it,
-# colour it, move it left or right, pin it or let it go, duplicate it, split
-# its pane on any side, close it, close the other tabs, those to the right of
-# it or those to the left of it. Choosing an entry runs its command, as in
-# command_palette. It has no key, and a click with the right button on a
-# tab opens it, after showing that tab. A click with the middle button on a
-# tab closes it, and so does a click on the cross that is on the tab under
-# the pointer.
+# colour it, move it left or right, pin it or let it go, duplicate it, copy
+# the directory of its pane (copy_current_path), split its pane on any side,
+# close it, close the other tabs, those to the right of it or those to the
+# left of it. Choosing an entry runs its command, as in command_palette. It
+# has no key, and a click with the right button on a tab opens it, after
+# showing that tab. A click with the middle button on a tab closes it, and
+# so does a click on the cross that is on the tab under the pointer.
 #
 # choose_profile lists the profiles there are, to choose one by typing and
 # open a tab with it, as a command is chosen from command_palette: those of
@@ -697,8 +778,9 @@ scheme = "Tabby Default"
 # in the place of that tab, in the order the panes are listed in: from the
 # one at the top left, a side of a split above or on the left before the
 # other. The tab of the pane the keyboard is in is the tab that was there,
-# with its name, and is the one shown; the others have its colour and its
-# pin and no name. Nothing is closed and no shell is started: every pane
+# with its name, and is the one shown; the others have its colour, its
+# pin, what it is asked to tell of (see toggle_notify_on_activity) and no
+# name. Nothing is closed and no shell is started: every pane
 # goes on running where it was, and keeps what it shows. A tab of one pane is
 # left as it is.
 #
@@ -717,6 +799,34 @@ scheme = "Tabby Default"
 # and "ctrl+<", which can be bound to the two in [keys.insert] and
 # [keys.normal] below; on a layout where < and > have keys of their own, the
 # keys are those written the way the notation above says.
+# toggle_notify_on_activity turns on or off, for the tab on show, being told
+# when something is printed in it while nobody is looking: the tab is not on
+# show, or the window does not have the keyboard. The tab is then marked as
+# it is by any output, and the button of the window in the taskbar flashes
+# (unless flash_taskbar under [bell] is off) until the window is in front.
+# Only the first output is told; the next is not until the tab has been
+# looked at, so a build that prints for an hour is one message. It is a
+# setting of the tab, off in a new tab, which its menu shows: the tab_menu
+# lists it as "Notify on activity", with a box that is ticked while it is
+# on. It has no keys: the palette and that menu have it. FerTerm shows no
+# message of the system's (a "toast") for it: that is a part of the system
+# that a program as small as this one does not take on, and a flashing
+# button and a marked tab say as much.
+#
+# toggle_notify_when_done is the same for a tab whose output has stopped: it
+# tells when the tab has printed something that nobody saw and has then been
+# quiet for 5 seconds, which is how a command that takes a while looks from
+# outside. A tab that is looked at before that has nothing to tell. It is
+# listed in the tab_menu as "Notify when done", and has no keys either.
+#
+# paste sends the text on the clipboard to the shell of the pane the
+# keyboard is in, and to the other panes of a tab that broadcasts, or of every
+# tab where toggle_broadcast_all is on. It is on
+# ctrl+shift+v and shift+insert in insert mode and on p in normal mode,
+# which goes on to insert mode. What is done to the text first is set under
+# [paste] above: the blanks and line breaks at its end are left off, and a
+# text of more than one line is asked about, with a line over the pane,
+# unless the program in the pane has turned on bracketed paste.
 #
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the
@@ -767,6 +877,62 @@ scheme = "Tabby Default"
 # that many tenths of the way, + and - (or ] and [) double the speed and
 # halve it, and q closes the pane. In normal mode the pane is like any
 # other: its text can be scrolled through, searched and copied.
+#
+# scroll_to_top and scroll_to_bottom scroll the view of the pane the
+# keyboard is in to the oldest line it holds, and back down to the live
+# screen. In normal mode the cursor goes along, to the first line held or
+# to the last, as it does when a page scrolled goes on to the end (g g and
+# G move the cursor to the oldest line and the newest one with text, and
+# the view follows it). In insert mode they, and the scroll commands that
+# move less, work on the view alone: they are on the keys that Windows
+# Terminal and Tabby have for them, shift+pageup and shift+pagedown for
+# scroll_page_up and scroll_page_down, ctrl+shift+up and ctrl+shift+down
+# for scroll_line_up and scroll_line_down, and ctrl+shift+home and
+# ctrl+shift+end for scroll_to_top and scroll_to_bottom. The shell does not
+# get those six chords; with the Shift or the Control left off the keys are
+# the shell's. Typing, or pasting, returns the view to the live screen.
+#
+# select_all selects every line the pane holds, scrollback and screen, from
+# the oldest to the newest one with anything on it, as a selection by
+# lines does in visual mode, with the view at the end of it. It is on
+# ctrl+shift+a in every mode. From insert mode it enters normal mode, for
+# the selection belongs to it: y copies it and goes on in normal mode, copy
+# copies it and stays in visual mode, and i goes back to the shell. copy is
+# on ctrl+shift+c in insert mode, and in visual mode too, so that the keys
+# that select all and copy it are the same wherever they are pressed.
+#
+# copy_current_path puts the directory that the pane is in on the clipboard
+# and says which in a notice, as Tabby's "Copy current path" does. That is
+# the directory its shell says it is in (a shell that writes OSC 7 or
+# OSC 9;9 in its prompt does), and else the one the pane was started in
+# if its profile has a directory. If there is none, a notice says so. It
+# has no key: the palette has it, and so does the menu of a tab.
+#
+# save_output writes all the text of the pane to a file, as Tabby's "Export
+# to file" does: scrollback and screen as a pane copies them, a line that
+# wrapped being one line, with the blanks after the end of a line and the
+# blank rows below the last text left out, and one line break at the end,
+# which is \r\n on Windows. A line over the bottom of the pane asks for the
+# file, and starts with one made up in the user's Documents folder (the one
+# Windows says, which may be on OneDrive): ferterm-, what the pane is
+# called, and the moment in UTC, as in ferterm-bash-2026-12-11T14-03-22Z.txt.
+# Enter writes it, Escape leaves, ctrl+u empties the line, and what is typed
+# that is not a whole path is a file in the Documents folder. A notice
+# says where the text went. A file that is there is never written over: the
+# line is asked again as it was typed, with a notice, for another name. So it
+# is when the file cannot be made, and the notice says why; no folder is made
+# for it. It has no key: the palette has it.
+#
+# clear_scrollback forgets the lines of the pane that have scrolled off its
+# screen, and returns its view to the live screen. The screen stays as it
+# is, and so does the shell, which is not told. In normal mode the cursor
+# goes to the oldest line left, and a selection is let go.
+# It has no key: the palette has it. A shell that writes the escape sequence
+# for it (ESC [ 3 J) does the same.
+#
+# increase_font_size is on ctrl+= and on ctrl++, which is Ctrl and Shift
+# with the key of the equals sign on a keyboard that types a plus there, as
+# Tabby has it.
 
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]

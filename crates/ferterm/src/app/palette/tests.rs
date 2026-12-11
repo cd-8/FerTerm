@@ -94,7 +94,10 @@ fn an_entry_has_the_keys_that_run_its_command() {
     assert_eq!(keys_of(&normal, Command::ClosePane), ["ctrl+shift+w"]);
     assert_eq!(keys_of(&normal, Command::NewTab), ["ctrl+t"]);
     assert_eq!(keys_of(&normal, Command::CloseTab), ["ctrl+w"]);
-    assert_eq!(keys_of(&normal, Command::IncreaseFontSize), ["ctrl+="]);
+    assert_eq!(
+        keys_of(&normal, Command::IncreaseFontSize),
+        ["ctrl+=", "ctrl++"]
+    );
     // Copying has no key in normal mode, and is listed all the same.
     assert_eq!(keys_of(&normal, Command::Copy), [] as [&str; 0]);
 
@@ -123,11 +126,14 @@ fn the_keys_of_several_modes_are_listed_once_each() {
         &entry.unwrap().keys
     };
     // Bound alike in all three, and so there once.
-    assert_eq!(keys_of(Command::IncreaseFontSize), ["ctrl+="]);
+    assert_eq!(keys_of(Command::IncreaseFontSize), ["ctrl+=", "ctrl++"]);
     assert_eq!(keys_of(Command::Move(Motion::Down)), ["j", "down"]);
     // In the order of the modes given.
     assert_eq!(keys_of(Command::Copy), ["ctrl+shift+c"]);
-    assert_eq!(keys_of(Command::Paste), ["ctrl+shift+v", "p"]);
+    assert_eq!(
+        keys_of(Command::Paste),
+        ["ctrl+shift+v", "shift+insert", "p"]
+    );
     assert_eq!(
         keys_of(Command::EnterMode(Mode::Normal)),
         ["ctrl+shift+space", "v", "esc"]
@@ -233,10 +239,10 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
         "s",
         &[
             "split_up",
+            "select_all",
             "split_left",
             "split_down",
             "search_next",
-            "split_right",
         ],
     ),
     // The first letters of words.
@@ -312,8 +318,8 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
     // `tab` is a word of twenty-seven names. Its letters are also, in their
-    // order, in what thirteen other commands do: as a word in the first seven of
-    // them, the one with the shorter name first, and further and further
+    // order, in what seventeen other commands do: as a word in the first nine
+    // of them, the one with the shorter name first, and further and further
     // apart in the rest, down to the `t` of `List`, the `a` of `command`
     // and the `b` of `by`.
     assert_eq!(
@@ -353,11 +359,15 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "toggle_pane_zoom",
             "toggle_broadcast",
             "toggle_broadcast_all",
+            "toggle_notify_when_done",
+            "toggle_notify_on_activity",
             "split_up",
             "focus_pane_up",
             "split_down",
             "enter_normal",
+            "scroll_to_top",
             "focus_pane_down",
+            "select_all",
             "command_palette",
         ]
     );
@@ -726,7 +736,7 @@ fn whenever_what_is_typed_changes_the_best_find_is_selected() {
     let mut palette = self::palette(3);
     palette.select(Step::Last);
     palette.type_text("s");
-    assert_eq!(names(&palette), ["split_up", "split_left", "split_down"]);
+    assert_eq!(names(&palette), ["split_up", "select_all", "split_left"]);
     assert_eq!(selected(&palette), Some("split_up"));
 }
 

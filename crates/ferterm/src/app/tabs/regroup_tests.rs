@@ -374,6 +374,20 @@ fn the_pieces_of_a_pinned_tab_are_pinned() {
 }
 
 #[test]
+fn the_pieces_of_a_tab_that_tells_of_activity_tell_of_it_too() {
+    let mut tabs = mixed();
+    assert_eq!(tabs.toggle_notify_on_activity(), Some(true));
+    let _ = tabs.explode_tab();
+    for _ in 0..tabs.tabs.len() {
+        let _ = tabs.next_tab();
+        let told = tabs.watch().on_activity();
+        // Only the tab that was exploded had it, and its pieces.
+        let pieces = [1, 2, 3].contains(&shown(&tabs).unwrap());
+        assert_eq!(told, pieces, "{:?}", shown(&tabs));
+    }
+}
+
+#[test]
 fn exploding_ends_what_a_tab_had_of_zoom_and_broadcast() {
     let mut tabs = mixed();
     let _ = tabs.toggle_zoom();

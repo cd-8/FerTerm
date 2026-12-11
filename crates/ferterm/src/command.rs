@@ -74,6 +74,9 @@ pub enum ScrollAmount {
     Line,
     HalfPage,
     Page,
+    /// As far as the view goes: to the oldest line held, or back down to the
+    /// live screen.
+    All,
 }
 
 /// What is done with the thing a user picks by its label.
@@ -135,6 +138,17 @@ pub enum Command {
     /// List the recordings there are, to choose one by typing and play it
     /// in a tab of its own.
     PlayRecording,
+
+    /// Select every line the focused pane holds, scrollback and screen, as
+    /// visual mode does by lines, so that copying takes all of it.
+    SelectAll,
+    /// Copy the directory that the focused pane is in to the clipboard.
+    CopyCurrentPath,
+    /// Ask for a file to write the text of the focused pane to, scrollback
+    /// and screen, and write it there.
+    SaveOutput,
+    /// Forget the scrollback of the focused pane, keeping its screen.
+    ClearScrollback,
 
     /// Divide the focused pane and start a shell in the new half, which is
     /// the one on the given side of it.
@@ -223,6 +237,14 @@ pub enum Command {
     /// Send what is typed to every pane of every tab, or to the focused
     /// pane only.
     ToggleBroadcastAll,
+    /// Turn on or off, for the current tab, being told when something is
+    /// printed in it that nobody is looking at: the tab is marked and the
+    /// window's taskbar button flashes.
+    ToggleNotifyOnActivity,
+    /// Turn on or off, for the current tab, being told when it has printed
+    /// something that nobody saw and has then been quiet for a few seconds,
+    /// as a command that takes a while is when it ends.
+    ToggleNotifyWhenDone,
 
     IncreaseFontSize,
     DecreaseFontSize,
@@ -306,6 +328,8 @@ command_names! {
     "scroll_half_page_down" => ScrollDown(ScrollAmount::HalfPage),
     "scroll_page_up"        => ScrollUp(ScrollAmount::Page),
     "scroll_page_down"      => ScrollDown(ScrollAmount::Page),
+    "scroll_to_top"         => ScrollUp(ScrollAmount::All),
+    "scroll_to_bottom"      => ScrollDown(ScrollAmount::All),
 
     "yank"                  => Yank,
     "copy"                  => Copy,
@@ -321,6 +345,11 @@ command_names! {
 
     "toggle_recording"      => ToggleRecording,
     "play_recording"        => PlayRecording,
+
+    "select_all"            => SelectAll,
+    "copy_current_path"     => CopyCurrentPath,
+    "save_output"           => SaveOutput,
+    "clear_scrollback"      => ClearScrollback,
 
     "split_left"            => Split(Direction::Left),
     "split_down"            => Split(Direction::Down),
@@ -372,6 +401,8 @@ command_names! {
     "combine_tabs"          => CombineTabs,
     "switch_profile"        => SwitchProfile,
     "toggle_broadcast_all"  => ToggleBroadcastAll,
+    "toggle_notify_on_activity" => ToggleNotifyOnActivity,
+    "toggle_notify_when_done"   => ToggleNotifyWhenDone,
 
     "increase_font_size"    => IncreaseFontSize,
     "decrease_font_size"    => DecreaseFontSize,
@@ -426,7 +457,7 @@ impl Command {
         // fails to compile.
         match self {
             EnterMode(Mode::Insert) => "Go to insert mode, where keys go to the shell",
-            EnterMode(Mode::Normal) => "Go to normal mode to move over screen and scrollback",
+            EnterMode(Mode::Normal) => "Go to normal mode to move over text and scrollback",
             EnterMode(Mode::Visual) => "Start selecting characters at the cursor",
             EnterVisualLine => "Start selecting whole lines at the cursor",
             Cancel => "Drop the selection and anything half done",
@@ -449,6 +480,8 @@ impl Command {
             ScrollDown(ScrollAmount::HalfPage) => "Scroll half a page towards newer output",
             ScrollUp(ScrollAmount::Page) => "Scroll a page towards older output",
             ScrollDown(ScrollAmount::Page) => "Scroll a page towards newer output",
+            ScrollUp(ScrollAmount::All) => "Scroll up to the start of the scrollback",
+            ScrollDown(ScrollAmount::All) => "Scroll back down to the live screen",
 
             Yank => "Copy the selection and return to normal mode",
             Copy => "Copy the selection to the clipboard",
@@ -465,6 +498,11 @@ impl Command {
             ToggleRecording => "Record what the pane shows to a file, or stop",
             PlayRecording => "Play a recording chosen from a list, in a new tab",
 
+            SelectAll => "Select all the text of the pane, scrollback too",
+            CopyCurrentPath => "Copy the directory the pane is in",
+            SaveOutput => "Save the text of the pane to a file",
+            ClearScrollback => "Forget the scrollback, keeping the screen",
+
             Split(Direction::Left) => "Split the pane in two, the new one on the left",
             Split(Direction::Down) => "Split the pane in two, the new one below",
             Split(Direction::Up) => "Split the pane in two, the new one above",
@@ -474,7 +512,7 @@ impl Command {
             FocusPane(Direction::Up) => "Move the focus to the pane above",
             FocusPane(Direction::Right) => "Move the focus to the pane on the right",
             FocusNextPane => "Move the focus to the next pane in reading order",
-            FocusPreviousPane => "Move the focus to the previous pane in reading order",
+            FocusPreviousPane => "Move the focus back one pane in reading order",
             TogglePaneZoom => "Zoom the pane to all of the tab, or back",
             ResizePane(Direction::Left) => "Move the pane's line to the left",
             ResizePane(Direction::Down) => "Move the pane's line down",
@@ -493,7 +531,7 @@ impl Command {
             MoveTabLeft => "Move the tab one place to the left",
             MoveTabRight => "Move the tab one place to the right",
             GoToTab(place) => TAB_PLACES[usize::from(place).saturating_sub(1).min(9)],
-            ToggleLastTab => "Switch back to the tab that was shown before this one",
+            ToggleLastTab => "Switch back to the tab shown before this one",
             CloseOtherTabs => "Close every tab but this one",
             CloseTabsToTheRight => "Close the tabs to the right of this one",
             CloseTabsToTheLeft => "Close the tabs to the left of this one",
@@ -506,16 +544,18 @@ impl Command {
             CombineTabs => "Bring the panes of every tab into this one",
             SwitchProfile => "Run a profile chosen from a list in this pane",
             ToggleBroadcastAll => "Type in every pane of every tab at once, or in one",
+            ToggleNotifyOnActivity => "Tell when output comes in this tab unseen, or stop",
+            ToggleNotifyWhenDone => "Tell when this tab's output stops unseen, or stop",
 
             IncreaseFontSize => "Make the text bigger",
             DecreaseFontSize => "Make the text smaller",
             ResetFontSize => "Return the text to its configured size",
 
             ToggleAlwaysOnTop => "Keep the window on top of all others, or stop",
-            ToggleFullscreen => "Show the window over the whole screen, or put it back",
+            ToggleFullscreen => "Make the window fill the screen, or put it back",
             NewWindow => "Open another window of the program",
 
-            Palette => "List every command, to find one by typing and run it",
+            Palette => "List every command, to find one by typing & run it",
             ChooseColorScheme => "Choose a colour scheme, with a live preview",
             OpenSettings => "Open the config file in your editor",
 
@@ -626,6 +666,8 @@ mod tests {
                 "scroll_half_page_down",
                 "scroll_page_up",
                 "scroll_page_down",
+                "scroll_to_top",
+                "scroll_to_bottom",
                 "yank",
                 "copy",
                 "paste",
@@ -637,6 +679,10 @@ mod tests {
                 "hint_open",
                 "toggle_recording",
                 "play_recording",
+                "select_all",
+                "copy_current_path",
+                "save_output",
+                "clear_scrollback",
                 "split_left",
                 "split_down",
                 "split_up",
@@ -686,6 +732,8 @@ mod tests {
                 "combine_tabs",
                 "switch_profile",
                 "toggle_broadcast_all",
+                "toggle_notify_on_activity",
+                "toggle_notify_when_done",
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size",

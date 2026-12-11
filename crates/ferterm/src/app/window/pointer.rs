@@ -1,21 +1,27 @@
 //! What the mouse does to the window, worked out without a window.
 //!
-//! A terminal never hears of the mouse. The strip, the edges of the window
-//! and its panes do: a [`Pointer`] is told what the pointer is over and
-//! when its button goes down and comes up, and says what that leads to. One
-//! answer is how the buttons of the strip should look, its tabs among them,
-//! the other what to do to the window, its tabs or its panes. Doing it is
-//! the caller's part.
+//! The strip, the edges of the window and its panes hear of the mouse: a
+//! [`Pointer`] is told what the pointer is over and when its button goes
+//! down and comes up, and says what that leads to. One answer is how the
+//! buttons of the strip should look, its tabs among them, the other what to
+//! do to the window, its tabs or its panes. Doing it is the caller's part.
 //!
 //! The left button does most of it. The middle one closes the tab it is
 //! pressed and let go of on, and the right one asks for the menu of the tab
 //! it is pressed on. A tab can also be dragged along the strip, which is
 //! [`Pointer::drag`].
+//!
+//! A press in a pane, or between the panes, is the session's to make sense
+//! of, and the pointer only counts it. How many presses of a button there
+//! have been in a row is told with the press, and the release of a button
+//! that went down there is told whenever and wherever it comes, so that
+//! whoever has the press can end it.
 
 use std::time::{Duration, Instant};
 
+use ferterm_core::MouseButton;
+
 use super::super::frame::{Edge, Target};
-use super::super::pane::PaneId;
 use super::super::strip::{Button, Look, Part};
 
 /// How long after a press a second one still makes a double click, and how
@@ -36,8 +42,17 @@ pub enum Action {
     /// Show the tab at this place among the tabs, counted from 0 at the
     /// left.
     SelectTab(usize),
-    /// Give the keyboard to this pane.
-    FocusPane(PaneId),
+    /// A mouse button went down in a pane or between the panes, for the
+    /// session to see to. `clicks` is how many presses of this button there
+    /// have been in a row, close to each other in time and in place: 1, 2
+    /// or 3, and then 1 again.
+    PanePress {
+        button: MouseButton,
+        clicks: u8,
+    },
+    /// A mouse button that went down in a pane or between the panes came
+    /// up, wherever the pointer is now.
+    PaneRelease(MouseButton),
     /// Close the tab at this place among the tabs.
     CloseTab(usize),
     /// Ask for a new name for the tab at this place among the tabs.
@@ -67,9 +82,10 @@ pub enum Action {
 /// clicked twice, one click soon after the other, is asked for a new name
 /// by the second. Moving or resizing the window starts the moment the mouse button goes
 /// down, because from then on it is the windowing system that follows the
-/// pointer, and it sees no more of that press here. A pane is given the
-/// keyboard the moment the button goes down in it too: there is nothing
-/// to call off, and the next key typed is for that pane.
+/// pointer, and it sees no more of that press here. A press in a pane is the
+/// session's to make sense of the moment it is made: there is nothing to call
+/// off, and the pointer only counts the presses in a row and remembers which
+/// buttons are down there.
 #[derive(Debug, Default)]
 pub struct Pointer {
     /// What the pointer is over. `None` while it is outside the window.
@@ -87,6 +103,13 @@ pub struct Pointer {
     doubled: bool,
     /// The tab the middle button went down on and has not come up from.
     held_middle: Option<usize>,
+    /// Which mouse buttons went down in a pane or between the panes and
+    /// have not come up: left, middle and right, in that order.
+    down_in_panes: [bool; 3],
+    /// When and where the last press in a pane or between the panes was,
+    /// with which button and as which in a row, if one that follows can
+    /// still make a double click of it.
+    pane_press: Option<(Instant, (f64, f64), MouseButton, u8)>,
 }
 
 impl Pointer {
@@ -106,13 +129,13 @@ impl Pointer {
     ///
     /// On the grip the first press moves the window, and a second one soon
     /// after and close by makes it a double click, which maximises the
-    /// window or puts it back. In a pane a press asks for the keyboard to
-    /// go there, whether or not it is there already, and between the panes
-    /// it asks for nothing.
+    /// window or puts it back. In a pane, or between the panes, a press is
+    /// the session's: see [`Pointer::pane_pressed`].
     pub fn pressed(&mut self, now: Instant, place: (f64, f64)) -> Option<Action> {
         // A button still held here was let go of where nothing told of it.
         self.held = None;
         self.doubled = false;
+        self.down_in_panes[slot(MouseButton::Left)] = false;
         let before = self.grip_press.take();
         let before_tab = self.tab_press.take();
         match self.over? {
@@ -141,9 +164,60 @@ impl Pointer {
                 }
             }
             Target::Edge(edge) => Some(Action::Resize(edge)),
-            Target::Pane(pane) => Some(Action::FocusPane(pane)),
-            Target::Between => None,
+            Target::Pane(_) | Target::Between => self.pane_pressed(MouseButton::Left, now, place),
         }
+    }
+
+    /// A mouse button went down at the time `now`, with the pointer at
+    /// `place`, measured as for [`Pointer::pressed`]. Returns the press if
+    /// the pointer is in a pane or between the panes, to be seen to by the
+    /// session, and `None` for anywhere else, which is for the other
+    /// methods that tell of a press.
+    ///
+    /// A press makes a double click of the one before it if it is of the
+    /// same button, soon after it and close to it; a third makes it a
+    /// triple click, and a fourth starts over.
+    pub fn pane_pressed(
+        &mut self,
+        button: MouseButton,
+        now: Instant,
+        place: (f64, f64),
+    ) -> Option<Action> {
+        if !matches!(self.over?, Target::Pane(_) | Target::Between) {
+            return None;
+        }
+        let clicks = match self.pane_press.take() {
+            Some((then, there, was, clicks))
+                if was == button && is_double_click(then, there, now, place) =>
+            {
+                clicks % 3 + 1
+            }
+            _ => 1,
+        };
+        self.pane_press = Some((now, place, button, clicks));
+        self.down_in_panes[slot(button)] = true;
+        Some(Action::PanePress { button, clicks })
+    }
+
+    /// A mouse button came up. Returns its release if it had gone down in a
+    /// pane or between the panes, and has not come up since.
+    pub fn pane_released(&mut self, button: MouseButton) -> Option<Action> {
+        let was_down = std::mem::take(&mut self.down_in_panes[slot(button)]);
+        was_down.then_some(Action::PaneRelease(button))
+    }
+
+    /// The button that went down in a pane or between the panes and is
+    /// still down: the left one, or else the middle one, or else the right
+    /// one.
+    pub fn held_in_panes(&self) -> Option<MouseButton> {
+        [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
+            .into_iter()
+            .find(|&button| self.down_in_panes[slot(button)])
+    }
+
+    /// What the pointer is over: `None` while it is outside the window.
+    pub fn over(&self) -> Option<Target> {
+        self.over
     }
 
     /// The left button came up. Returns the job of the strip's button it had
@@ -254,10 +328,19 @@ impl Pointer {
     /// The edge of the window that a press would resize it by, which is
     /// what the shape of the pointer should say.
     pub fn edge(&self) -> Option<Edge> {
-        match (self.held, self.over) {
-            (None, Some(Target::Edge(edge))) => Some(edge),
+        match (self.held, self.held_in_panes(), self.over) {
+            (None, None, Some(Target::Edge(edge))) => Some(edge),
             _ => None,
         }
+    }
+}
+
+/// Where a mouse button is in the lists of those that went down in panes.
+fn slot(button: MouseButton) -> usize {
+    match button {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
     }
 }
 
@@ -271,6 +354,7 @@ fn is_double_click(then: Instant, there: (f64, f64), now: Instant, place: (f64, 
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::pane::PaneId;
     use super::*;
 
     const MINIMIZE: Option<Target> = Some(Target::Strip(Part::Button(Button::Minimize)));
@@ -553,47 +637,129 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_press_in_a_pane_gives_it_the_keyboard_at_once() {
-        let (mut pointer, now) = pointer_over(PANE);
-        let here = Some(Action::FocusPane(PaneId(3)));
-        // The press is what asks. Nothing is set apart for it, and nothing
-        // is left for the release to do.
-        assert_eq!(pointer.pressed(now, HERE), here);
-        assert_eq!((pointer.marked(), pointer.edge()), (None, None));
-        assert_eq!(pointer.released(), None);
-        // Twice in a row is twice that, and nothing of a double click.
-        assert_eq!(pointer.pressed(now + millis(100), HERE), here);
+    const LEFT: MouseButton = MouseButton::Left;
+    const MIDDLE: MouseButton = MouseButton::Middle;
+    const RIGHT: MouseButton = MouseButton::Right;
 
-        // It is the pane the pointer is over when the button goes down.
-        pointer.moved(Some(Target::Pane(PaneId(8))));
-        let there = Some(Action::FocusPane(PaneId(8)));
-        assert_eq!(pointer.pressed(now + millis(200), HERE), there);
-        // Dragged from there to a button and let go, it is no click on the
-        // button. Nor is a press on a button that is let go of in a pane
-        // anything to either of them.
-        pointer.moved(CLOSE);
-        assert_eq!(pointer.released(), None);
-        assert_eq!(pointer.pressed(now + millis(300), HERE), None);
-        pointer.moved(PANE);
-        assert_eq!(pointer.released(), None);
+    fn press(button: MouseButton, clicks: u8) -> Option<Action> {
+        Some(Action::PanePress { button, clicks })
     }
 
     #[test]
-    fn what_is_between_the_panes_and_the_outside_take_no_presses() {
-        for nowhere in [BETWEEN, OUTSIDE] {
-            let (mut pointer, now) = pointer_over(nowhere);
-            assert_eq!(pointer.pressed(now, HERE), None);
-            assert_eq!(pointer.marked(), None);
-            assert_eq!(pointer.released(), None);
-            // Coming to a button with the mouse button down is no click.
-            pointer.pressed(now, HERE);
-            pointer.moved(CLOSE);
-            assert_eq!(pointer.released(), None);
-        }
+    fn a_press_in_a_pane_is_told_at_once_and_its_release_wherever_it_comes() {
+        let (mut pointer, now) = pointer_over(PANE);
+        // The press is what asks. Nothing is set apart for it.
+        assert_eq!(pointer.pressed(now, HERE), press(LEFT, 1));
+        assert_eq!((pointer.marked(), pointer.edge()), (None, None));
+        assert_eq!(pointer.held_in_panes(), Some(LEFT));
+
+        // Dragged from there to a button and let go, it is no click on the
+        // button, and the release is told all the same.
+        pointer.moved(CLOSE);
+        // Only passing over it: it is not pressed.
+        assert_eq!(pointer.marked(), Some((Button::Close, Look::Hover)));
+        assert_eq!(pointer.released(), None);
+        assert_eq!(pointer.pane_released(LEFT), Some(Action::PaneRelease(LEFT)));
+        assert_eq!(pointer.held_in_panes(), None);
+        // Only once.
+        assert_eq!(pointer.pane_released(LEFT), None);
+
+        // A press on a button that is let go of in a pane is nothing to the
+        // panes.
+        assert_eq!(pointer.pressed(now + millis(1000), HERE), None);
+        pointer.moved(PANE);
+        assert_eq!(pointer.pane_released(LEFT), None);
+        assert_eq!(pointer.held_in_panes(), None);
+    }
+
+    #[test]
+    fn a_press_between_the_panes_is_told_too_and_one_outside_is_not() {
+        let (mut pointer, now) = pointer_over(BETWEEN);
+        assert_eq!(pointer.pressed(now, HERE), press(LEFT, 1));
+        assert_eq!(pointer.marked(), None);
+        assert_eq!(pointer.pane_released(LEFT), Some(Action::PaneRelease(LEFT)));
+
+        let (mut pointer, now) = pointer_over(OUTSIDE);
+        assert_eq!(pointer.pressed(now, HERE), None);
+        assert_eq!(pointer.pane_pressed(RIGHT, now, HERE), None);
+        assert_eq!(pointer.held_in_panes(), None);
+        // Coming to a button with the mouse button down is no click.
+        pointer.moved(CLOSE);
+        assert_eq!(pointer.released(), None);
         // Nor does a release with nothing pressed do anything.
         let (mut pointer, _) = pointer_over(CLOSE);
         assert_eq!(pointer.released(), None);
+        assert_eq!(pointer.pane_released(LEFT), None);
+    }
+
+    #[test]
+    fn presses_in_a_row_in_a_pane_are_counted_to_three_and_then_start_over() {
+        let (mut pointer, now) = pointer_over(PANE);
+        for (after, clicks) in [(0, 1), (100, 2), (200, 3), (300, 1), (400, 2)] {
+            let at = now + millis(after);
+            assert_eq!(pointer.pressed(at, HERE), press(LEFT, clicks), "{after}");
+            pointer.pane_released(LEFT);
+        }
+        // Too long after, or too far from, the one before is a first press.
+        let (x, y) = HERE;
+        assert_eq!(pointer.pressed(now + millis(1000), HERE), press(LEFT, 1));
+        assert_eq!(
+            pointer.pressed(now + millis(1100), (x + 40.0, y)),
+            press(LEFT, 1)
+        );
+        assert_eq!(
+            pointer.pressed(now + millis(1200), (x + 41.0, y + 3.0)),
+            press(LEFT, 2)
+        );
+    }
+
+    #[test]
+    fn presses_of_other_buttons_are_counted_each_for_itself() {
+        let (mut pointer, now) = pointer_over(PANE);
+        assert_eq!(pointer.pane_pressed(RIGHT, now, HERE), press(RIGHT, 1));
+        assert_eq!(pointer.held_in_panes(), Some(RIGHT));
+        // The other button is a first press, and so is the first again.
+        let soon = now + millis(100);
+        assert_eq!(pointer.pane_pressed(MIDDLE, soon, HERE), press(MIDDLE, 1));
+        assert_eq!(
+            pointer.pane_pressed(MIDDLE, soon + millis(1), HERE),
+            press(MIDDLE, 2)
+        );
+        assert_eq!(
+            pointer.pane_pressed(RIGHT, soon + millis(2), HERE),
+            press(RIGHT, 1)
+        );
+        // The first button that is held is the one that moving is told as.
+        assert_eq!(pointer.held_in_panes(), Some(MIDDLE));
+        pointer.pane_pressed(LEFT, soon + millis(3), HERE);
+        assert_eq!(pointer.held_in_panes(), Some(LEFT));
+        for button in [LEFT, MIDDLE, RIGHT] {
+            assert_eq!(
+                pointer.pane_released(button),
+                Some(Action::PaneRelease(button))
+            );
+        }
+        assert_eq!(pointer.held_in_panes(), None);
+    }
+
+    #[test]
+    fn a_pointer_with_a_button_down_in_a_pane_has_no_edge_to_resize_by() {
+        let (mut pointer, now) = pointer_over(PANE);
+        pointer.pressed(now, HERE);
+        pointer.moved(edge(Edge::Left));
+        assert_eq!(pointer.edge(), None);
+        pointer.pane_released(LEFT);
+        assert_eq!(pointer.edge(), Some(Edge::Left));
+    }
+
+    #[test]
+    fn a_press_that_never_came_up_is_made_up_for_by_the_next() {
+        let (mut pointer, now) = pointer_over(PANE);
+        pointer.pressed(now, HERE);
+        // The button came up where nothing told of it.
+        pointer.moved(GRIP);
+        assert!(pointer.pressed(now + millis(1000), HERE).is_some());
+        assert_eq!(pointer.held_in_panes(), None);
     }
 
     #[test]

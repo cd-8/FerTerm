@@ -61,6 +61,11 @@ const DIM_AMOUNT: u8 = 85;
 /// selection colour, out of 255.
 const SELECTION_AMOUNT: u8 = 128;
 
+/// How far a flash moves a cell's background toward the theme's text, out of
+/// 255: enough to see on a screen of any scheme, light or dark, and not so
+/// much as to make the text hard to read for the moment it lasts.
+const FLASH_AMOUNT: u8 = 56;
+
 /// How far the theme's background is moved toward its hint colour behind
 /// text that has a label on it, out of 255: enough to see what the label is
 /// on, and little enough that the theme's text reads on it nearly as it does
@@ -78,6 +83,9 @@ const TYPED_AMOUNT: u8 = 150;
 /// claim the same cell, the greater is the one to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HighlightKind {
+    /// A pane that flashes as its bell is told: all of its cells that are
+    /// not set apart in another way.
+    Flash,
     /// Text the user has selected.
     Selection,
     /// Text that a search found.
@@ -344,6 +352,7 @@ impl Renderer {
         let (fg, bg) = self.colors(cell);
         let repainted = |surface: Rgb| (readable_on(surface, fg, bg), surface);
         match kind {
+            HighlightKind::Flash => (fg, bg.mix(theme.foreground, FLASH_AMOUNT)),
             HighlightKind::Selection => (fg, bg.mix(theme.selection, SELECTION_AMOUNT)),
             HighlightKind::Match => repainted(theme.search_match),
             HighlightKind::CurrentMatch => repainted(theme.current_match),

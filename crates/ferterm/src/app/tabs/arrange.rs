@@ -209,9 +209,10 @@ impl Tabs {
     /// that tab: the tabs go in the order that [`Tabs::active_panes`] has the
     /// panes in, and the tab of the focused pane is the active one, as it was
     /// the focused pane that was on show. It is also the tab that was
-    /// there: it keeps the name, the colour and the pin, where the others
-    /// have the colour and the pin of it and no name. No pane is added or
-    /// closed, so no shell is started or ended.
+    /// there: it keeps the name, the colour, the pin and what it is asked to
+    /// tell of, where the others have the colour, the pin and what to tell
+    /// of, and no name. No pane is added or closed, so no shell is started
+    /// or ended.
     ///
     /// The zoom and the broadcasting of the tab end with it. Does nothing
     /// in a tab of one pane.
@@ -226,11 +227,11 @@ impl Tabs {
         let at = panes.iter().position(|&pane| pane == tab.focused);
         let at = at.unwrap_or(0);
         tab.splits = Splits::new(tab.focused);
-        let (color, pinned) = (tab.color, tab.pinned);
+        let (color, pinned, watch) = (tab.color, tab.pinned, tab.watch);
         let mut piece = |&pane: &PaneId| {
             let mut tab = Tab::new(pane, self.next_id);
             self.next_id += 1;
-            (tab.color, tab.pinned) = (color, pinned);
+            (tab.color, tab.pinned, tab.watch) = (color, pinned, watch);
             tab
         };
         let before: Vec<Tab> = panes[..at].iter().map(&mut piece).collect();

@@ -21,6 +21,9 @@
 //!   nothing of shells.
 //! - `session`: the modes, the key bindings and what every command does to
 //!   the tabs, the panes and the keyboard.
+//! - `mouse`: what the mouse does in the panes that can be worked out
+//!   alone: the text a press and a drag mark, how the wheel turns into
+//!   steps, and what a program has asked of the mouse.
 //! - `normal`: the cursor of normal mode, its selection and its search,
 //!   worked out from one terminal alone.
 //! - `hints`: what a terminal shows that a user may want to pick, the
@@ -107,15 +110,20 @@
 
 mod area;
 mod args;
+mod attention;
+mod bell;
+mod blink;
 mod frame;
 mod hints;
 mod keys;
 mod line;
 mod modal;
+mod mouse;
 mod normal;
 mod palette;
 mod pane;
 mod panes;
+mod paste;
 mod recordings;
 mod session;
 mod setup;
@@ -138,7 +146,7 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
 
-use self::keys::Input;
+use self::keys::{Input, mods_from};
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Source, Spawn};
 use self::recordings::Recordings;
@@ -648,6 +656,9 @@ impl Ui {
         let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
         session.set_color_scheme(setup.scheme());
         session.set_profiles(setup.catalog());
+        let (bell, cursor, paste) = setup.signals();
+        session.set_signals(bell, cursor, paste);
+        session.set_mouse(setup.mouse().clone());
         let hotkey = launch
             .proxy
             .as_ref()
@@ -709,12 +720,19 @@ impl Ui {
                 self.view.hide();
                 self.session.execute(Command::Quit);
             }
-            // The mouse is the window's alone: it works the strip and the
-            // edges and says which pane has the keyboard, and no terminal
-            // ever hears of it.
-            WindowEvent::CursorMoved { position, .. } => {
-                if let Some(Request::MoveTab(from, to)) = self.view.pointer_moved(position) {
-                    self.session.move_tab(from, to);
+            // The mouse works the strip and the edges, and what it does in
+            // the panes is the session's to see to: a program that asked for
+            // it hears of it, and the rest of it is FerTerm's.
+            WindowEvent::CursorMoved { position, .. } => match self.view.pointer_moved(position) {
+                Some(Request::MoveTab(from, to)) => self.session.move_tab(from, to),
+                Some(Request::Mouse(event)) => {
+                    self.session.mouse(event, mods_from(self.modifiers));
+                }
+                _ => {}
+            },
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some((at, notches)) = self.view.wheel_turned(delta) {
+                    self.session.wheel(at, notches, mods_from(self.modifiers));
                 }
             }
             WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
@@ -724,7 +742,9 @@ impl Ui {
                     Some(Request::Close) => self.window_event(WindowEvent::CloseRequested),
                     Some(Request::NewTab) => self.session.execute(Command::NewTab),
                     Some(Request::SelectTab(tab)) => self.session.select_tab(tab),
-                    Some(Request::FocusPane(pane)) => self.session.focus_pane(pane),
+                    Some(Request::Mouse(event)) => {
+                        self.session.mouse(event, mods_from(self.modifiers));
+                    }
                     Some(Request::CloseTab(tab)) => self.session.close_tab_at(tab),
                     // A drag moves the tab as the pointer passes the others,
                     // which is `WindowEvent::CursorMoved`'s to see to.
@@ -757,6 +777,9 @@ impl Ui {
             WindowEvent::Focused(active) => {
                 let lost = self.active && !active;
                 self.active = active;
+                // The programs that asked to be told whether the window has
+                // the keyboard are told.
+                self.session.set_window_active(active);
                 // Only a window that had the keyboard loses it: one that was
                 // opened behind another never had it to lose.
                 if lost && self.hide_on_focus_loss {
@@ -799,6 +822,7 @@ impl Ui {
                 },
                 WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
                 WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
+                WindowRequest::Attention => self.view.request_attention(),
                 WindowRequest::NewWindow => {
                     let started = window::relaunch::start(self.config.as_deref());
                     if let Err(error) = started {
@@ -889,6 +913,9 @@ impl Ui {
             let recordings = Recordings::new(setup.recordings_dir());
             self.session.set_recordings(recordings);
         }
+        if changes.mouse {
+            self.session.set_mouse(setup.mouse().clone());
+        }
         if changes.window {
             self.view.set_options(setup.window_options());
             self.hide_on_focus_loss = setup.hide_on_focus_loss();
@@ -899,6 +926,10 @@ impl Ui {
             self.hotkey = None;
             let proxy = self.proxy.as_ref();
             self.hotkey = proxy.and_then(|proxy| listen_for_hotkey(setup, proxy));
+        }
+        if changes.signals {
+            let (bell, cursor, paste) = setup.signals();
+            self.session.set_signals(bell, cursor, paste);
         }
         if changes.shell || changes.scrollback {
             if changes.shell {
@@ -957,6 +988,13 @@ impl Ui {
     /// key presses that came in meanwhile are handled between two slices,
     /// so Ctrl+C is never stuck behind the flood it is meant to stop.
     fn settle(&mut self, event_loop: &ActiveEventLoop, setup: &mut Setup) {
+        // The session is told the time and whether the window has the
+        // keyboard before it applies output: what a bell or a notification
+        // comes to depends on both.
+        self.session.tick(Instant::now(), self.active);
+        // Text that is marked by a pointer held outside its pane brings the view
+        // along, once it is time to.
+        self.session.mouse_tick(Instant::now());
         self.apply_output();
         if self.session.is_over() {
             self.view.hide();
@@ -977,6 +1015,13 @@ impl Ui {
         // An input method composes text. Where key presses are not text but
         // belong to the bindings, it would only swallow them.
         self.view.set_ime_allowed(self.session.takes_text());
+        // The pointer has the shape that goes with what it is over in the panes,
+        // which the keys held, a program that asked for the mouse and a pane that
+        // moved under it can change.
+        let mods = mods_from(self.modifiers);
+        let over = self.view.pane_pointer();
+        let shape = over.map(|at| self.session.pointer_shape(at, mods));
+        self.view.set_pane_cursor(shape);
         // A pane that the window does not show as it is now, with its
         // place, its overlay and its focus, is as good a reason to draw as
         // a terminal that changed. The session hands out what it has unless
