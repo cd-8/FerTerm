@@ -1765,10 +1765,7 @@ fn the_list_to_edit_has_the_profiles_alone_and_choosing_one_has_its_form_opened(
 fn the_list_to_delete_has_the_profiles_alone_and_choosing_one_asks_whether_to_delete_it() {
     let terminal = Terminal::new(Size::new(80, 12));
     let mut choosing = Choosing::deleting(&[work(), wsl()], &terminal);
-    assert_eq!(
-        names(&mut choosing, &terminal),
-        ["Work", "WSL:"]
-    );
+    assert_eq!(names(&mut choosing, &terminal), ["Work", "WSL:"]);
     assert!(listed(&mut choosing, &terminal)[0].starts_with("delete profile:"));
     press(&mut choosing, Key::Down);
     assert_eq!(

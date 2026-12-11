@@ -615,7 +615,11 @@ fn profile_entry(profile: &Profile) -> Entry {
 /// serial port. A host that is no more than a word is one only where nothing
 /// is listed for it: it is as likely to be the start of a profile's name.
 fn connecting(typed: &str, listed: usize) -> Vec<Entry> {
-    connection_entries(typed, listed, [CONNECTING_SSH, CONNECTING_TELNET, CONNECTING_SERIAL])
+    connection_entries(
+        typed,
+        listed,
+        [CONNECTING_SSH, CONNECTING_TELNET, CONNECTING_SERIAL],
+    )
 }
 
 /// What [`connecting`] makes of what is typed, for a list that chooses what a

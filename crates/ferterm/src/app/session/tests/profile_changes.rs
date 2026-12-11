@@ -121,7 +121,10 @@ fn new_profile_opens_the_form_of_an_ssh_connection_with_the_name_in_focus() {
     let (mut session, _shells) = session_with_profiles();
     session.execute(Command::NewProfile);
     assert!(form_titled(&mut session, "New profile"));
-    assert_eq!(value_of(&mut session, "Type").as_deref(), Some("\u{2039} SSH \u{203a}"));
+    assert_eq!(
+        value_of(&mut session, "Type").as_deref(),
+        Some("\u{2039} SSH \u{203a}")
+    );
     assert!(value_of(&mut session, "Host").is_some());
     assert!(value_of(&mut session, "Program").is_none());
     // What is typed goes to the name.
@@ -160,7 +163,7 @@ fn a_form_that_is_filled_in_and_entered_records_the_profile_for_the_file_and_clo
         changes,
         [ProfileChange::Save {
             replacing: None,
-            profile: table
+            profile: Box::new(table)
         }]
     );
     // Each is given once.
@@ -226,9 +229,18 @@ fn edit_profile_lists_the_profiles_and_opens_the_form_of_the_one_chosen() {
     session.type_text("quiet");
     press(&mut session, "enter");
     assert!(form_titled(&mut session, "Edit profile Quiet"));
-    assert_eq!(value_of(&mut session, "Type").as_deref(), Some("\u{2039} Local \u{203a}"));
-    assert_eq!(value_of(&mut session, "Program").as_deref(), Some("cmd.exe"));
-    assert_eq!(value_of(&mut session, "Arguments").as_deref(), Some("/d /k"));
+    assert_eq!(
+        value_of(&mut session, "Type").as_deref(),
+        Some("\u{2039} Local \u{203a}")
+    );
+    assert_eq!(
+        value_of(&mut session, "Program").as_deref(),
+        Some("cmd.exe")
+    );
+    assert_eq!(
+        value_of(&mut session, "Arguments").as_deref(),
+        Some("/d /k")
+    );
     close(session);
 }
 
@@ -245,7 +257,7 @@ fn a_profile_of_the_file_that_is_changed_replaces_the_one_it_was_opened_on_by_it
         changes,
         [ProfileChange::Save {
             replacing: Some("Work".to_owned()),
-            profile: work_as_the_file_has_it()
+            profile: Box::new(work_as_the_file_has_it())
         }]
     );
 
@@ -293,7 +305,10 @@ fn a_shell_that_was_found_is_made_a_new_profile_by_its_form() {
     // There is no table to change: this is a new profile.
     assert!(form_titled(&mut session, "New profile"));
     assert_eq!(value_of(&mut session, "Name").as_deref(), Some("Detected"));
-    assert_eq!(value_of(&mut session, "Program").as_deref(), Some("cmd.exe"));
+    assert_eq!(
+        value_of(&mut session, "Program").as_deref(),
+        Some("cmd.exe")
+    );
     let changes = recorded(&mut session);
     let [ProfileChange::Save { replacing, profile }] = &changes[..] else {
         panic!("{changes:?}");
@@ -357,7 +372,8 @@ fn nothing_is_deleted_where_the_file_has_no_profiles() {
 // Keeping what a pane runs.
 
 #[test]
-fn save_profile_opens_the_form_that_changes_the_profile_a_pane_was_started_from_if_the_file_has_it() {
+fn save_profile_opens_the_form_that_changes_the_profile_a_pane_was_started_from_if_the_file_has_it()
+{
     let (mut session, _shells) = session_with_profiles();
     press(&mut session, "ctrl+shift+t");
     session.type_text("work");
@@ -370,7 +386,7 @@ fn save_profile_opens_the_form_that_changes_the_profile_a_pane_was_started_from_
         changes,
         [ProfileChange::Save {
             replacing: Some("Work".to_owned()),
-            profile: work_as_the_file_has_it()
+            profile: Box::new(work_as_the_file_has_it())
         }]
     );
     close(session);
@@ -392,7 +408,10 @@ fn save_profile_makes_a_new_profile_of_a_shell_that_was_found_and_of_a_place_tha
     press(&mut session, "enter");
     session.execute(Command::SaveProfile);
     assert!(form_titled(&mut session, "New profile"));
-    assert_eq!(value_of(&mut session, "Name").as_deref(), Some("me@build:2222"));
+    assert_eq!(
+        value_of(&mut session, "Name").as_deref(),
+        Some("me@build:2222")
+    );
     assert_eq!(value_of(&mut session, "Host").as_deref(), Some("build"));
     assert_eq!(value_of(&mut session, "Port").as_deref(), Some("2222"));
     assert_eq!(value_of(&mut session, "User").as_deref(), Some("me"));
@@ -450,11 +469,17 @@ fn a_place_that_is_typed_in_the_list_of_profiles_is_offered_as_a_profile_too() {
         session.type_text("me@build:2222");
         let rows = shown(&mut session);
         assert!(rows[1].starts_with(" Connect to me@build:2222"), "{rows:?}");
-        assert!(rows[2].starts_with(" Save me@build:2222 as a profile"), "{rows:?}");
+        assert!(
+            rows[2].starts_with(" Save me@build:2222 as a profile"),
+            "{rows:?}"
+        );
         press(&mut session, "down");
         press(&mut session, "enter");
         assert!(form_titled(&mut session, "New profile"), "{keys}");
-        assert_eq!(value_of(&mut session, "Name").as_deref(), Some("me@build:2222"));
+        assert_eq!(
+            value_of(&mut session, "Name").as_deref(),
+            Some("me@build:2222")
+        );
         assert_eq!(value_of(&mut session, "Host").as_deref(), Some("build"));
         let changes = recorded(&mut session);
         let [ProfileChange::Save { replacing, profile }] = &changes[..] else {
@@ -508,7 +533,10 @@ fn shift_delete_in_the_list_of_profiles_asks_whether_to_delete_the_profile_selec
     press(&mut session, "shift+delete");
     assert!(nothing_is_up(&mut session));
     let said = notice(&mut session);
-    assert!(said[0].contains("not a profile of the config file"), "{said:?}");
+    assert!(
+        said[0].contains("not a profile of the config file"),
+        "{said:?}"
+    );
     assert!(session.take_profile_changes().is_empty());
     close(session);
 }
@@ -525,8 +553,20 @@ fn the_profiles_of_a_group_are_listed_together_where_its_first_is() {
     session.set_profiles(Catalog::new(own, None, OnExit::Auto));
     press(&mut session, "ctrl+shift+t");
     let rows = shown(&mut session);
-    let names: Vec<&str> = rows[1..].iter().map(|row| row.split("  ").next().unwrap().trim()).collect();
-    assert_eq!(names, ["a", "Work \u{203a} b", "work \u{203a} d", "c", "New profile"]);
+    let names: Vec<&str> = rows[1..]
+        .iter()
+        .map(|row| row.split("  ").next().unwrap().trim())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "a",
+            "Work \u{203a} b",
+            "work \u{203a} d",
+            "c",
+            "New profile"
+        ]
+    );
     close(session);
 }
 
@@ -538,7 +578,10 @@ fn a_profile_that_could_not_be_written_is_given_back_in_its_form_as_it_was_fille
     let table = work_as_the_file_has_it();
     session.reopen_profile_form(Some("Work"), &table, "the file is read only".to_owned());
     assert!(form_titled(&mut session, "Edit profile Work"));
-    assert_eq!(value_of(&mut session, "Host").as_deref(), Some("work.example.com"));
+    assert_eq!(
+        value_of(&mut session, "Host").as_deref(),
+        Some("work.example.com")
+    );
     assert_eq!(value_of(&mut session, "User").as_deref(), Some("me"));
     // What went wrong is in the form and in a notice.
     let rows = shown(&mut session).join("\n");
@@ -550,7 +593,7 @@ fn a_profile_that_could_not_be_written_is_given_back_in_its_form_as_it_was_fille
         changes,
         [ProfileChange::Save {
             replacing: Some("Work".to_owned()),
-            profile: table
+            profile: Box::new(table)
         }]
     );
     close(session);
@@ -585,7 +628,9 @@ fn a_run_of_changes_is_given_in_the_order_it_was_asked_for() {
     press(&mut session, "enter");
     let changes = session.take_profile_changes();
     assert!(matches!(&changes[0], ProfileChange::Delete(name) if name == "Quiet"));
-    assert!(matches!(&changes[1], ProfileChange::Save { replacing: Some(name), .. } if name == "Work"));
+    assert!(
+        matches!(&changes[1], ProfileChange::Save { replacing: Some(name), .. } if name == "Work")
+    );
     assert_eq!(changes.len(), 2);
     close(session);
 }

@@ -48,7 +48,7 @@ pub enum ProfileChange {
     /// `replacing`, ignoring case, or, where there is none, after the others.
     Save {
         replacing: Option<String>,
-        profile: config::Profile,
+        profile: Box<config::Profile>,
     },
     /// Take the profile with this name, ignoring case, out of the file.
     Delete(String),
@@ -148,7 +148,8 @@ impl Session {
     /// delete of, a notice says so.
     pub(super) fn ask_to_delete_profile(&mut self, name: String) {
         let Some(own) = self.catalog.own(&name) else {
-            let said = format!("{name} is not a profile of the config file; there is nothing to delete");
+            let said =
+                format!("{name} is not a profile of the config file; there is nothing to delete");
             self.notify(vec![said]);
             return;
         };
@@ -166,7 +167,11 @@ impl Session {
 
     /// Records that the user asked for `profile` to be written to the file,
     /// in place of the profile called `replacing`, if one is.
-    pub(super) fn save_profile(&mut self, replacing: Option<String>, profile: config::Profile) {
+    pub(super) fn save_profile(
+        &mut self,
+        replacing: Option<String>,
+        profile: Box<config::Profile>,
+    ) {
         self.profile_changes
             .push(ProfileChange::Save { replacing, profile });
     }

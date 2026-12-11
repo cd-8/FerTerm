@@ -1819,7 +1819,7 @@ mod tests {
         // The profile is not in the catalog until the file is read again.
         let changes = setup.reload();
         assert!(changes.shell);
-        let mut catalog = setup.catalog();
+        let catalog = setup.catalog();
         let names: Vec<String> = catalog.list_own().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["Work"]);
         assert_eq!(told(&setup), [] as [&str; 0]);
@@ -1838,13 +1838,13 @@ mod tests {
             .save_profile(Some("work"), &made("Office", "nu.exe"))
             .unwrap();
         assert!(setup.reload().shell);
-        let mut catalog = setup.catalog();
+        let catalog = setup.catalog();
         let names: Vec<String> = catalog.list_own().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["Office", "Home"]);
 
         setup.delete_profile("OFFICE").unwrap();
         assert!(setup.reload().shell);
-        let mut catalog = setup.catalog();
+        let catalog = setup.catalog();
         let names: Vec<String> = catalog.list_own().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["Home"]);
         assert_eq!(
@@ -1872,7 +1872,9 @@ mod tests {
     fn a_profile_that_cannot_be_written_or_deleted_says_why_and_the_file_is_left_as_it_is() {
         // No place for a file.
         let setup = without_a_file();
-        let said = setup.save_profile(None, &made("Work", "nu.exe")).unwrap_err();
+        let said = setup
+            .save_profile(None, &made("Work", "nu.exe"))
+            .unwrap_err();
         assert!(said.contains("no place for a config file"), "{said}");
         let said = setup.delete_profile("Work").unwrap_err();
         assert!(said.contains("no place for a config file"), "{said}");
@@ -1882,7 +1884,11 @@ mod tests {
         let text = table("Work", "nu.exe");
         let (setup, file) = with_file("refused-profile", &text);
         assert!(setup.save_profile(None, &made("work", "x.exe")).is_err());
-        assert!(setup.save_profile(Some("Nobody"), &made("A", "x.exe")).is_err());
+        assert!(
+            setup
+                .save_profile(Some("Nobody"), &made("A", "x.exe"))
+                .is_err()
+        );
         assert!(setup.delete_profile("Nobody").is_err());
         assert!(setup.save_profile(None, &made("No program", "")).is_err());
         assert_eq!(fs::read_to_string(&file.0).unwrap(), text);
@@ -1891,7 +1897,10 @@ mod tests {
         let (setup, file) = with_file("broken-profile-file", "[colors\nscheme = 1\n");
         assert!(setup.save_profile(None, &made("Work", "nu.exe")).is_err());
         assert!(setup.delete_profile("Work").is_err());
-        assert_eq!(fs::read_to_string(&file.0).unwrap(), "[colors\nscheme = 1\n");
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "[colors\nscheme = 1\n"
+        );
     }
 
     #[test]

@@ -260,10 +260,7 @@ fn characters_are_typed_at_the_end_of_a_text() {
     type_keys(&mut filling, "My Work");
     assert_eq!(typed(&filling, "name"), "My Work");
     // Shift is a part of what is typed.
-    assert_eq!(
-        filling.key(Key::Char('!'), Mods::SHIFT),
-        Outcome::Stay
-    );
+    assert_eq!(filling.key(Key::Char('!'), Mods::SHIFT), Outcome::Stay);
     assert_eq!(typed(&filling, "name"), "My Work!");
     // So is text that did not come as a key press, but not a control
     // character in it.
@@ -577,7 +574,10 @@ fn what_is_wrong_is_said_under_the_fields_and_the_form_stays_as_it_was() {
 fn what_is_wrong_is_gone_with_the_next_key_and_comes_again_with_enter() {
     let mut filling = form();
     assert_eq!(press(&mut filling, Key::Enter), Outcome::Stay);
-    assert_eq!(listed(&mut filling, 80, 12).last().unwrap(), " the name is empty");
+    assert_eq!(
+        listed(&mut filling, 80, 12).last().unwrap(),
+        " the name is empty"
+    );
     press(&mut filling, Key::Tab);
     // The note of an SSH connection is there again.
     assert_eq!(
@@ -641,8 +641,14 @@ fn in_a_narrow_pane_the_labels_are_cut_short_and_the_end_of_a_text_shows() {
 #[test]
 fn the_keys_are_cut_short_where_the_title_leaves_little_room_for_them() {
     let mut filling = form();
-    assert_eq!(listed(&mut filling, 26, 12)[0], " New profile  Enter save \u{2026}");
-    assert_eq!(listed(&mut filling, 20, 12)[0], " New profile  Enter\u{2026}");
+    assert_eq!(
+        listed(&mut filling, 26, 12)[0],
+        " New profile  Enter save \u{2026}"
+    );
+    assert_eq!(
+        listed(&mut filling, 20, 12)[0],
+        " New profile  Enter\u{2026}"
+    );
     assert_eq!(listed(&mut filling, 17, 12)[0], " New profile");
     assert_eq!(listed(&mut filling, 8, 12)[0], " New pr\u{2026}");
 }
@@ -710,7 +716,6 @@ fn a_form_taller_than_the_pane_scrolls_so_that_the_focused_field_is_shown() {
     assert_eq!(chosen(&overlay), Some(1));
 }
 
-
 #[test]
 fn the_focused_field_is_shown_in_every_pane_the_form_is_open_in() {
     for pane_rows in 2..=10 {
@@ -745,7 +750,13 @@ fn where_the_pane_has_no_room_for_the_row_under_the_fields_what_is_wrong_takes_t
     let mut filling = form();
     press(&mut filling, Key::Enter);
     let rows = listed(&mut filling, 80, 2);
-    assert_eq!(rows, [" the name is empty", " Type              \u{2039} SSH \u{203a}"]);
+    assert_eq!(
+        rows,
+        [
+            " the name is empty",
+            " Type              \u{2039} SSH \u{203a}"
+        ]
+    );
     // With a row more it is under the field.
     let rows = listed(&mut filling, 80, 3);
     assert!(rows[0].starts_with(" New profile"));

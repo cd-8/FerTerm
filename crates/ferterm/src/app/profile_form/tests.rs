@@ -19,9 +19,14 @@ fn local() -> config::Profile {
         group: Some("Work".to_owned()),
         kind: Kind::Program,
         program: Some("pwsh.exe".to_owned()),
-        args: ["-NoLogo", "-File", "C:\\My Scripts\\build.ps1", "say \"hi\""]
-            .map(str::to_owned)
-            .to_vec(),
+        args: [
+            "-NoLogo",
+            "-File",
+            "C:\\My Scripts\\build.ps1",
+            "say \"hi\"",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
         directory: Some("C:\\work".to_owned()),
         env: vec![("RUST_LOG".to_owned(), "debug".to_owned())],
         tab_color: Some([0x02, 0x75, 0xd8]),
@@ -272,8 +277,14 @@ fn a_new_profile_is_an_ssh_connection_and_has_its_name_in_focus() {
     let mut form = open(&new_profile(), None, &[]);
     assert_eq!(form.fields().word("type"), "SSH");
     let (rows, focused) = shown(&mut form);
-    assert_eq!(rows[0].split_whitespace().take(2).collect::<Vec<_>>(), ["New", "profile"]);
-    assert!(rows[focused.unwrap()].trim_start().starts_with("Name"), "{rows:?}");
+    assert_eq!(
+        rows[0].split_whitespace().take(2).collect::<Vec<_>>(),
+        ["New", "profile"]
+    );
+    assert!(
+        rows[focused.unwrap()].trim_start().starts_with("Name"),
+        "{rows:?}"
+    );
     assert!(form.takes_text());
 }
 
@@ -287,7 +298,14 @@ fn the_form_of_a_profile_that_is_changed_says_which_one() {
 fn the_fields_shown_are_those_of_the_type_chosen() {
     let mut form = open(&new_profile(), None, &[]);
     let ssh_rows = said(&mut form);
-    for label in ["Host", "Port", "User", "Identity file", "Jump host", "Local forwards"] {
+    for label in [
+        "Host",
+        "Port",
+        "User",
+        "Identity file",
+        "Jump host",
+        "Local forwards",
+    ] {
         assert!(ssh_rows.contains(label), "{label}");
     }
     for label in ["Agent forwarding", "X11", "Keepalive", "More ssh arguments"] {
@@ -328,7 +346,14 @@ fn the_fields_shown_are_those_of_the_type_chosen() {
 fn the_fields_of_every_kind_end_with_the_colour_of_the_tab_the_scheme_and_what_happens_on_exit() {
     for kind in KINDS {
         let rows = said(&mut opened(&bare(kind)));
-        for label in ["Type", "Name", "Group", "Tab colour", "Colour scheme", "On exit"] {
+        for label in [
+            "Type",
+            "Name",
+            "Group",
+            "Tab colour",
+            "Colour scheme",
+            "On exit",
+        ] {
             assert!(rows.contains(label), "{kind:?}: {label}");
         }
     }
@@ -401,7 +426,11 @@ fn the_arguments_of_a_local_profile_and_of_an_ssh_one_are_two_fields() {
     assert_eq!(saved.args, ["-c", "echo hi", "two"]);
 
     let mut form = opened(&ssh());
-    fill(&mut form, "More ssh arguments", "-4 -o \"ServerAliveCountMax=3\"");
+    fill(
+        &mut form,
+        "More ssh arguments",
+        "-4 -o \"ServerAliveCountMax=3\"",
+    );
     let saved = comes_to(&mut form);
     assert_eq!(saved.args, ["-4", "-o", "ServerAliveCountMax=3"]);
 }
@@ -427,7 +456,14 @@ fn what_is_typed_is_made_into_a_profile_with_the_blanks_round_it_taken_off() {
 #[test]
 fn what_is_emptied_is_a_key_that_is_not_given() {
     let mut form = opened(&ssh());
-    for label in ["Port", "User", "Identity file", "Jump host", "Keepalive", "Group"] {
+    for label in [
+        "Port",
+        "User",
+        "Identity file",
+        "Jump host",
+        "Keepalive",
+        "Group",
+    ] {
         fill(&mut form, label, "");
     }
     let saved = comes_to(&mut form);
@@ -539,7 +575,10 @@ fn a_number_that_is_not_one_is_said_in_the_form_which_stays_as_it_was() {
         let mut form = opened(&profile);
         fill(&mut form, label, text);
         let rows = refused(&mut form);
-        assert!(rows.contains(&format!("{label}: {text:?} is not")), "{label} {text}: {rows}");
+        assert!(
+            rows.contains(&format!("{label}: {text:?} is not")),
+            "{label} {text}: {rows}"
+        );
         // It stays, and what was typed is still there.
         assert!(rows.contains(text), "{label} {text}: {rows}");
         assert!(form.takes_text(), "{label} {text}");
@@ -555,7 +594,10 @@ fn the_numbers_at_the_edge_of_what_is_allowed_are_taken() {
     fill(&mut form, "Port", "65535");
     fill(&mut form, "Keepalive", "3600");
     let saved = comes_to(&mut form);
-    assert_eq!((saved.ssh.port, saved.ssh.keepalive), (Some(65535), Some(3600)));
+    assert_eq!(
+        (saved.ssh.port, saved.ssh.keepalive),
+        (Some(65535), Some(3600))
+    );
     let mut form = opened(&bare(Kind::Ssh));
     fill(&mut form, "Port", "1");
     fill(&mut form, "Keepalive", "1");
@@ -590,7 +632,14 @@ fn a_colour_is_a_name_of_a_tab_colour_or_hex_and_anything_else_is_said_in_the_fo
         fill(&mut form, "Tab colour", text);
         assert_eq!(comes_to(&mut form).tab_color, Some(expected), "{text}");
     }
-    for text in ["pink", "#12345", "#1234567", "123456", "#gg0000", "#ff00ff00"] {
+    for text in [
+        "pink",
+        "#12345",
+        "#1234567",
+        "123456",
+        "#gg0000",
+        "#ff00ff00",
+    ] {
         let mut form = opened(&bare(Kind::Telnet));
         fill(&mut form, "Tab colour", text);
         let rows = refused(&mut form);
@@ -607,19 +656,28 @@ fn a_colour_is_shown_by_its_name_where_it_has_one_and_in_hex_where_it_has_none()
     named.tab_color = Some([0x01, 0x0a, 0xff]);
     assert!(said(&mut opened(&named)).contains("#010aff"));
     // And whichever way it is shown, it comes back the same.
-    assert_eq!(comes_to(&mut opened(&named)).tab_color, Some([0x01, 0x0a, 0xff]));
+    assert_eq!(
+        comes_to(&mut opened(&named)).tab_color,
+        Some([0x01, 0x0a, 0xff])
+    );
 }
 
 #[test]
 fn a_colour_scheme_is_found_by_its_name_whatever_its_case_and_one_there_is_none_of_is_refused() {
     let mut form = opened(&bare(Kind::Telnet));
     fill(&mut form, "Colour scheme", "campbell");
-    assert_eq!(comes_to(&mut form).color_scheme.as_deref(), Some("Campbell"));
+    assert_eq!(
+        comes_to(&mut form).color_scheme.as_deref(),
+        Some("Campbell")
+    );
 
     let mut form = opened(&bare(Kind::Telnet));
     fill(&mut form, "Colour scheme", "Solarflare");
     let rows = refused(&mut form);
-    assert!(rows.contains("Colour scheme: no scheme is called \"Solarflare\""), "{rows}");
+    assert!(
+        rows.contains("Colour scheme: no scheme is called \"Solarflare\""),
+        "{rows}"
+    );
 
     fill(&mut form, "Colour scheme", "");
     assert_eq!(comes_to(&mut form).color_scheme, None);
@@ -778,7 +836,11 @@ fn a_profile_of_every_kind_is_the_same_after_the_program_has_made_a_profile_of_i
     }
     for kind in KINDS {
         let profile = bare(kind);
-        assert_eq!(from_profile(&made(&profile), SHELL_EXIT), profile, "{kind:?}");
+        assert_eq!(
+            from_profile(&made(&profile), SHELL_EXIT),
+            profile,
+            "{kind:?}"
+        );
     }
 }
 
@@ -822,10 +884,13 @@ fn what_is_the_usual_is_left_out_of_the_table_of_a_profile() {
     let wanted = from_profile(&profile, SHELL_EXIT);
     assert_eq!(wanted.on_exit, None);
     assert_eq!(wanted.dynamic_title, None);
-    assert_eq!(wanted.serial, config::Serial {
-        port: "COM5".to_owned(),
-        ..config::Serial::default()
-    });
+    assert_eq!(
+        wanted.serial,
+        config::Serial {
+            port: "COM5".to_owned(),
+            ..config::Serial::default()
+        }
+    );
 
     // What is not the usual is there.
     profile.on_exit = profiles::OnExit::Keep;
@@ -867,7 +932,10 @@ fn the_folder_and_the_variables_are_only_those_of_a_program_and_of_an_ssh_connec
 fn the_group_of_a_profile_goes_both_ways() {
     let mut profile = made(&telnet());
     profile.group = Some("Lab".to_owned());
-    assert_eq!(from_profile(&profile, SHELL_EXIT).group.as_deref(), Some("Lab"));
+    assert_eq!(
+        from_profile(&profile, SHELL_EXIT).group.as_deref(),
+        Some("Lab")
+    );
     let mut wanted = telnet();
     wanted.group = Some("Lab".to_owned());
     assert_eq!(made(&wanted).group.as_deref(), Some("Lab"));
@@ -980,7 +1048,10 @@ fn a_frame_that_a_table_gives_in_its_parts_is_the_frame_of_the_form() {
     // Only some of the parts given, and the others as most devices have them.
     let mut profile = bare(Kind::Serial);
     profile.serial.parity = Some("O".to_owned());
-    assert_eq!(comes_to(&mut opened(&profile)).serial.frame.as_deref(), Some("8O1"));
+    assert_eq!(
+        comes_to(&mut opened(&profile)).serial.frame.as_deref(),
+        Some("8O1")
+    );
     // The usual one is no text.
     let mut profile = bare(Kind::Serial);
     profile.serial.data_bits = Some("8".to_owned());

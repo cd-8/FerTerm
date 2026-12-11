@@ -218,7 +218,9 @@ impl Fields {
 
     /// The places of the fields that show, in order.
     fn shown(&self) -> Vec<usize> {
-        (0..self.0.len()).filter(|&place| self.shows(place)).collect()
+        (0..self.0.len())
+            .filter(|&place| self.shows(place))
+            .collect()
     }
 }
 

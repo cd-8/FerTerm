@@ -1279,7 +1279,7 @@ impl Session {
             }
             modal::Outcome::SaveProfile { replacing, profile } => {
                 self.modal = None;
-                self.save_profile(replacing, *profile);
+                self.save_profile(replacing, profile);
             }
         }
         // Whatever it was, the modal may show something else now.

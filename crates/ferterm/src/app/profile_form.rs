@@ -60,7 +60,6 @@
 //! `[shell]` says, nor a serial port's baud rate where it is 115200.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::str::FromStr;
 
 use super::modal::{Field, Fields, Filling, Outcome, Submit};
@@ -261,7 +260,13 @@ fn fields_of(profile: &config::Profile) -> Vec<Field> {
         Field::text(FRAME, "Frame", &frame_text(serial))
             .hint(USUAL_FRAME)
             .when(is_serial),
-        Field::choice(FLOW, "Flow control", FLOWS, place(FLOWS, &serial.flow_control)).when(is_serial),
+        Field::choice(
+            FLOW,
+            "Flow control",
+            FLOWS,
+            place(FLOWS, &serial.flow_control),
+        )
+        .when(is_serial),
         Field::choice(
             NEWLINE_SENT,
             "Newline sent",
@@ -292,7 +297,9 @@ fn place(words: &[&str], word: &Option<String>) -> usize {
     word.as_deref()
         .and_then(|word| {
             let word = word.trim();
-            words.iter().position(|each| each.eq_ignore_ascii_case(word))
+            words
+                .iter()
+                .position(|each| each.eq_ignore_ascii_case(word))
         })
         .unwrap_or(0)
 }
@@ -307,13 +314,25 @@ fn frame_text(serial: &config::Serial) -> String {
     }
     let usual = Settings::new(String::new());
     let mut settings = usual.clone();
-    if let Some(bits) = serial.data_bits.as_deref().and_then(|bits| bits.parse().ok()) {
+    if let Some(bits) = serial
+        .data_bits
+        .as_deref()
+        .and_then(|bits| bits.parse().ok())
+    {
         settings.data_bits = bits;
     }
-    if let Some(parity) = serial.parity.as_deref().and_then(|parity| parity.parse().ok()) {
+    if let Some(parity) = serial
+        .parity
+        .as_deref()
+        .and_then(|parity| parity.parse().ok())
+    {
         settings.parity = parity;
     }
-    if let Some(bits) = serial.stop_bits.as_deref().and_then(|bits| bits.parse().ok()) {
+    if let Some(bits) = serial
+        .stop_bits
+        .as_deref()
+        .and_then(|bits| bits.parse().ok())
+    {
         settings.stop_bits = bits;
     }
     match settings.frame() == usual.frame() {
@@ -538,10 +557,11 @@ fn color(text: &str) -> Result<Option<config::Rgb>, String> {
     if let Some((_, Rgb(red, green, blue))) = named {
         return Ok(Some([*red, *green, *blue]));
     }
-    let digits = text.strip_prefix('#').filter(|digits| {
-        digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
-    });
-    let channel = |at: usize| digits.and_then(|digits| u8::from_str_radix(&digits[at..at + 2], 16).ok());
+    let digits = text
+        .strip_prefix('#')
+        .filter(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let channel =
+        |at: usize| digits.and_then(|digits| u8::from_str_radix(&digits[at..at + 2], 16).ok());
     match (channel(0), channel(2), channel(4)) {
         (Some(red), Some(green), Some(blue)) => Ok(Some([red, green, blue])),
         _ => Err(format!(
@@ -711,11 +731,16 @@ pub fn from_profile(profile: &profiles::Profile, shell_exit: profiles::OnExit) -
             connection.host.clone_from(&ssh.host);
             connection.port = ssh.port;
             connection.user.clone_from(&ssh.user);
-            connection.identity_file = ssh.identity_file.as_ref().map(path_text);
+            connection.identity_file = ssh
+                .identity_file
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned());
             connection.jump_host.clone_from(&ssh.jump_host);
             connection.local_forwards.clone_from(&ssh.local_forwards);
             connection.remote_forwards.clone_from(&ssh.remote_forwards);
-            connection.dynamic_forwards.clone_from(&ssh.dynamic_forwards);
+            connection
+                .dynamic_forwards
+                .clone_from(&ssh.dynamic_forwards);
             connection.agent_forwarding = ssh.agent_forwarding;
             connection.x11 = ssh.x11;
             connection.keepalive = ssh.keepalive;
@@ -757,11 +782,6 @@ fn serial_table(serial: &profiles::Serial) -> config::Serial {
         hex_output: serial.hex_output,
         ..config::Serial::default()
     }
-}
-
-/// What a path is as text in the file.
-fn path_text(path: &PathBuf) -> String {
-    path.to_string_lossy().into_owned()
 }
 
 /// What the file says for what a profile does on exit.
