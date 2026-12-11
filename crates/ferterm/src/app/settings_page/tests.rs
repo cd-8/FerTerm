@@ -786,7 +786,7 @@ fn a_setting_that_is_as_asked_already_is_not_written() {
     select(&mut page, "window.always_on_top");
     press(&mut page, &mut terminal, Key::Right);
     assert_eq!(asked(&mut page), []);
-    assert!(has(&terminal, "window.always_on_top is [x] on already"));
+    assert!(has(&terminal, "window.always_on_top is on already"));
 }
 
 #[test]
@@ -794,7 +794,7 @@ fn a_change_is_told_in_the_last_row_until_the_next_key() {
     let (mut page, mut terminal) = page();
     select(&mut page, "bell.mode");
     press(&mut page, &mut terminal, Key::Right);
-    assert!(screen(&terminal)[39].contains("bell.mode is now \u{2039} visual \u{203a}"));
+    assert!(screen(&terminal)[39].contains("bell.mode is now visual"));
     press(&mut page, &mut terminal, Key::Down);
     assert!(screen(&terminal)[39].contains("q close"));
 }

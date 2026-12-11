@@ -9,7 +9,7 @@ use ferterm_core::{Key, Mods};
 
 use super::Edit;
 use super::draw::Layout;
-use super::text::{shown, typed};
+use super::text::{said, typed};
 use super::{Filter, Focus, Request, Row, SettingChange, SettingsPage, Status};
 use crate::config::Literal;
 use crate::config::described::Kind;
@@ -218,17 +218,17 @@ impl SettingsPage {
         let said = match &to {
             Some(value) => {
                 if now == *value && origin == super::Origin::File {
-                    self.say(format!("{path} is {} already", shown(&setting.kind, value)));
+                    self.say(format!("{path} is {} already", said(&setting.kind, value)));
                     return;
                 }
-                format!("{path} is now {}", shown(&setting.kind, value))
+                format!("{path} is now {}", said(&setting.kind, value))
             }
             None => {
                 if origin == super::Origin::Default {
                     self.say(format!("{path} has its default already"));
                     return;
                 }
-                let default = shown(&setting.kind, &setting.default);
+                let default = said(&setting.kind, &setting.default);
                 format!("{path} is back to its default, {default}")
             }
         };

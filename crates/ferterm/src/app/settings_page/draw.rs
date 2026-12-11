@@ -19,7 +19,7 @@
 use ferterm_core::{Size, Terminal};
 
 use super::canvas::{Canvas, Shade, Style};
-use super::text::{cut, rgb, shown, wrap};
+use super::text::{cut, rgb, said, shown, wrap};
 use super::{Action, Edit, Filter, Focus, Origin, Row, SettingsPage, Tone, View};
 use crate::config::described::Kind;
 use crate::config::{Literal, Scheme};
@@ -552,7 +552,7 @@ impl SettingsPage {
             let takes = format!(
                 "Takes {}. It is {} without a setting.",
                 setting.expected(),
-                shown(&setting.kind, &setting.default)
+                said(&setting.kind, &setting.default)
             );
             lines.push(Vec::new());
             lines.extend(

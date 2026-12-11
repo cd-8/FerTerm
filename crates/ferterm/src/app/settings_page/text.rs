@@ -110,6 +110,18 @@ pub(super) fn shown(kind: &Kind, value: &Literal) -> String {
     }
 }
 
+/// A value as it is said in a sentence, as in "cursor.shape is now beam":
+/// the word of a choice without the marks that say it can be changed, a
+/// switch as "on" or "off", and anything else as [`shown`] has it.
+pub(super) fn said(kind: &Kind, value: &Literal) -> String {
+    match (kind, value) {
+        (_, Literal::Flag(true)) => "on".to_owned(),
+        (_, Literal::Flag(false)) => "off".to_owned(),
+        (Kind::Choice(_), Literal::Text(word)) => word.clone(),
+        _ => shown(kind, value),
+    }
+}
+
 /// What a value is when it is typed to be changed: as the file has it,
 /// without quotes.
 pub(super) fn typed(value: &Literal) -> String {
