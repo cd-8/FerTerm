@@ -70,6 +70,11 @@ pub(super) enum Takes {
     /// others are read. What it means for the table to be valid is for the
     /// reader to say.
     Rows(Keys),
+    /// An array of tables, each a step of a login script, with the keys
+    /// given. A table that is not valid, or any other warning about a step,
+    /// leaves the whole script out: a step that is dropped would have what
+    /// follows it sent at the wrong place.
+    Steps(Keys),
 }
 
 impl Takes {
@@ -115,6 +120,7 @@ impl Takes {
             Takes::Scheme(_) => "the name of a colour scheme".to_owned(),
             Takes::Pairs(_) => "a table of strings".to_owned(),
             Takes::Rows(_) => "an array of tables".to_owned(),
+            Takes::Steps(_) => "an array of tables with `expect` and `send` strings".to_owned(),
         }
     }
 }
@@ -723,6 +729,10 @@ pub(super) mod tests {
             "a colour written as \"#RRGGBB\""
         );
         assert_eq!(Takes::Rows(&[]).expected(), "an array of tables");
+        assert_eq!(
+            Takes::Steps(&[]).expected(),
+            "an array of tables with `expect` and `send` strings"
+        );
     }
 
     /// Each word of a choice sets the choice it names, and no other.

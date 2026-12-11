@@ -380,3 +380,44 @@ fn the_strip_says_where_a_tab_is_across_in_the_direction_the_tabs_are_laid_out()
     assert_eq!(strip.across_tab(2, 900.0, 125.0), Some(0.5));
     assert_eq!(strip.across_tab(3, 900.0, 125.0), None);
 }
+
+#[test]
+fn a_pinned_tab_in_a_list_shows_its_pin_where_its_button_to_close_it_would_be() {
+    let Some(mut strip) = strip() else { return };
+    let pinned = |title| TabLook {
+        pinned: true,
+        ..TabLook::titled(title)
+    };
+    strip.set_tabs([pinned("one"), TabLook::titled("two"), pinned("three")], 0);
+    for position in [Position::Left, Position::Right] {
+        let window = paint(&mut strip, position, (1000, 600));
+        let button = |tab: usize| strip.places().rect(Button::TabClose(tab)).unwrap();
+        let inside = |window: &Window, tab: usize| {
+            let rect = button(tab);
+            let (left, top) = (rect.left as u32, rect.top as u32);
+            window.area(left..left + rect.width, top..top + rect.height)
+        };
+        // Below the first tab, and not at the top of the strip.
+        assert!(button(1).top > button(0).top, "{position:?}");
+        // The pin is in the ink of the title: bright on the tab that is
+        // shown and dimmer on another, and the tab that is not pinned has
+        // neither where its cross would be.
+        assert!(count(&inside(&window, 0), BRIGHT) >= 10, "{position:?}");
+        assert!(count(&inside(&window, 2), DIMMED) >= 10, "{position:?}");
+        assert_eq!(count(&inside(&window, 1), BRIGHT), 0, "{position:?}");
+        assert_eq!(count(&inside(&window, 1), DIMMED), 0, "{position:?}");
+        // It is the pin of the icon, in the middle of the square of the
+        // button.
+        let rect = button(2);
+        let (left, top) = (rect.left as u32 + 8, rect.top as u32 + 8);
+        let pin = window.area(left..left + 10, top..top + 10);
+        assert_eq!(count(&pin, DIMMED), 5 + 5 + 3 + 3 + 3 + 9 + 3, "{position:?}");
+
+        // And it is a place on the tab, where the cross would close it.
+        let (x, y) = (rect.left as u32 + 2, rect.top as u32 + 2);
+        assert_eq!(strip.part_at(x, y), Some(Part::Button(Button::Tab(2))));
+        let other = button(1);
+        let (x, y) = (other.left as u32 + 2, other.top as u32 + 2);
+        assert_eq!(strip.part_at(x, y), Some(Part::Button(Button::TabClose(1))));
+    }
+}

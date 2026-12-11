@@ -127,6 +127,7 @@ pub const TAB_MENU: &[(&str, Command)] = &[
     ("Colour\u{2026}", Command::SetTabColor),
     ("Move left", Command::MoveTabLeft),
     ("Move right", Command::MoveTabRight),
+    ("Pin or unpin tab", Command::TogglePinTab),
     ("Duplicate tab", Command::DuplicateTab),
     ("Copy current path", Command::CopyCurrentPath),
     ("Notify on activity", Command::ToggleNotifyOnActivity),

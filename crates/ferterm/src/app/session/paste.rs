@@ -39,9 +39,10 @@ impl Session {
     }
 
     /// Sends `text` to the shell of the focused pane as a paste, and to the
-    /// others of a tab that broadcasts, each as its terminal asks for pastes
-    /// to be, drops what the mouse marked, and enters insert mode, where the
-    /// user sees it arrive and can go on typing.
+    /// others of a tab that broadcasts, or of every tab where all of them do,
+    /// each as its terminal asks for pastes to be, drops what the mouse
+    /// marked, and enters insert mode, where the user sees it arrive and can
+    /// go on typing.
     pub(super) fn send_paste(&mut self, text: &str) {
         if let Some((pane, _)) = self.focus() {
             pane.paste(text);
@@ -59,7 +60,7 @@ impl Session {
     fn pastes_unmarked(&self) -> bool {
         let focused = self.tabs.focused();
         let receivers = if self.is_broadcasting() {
-            self.tabs.active_panes()
+            self.broadcast_targets()
         } else {
             focused.into_iter().collect()
         };

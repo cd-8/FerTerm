@@ -68,6 +68,7 @@ fn tab_of(names: &[&str]) -> state::Tab {
     state::Tab {
         name: None,
         color: None,
+        pinned: false,
         focus: 0,
         zoom: None,
         layout,
@@ -508,5 +509,116 @@ fn the_window_is_asked_for_only_when_the_file_is_due() {
     let due = session.due().unwrap();
     let saved = session.take_remembered(due, || Some(window)).unwrap();
     assert_eq!(saved.window, Some(window));
+    close(session);
+}
+
+// Pinned tabs, and tabs that are put together and taken apart while some of
+// their panes have not been started.
+
+#[test]
+fn a_pinned_tab_is_in_the_file_pinned_and_is_opened_pinned_again() {
+    let pins = |session: &Session| -> Vec<bool> {
+        session.tabs.tab_marks().map(|mark| mark.pinned).collect()
+    };
+    let mut second = tab_of(&["b"]);
+    second.pinned = true;
+    let file = file_of(vec![tab_of(&["a"]), second, tab_of(&["c"])], 0);
+    let (mut session, _shells) = opened_on(&file);
+    // The pinned tab is the first of the row, and the tab that was shown is
+    // still the one.
+    assert_eq!(pins(&session), [true, false, false]);
+    assert_eq!(session.tabs.active(), Some(1));
+    let remembered = session.remembered(None);
+    let saved: Vec<bool> = remembered.tabs.iter().map(|tab| tab.pinned).collect();
+    assert_eq!(saved, [true, false, false]);
+    assert_eq!(remembered.active, 1);
+
+    // Closed, the tab is brought back pinned, in its place among the pinned
+    // tabs, and the file is due.
+    session.set_remembering(true);
+    session.close_tab_at(0);
+    assert_eq!(pins(&session), [false, false]);
+    session.execute(Command::ReopenClosedTab);
+    assert_eq!(pins(&session), [true, false, false]);
+    assert_eq!(session.tabs.active(), Some(0));
+    assert!(session.due().is_some());
+    close(session);
+}
+
+#[test]
+fn pinning_a_tab_makes_the_file_due_and_the_file_says_so() {
+    let (mut session, _shells) = session();
+    session.execute(Command::NewTab);
+    session.set_remembering(true);
+    assert_eq!(session.due(), None);
+
+    session.execute(Command::TogglePinTab);
+    let due = session.due().expect("a tab was pinned");
+    let saved = session.take_remembered(due, || None).unwrap();
+    let pins: Vec<bool> = saved.tabs.iter().map(|tab| tab.pinned).collect();
+    assert_eq!(pins, [true, false]);
+    assert_eq!(saved.active, 0);
+    session.wrote(saved);
+
+    // And letting it go.
+    session.execute(Command::TogglePinTab);
+    let due = session.due().expect("a tab was let go");
+    let saved = session.take_remembered(due, || None).unwrap();
+    assert!(saved.tabs.iter().all(|tab| !tab.pinned));
+    close(session);
+}
+
+#[test]
+fn tabs_that_are_combined_bring_the_panes_that_were_not_started_and_they_start_when_there_is_room() {
+    let tabs = vec![tab_of(&["a"]), tab_of(&["b", "c"]), tab_of(&["d"])];
+    let (mut session, shells) = opened_on(&file_of(tabs, 1));
+    assert_eq!(started_from(&shells), ["c"]);
+    assert!(!is_open(&session, 2) && !is_open(&session, 3));
+
+    session.execute(Command::CombineTabs);
+    assert_eq!(session.tabs.tab_count(), 1);
+    // Every pane of the one tab has cells, so every shell is started, in
+    // the order of the row of the tabs that were joined.
+    for number in 0..4 {
+        assert!(is_open(&session, number), "pane {number}");
+    }
+    assert_eq!(started_from(&shells), ["c", "a", "d"]);
+    assert!(!session.remember.is_holding());
+    // The panes are side by side, the first of the tab first and the tabs
+    // that were joined after it in the order of the row.
+    let mut seen: Vec<char> = drawn(&mut session)[0].chars().filter(char::is_ascii_digit).collect();
+    seen.dedup();
+    assert_eq!(seen.into_iter().collect::<String>(), "0123");
+    close(session);
+}
+
+#[test]
+fn a_tab_that_is_exploded_has_a_tab_for_each_pane_and_those_not_started_start_when_shown() {
+    // A tab of three panes with the one that was zoomed the only one that
+    // is started.
+    let mut tab = tab_of(&["a", "b", "c"]);
+    tab.focus = 1;
+    tab.zoom = Some(1);
+    let (mut session, shells) = opened_on(&file_of(vec![tab], 0));
+    assert!(is_open(&session, 0));
+    assert!(!is_open(&session, 1) && !is_open(&session, 2));
+    assert!(started_from(&shells).is_empty());
+
+    session.execute(Command::ExplodeTab);
+    assert_eq!(session.tabs.tab_count(), 3);
+    assert_eq!(session.tabs.active(), Some(1));
+    assert_eq!(session.tabs.focused(), Some(PaneId(0)));
+    // Nothing is started by it: those panes are waiting, as they were.
+    assert!(started_from(&shells).is_empty());
+    assert!(session.remember.held(PaneId(1)).is_some());
+    assert!(session.remember.held(PaneId(2)).is_some());
+
+    // Each starts when its tab is shown, and with what the file said ran.
+    session.select_tab(0);
+    assert!(is_open(&session, 1) && !is_open(&session, 2));
+    session.select_tab(2);
+    assert!(is_open(&session, 1) && is_open(&session, 2));
+    assert_eq!(started_from(&shells), ["a", "c"]);
+    assert!(!session.remember.is_holding());
     close(session);
 }

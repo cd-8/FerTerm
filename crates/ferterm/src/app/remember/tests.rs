@@ -57,6 +57,7 @@ fn three() -> TabNote {
         zoomed: Some(pane(2)),
         name: Some("build & test".to_owned()),
         color: Some(Rgb(0x02, 0x75, 0xd8)),
+        pinned: false,
     };
     let connection = Profile::connecting(ssh("ada", "example.com", Some(2222)));
     let starts = HashMap::from([
@@ -76,6 +77,7 @@ fn single(number: u32, start: Option<Start>) -> TabNote {
             zoomed: None,
             name: None,
             color: None,
+            pinned: false,
         },
         starts: start.map(|start| (pane(number), start)).into_iter().collect(),
     }
@@ -100,6 +102,7 @@ fn a_tab_is_saved_with_the_names_of_what_ran_in_its_panes_and_where() {
     let expected = state::Tab {
         name: Some("build & test".to_owned()),
         color: Some([0x02, 0x75, 0xd8]),
+        pinned: false,
         // The panes in the order they are listed in: 1, 2 and 3.
         focus: 1,
         zoom: Some(1),
@@ -312,6 +315,7 @@ fn a_tab_with_more_panes_or_splits_than_the_file_is_read_back_with_is_left_out()
             zoomed: None,
             name: None,
             color: None,
+            pinned: false,
         };
         TabNote { tab, starts }
     };
@@ -379,6 +383,7 @@ fn session_on_file() -> state::Saved {
     let three = state::Tab {
         name: Some("three".to_owned()),
         color: Some([9, 8, 7]),
+        pinned: false,
         focus: 2,
         zoom: Some(2),
         layout: split(
@@ -391,6 +396,7 @@ fn session_on_file() -> state::Saved {
     let two = state::Tab {
         name: None,
         color: None,
+        pinned: false,
         focus: 0,
         zoom: None,
         layout: split(state::Axis::Horizontal, 9, pane("d"), pane("e")),

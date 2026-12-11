@@ -79,6 +79,7 @@ fn three_panes() -> Tab {
     Tab {
         name: Some("build".to_owned()),
         color: Some([0x02, 0x75, 0xd8]),
+        pinned: false,
         focus: 2,
         zoom: Some(1),
         layout: split(
@@ -146,12 +147,44 @@ fn a_session_of_no_tabs_and_no_window_is_a_session() {
 }
 
 #[test]
+fn a_pinned_tab_is_a_line_of_its_own_and_is_read_back_pinned() {
+    let mut pinned = Tab::of(pane(Program::Default, None));
+    pinned.pinned = true;
+    let saved = Saved {
+        tabs: vec![pinned, Tab::of(pane(Program::Default, None))],
+        active: 1,
+        window: None,
+    };
+    let text = encode(&saved);
+    assert_eq!(
+        text,
+        "ferterm-session 1\n\
+         active 1\n\
+         tab\n\
+         pinned\n\
+         focus 0\n\
+         pane default\n\
+         tab\n\
+         focus 0\n\
+         pane default\n"
+    );
+    assert_eq!(decode(&text), Some(saved));
+    // A file from before there were pins has none, and a file that says it
+    // twice or in another place of the tab says it once.
+    let old = decode(&file("tab\npane default\n")).unwrap();
+    assert!(!old.tabs[0].pinned);
+    let odd = decode(&file("tab\nfocus 0\npinned\npane default\npinned\n")).unwrap();
+    assert!(odd.tabs[0].pinned);
+}
+
+#[test]
 fn the_text_of_a_session_is_the_lines_that_the_documentation_shows() {
     let saved = Saved {
         tabs: vec![
             Tab {
                 name: Some("a b".to_owned()),
                 color: Some([1, 2, 255]),
+                pinned: false,
                 focus: 1,
                 zoom: Some(0),
                 layout: split(Axis::Vertical, 100, shell(), shell()),
@@ -207,6 +240,7 @@ fn names_and_directories_of_every_kind_are_read_back_as_they_were() {
         tabs.push(Tab {
             name: Some(text.to_owned()),
             color: None,
+            pinned: false,
             focus: 0,
             zoom: None,
             layout: split(
@@ -274,6 +308,7 @@ fn a_deep_tree_is_read_back_as_it_was() {
     let tab = Tab {
         name: None,
         color: None,
+        pinned: false,
         focus: 20,
         zoom: Some(7),
         layout: node,

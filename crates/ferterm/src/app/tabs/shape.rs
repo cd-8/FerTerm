@@ -92,6 +92,10 @@ pub struct TabShape {
     pub name: Option<String>,
     /// The colour the user gave the tab.
     pub color: Option<Rgb>,
+    /// Whether the user pinned the tab. Pinned tabs are the first of the
+    /// row: where a description puts one after a tab that is not, it is
+    /// moved before it.
+    pub pinned: bool,
 }
 
 /// A tab that has gone, and the place it had in the row.
@@ -111,6 +115,7 @@ impl Tab {
             zoomed: self.splits.zoomed(),
             name: self.name.clone(),
             color: self.color,
+            pinned: self.pinned,
         }
     }
 
@@ -138,6 +143,7 @@ impl Tab {
             id,
             name: shape.name.clone(),
             color: shape.color,
+            pinned: shape.pinned,
             activity: false,
             // What a tab is asked to tell of is not remembered: it is off,
             // as it is in a new tab.
@@ -173,6 +179,14 @@ impl Tabs {
             return None;
         }
         let active = active.min(tabs.len() - 1);
+        // The pinned tabs are the first of the row, whatever order the
+        // description has them in: each side keeps its order, and the tab
+        // that was shown is still the one.
+        let mut order: Vec<usize> = (0..tabs.len()).collect();
+        order.sort_by_key(|&at| !tabs[at].pinned);
+        let active = order.iter().position(|&at| at == active).unwrap_or(0);
+        let mut kept: Vec<Option<Tab>> = tabs.into_iter().map(Some).collect();
+        let tabs: Vec<Tab> = order.iter().filter_map(|&at| kept[at].take()).collect();
         Some(Tabs {
             next_id: tabs.len() as u64,
             tabs,
@@ -183,10 +197,11 @@ impl Tabs {
     }
 
     /// Opens the tab that `shape` describes at `index` in the row, or last
-    /// if there are not as many tabs, and makes it the active one. Its panes
-    /// join the model, and their shells are for the owner to start: the
-    /// [`Change`] does not name them, since it can name one pane only, and
-    /// the owner has them in the description it gave.
+    /// if there are not as many tabs, and makes it the active one: a tab that
+    /// is pinned in the place of the pinned ones, and any other behind them.
+    /// Its panes join the model, and their shells are for the owner to start:
+    /// the [`Change`] does not name them, since it can name one pane only,
+    /// and the owner has them in the description it gave.
     ///
     /// Does nothing, and returns [`Change::NONE`], if a pane of the
     /// description is held already, or twice in it.
@@ -197,6 +212,10 @@ impl Tabs {
         if tab.splits.panes().into_iter().any(|pane| self.tab_of(pane).is_some()) {
             return Change::NONE;
         }
+        // A pinned tab is among the pinned ones and any other behind them,
+        // wherever the row has gone since the tab went.
+        let pinned = self.pinned_count();
+        let index = if tab.pinned { index.min(pinned) } else { index.max(pinned) };
         let index = index.min(self.tabs.len());
         self.tabs.insert(index, tab);
         self.next_id += 1;

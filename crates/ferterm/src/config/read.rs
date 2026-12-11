@@ -6,7 +6,7 @@ use std::thread;
 
 use super::document::{self, Entry, Item, Lines, Table, Value};
 use super::layout::{self, Keys, Takes};
-use super::profile::{self, Connection, Kind, Place, Profile, Serial};
+use super::profile::{self, Connection, Kind, LoginStep, Place, Profile, Serial};
 use super::schemes;
 use super::settings::{Binding, Rgb, Settings};
 use super::warning::{Warning, key_path, quoted};
@@ -160,7 +160,9 @@ impl<'a> Reader<'a> {
             return;
         };
         let effect = match takes {
-            Takes::Table(_) | Takes::Bindings(_) | Takes::Rows(_) => "it is ignored",
+            Takes::Table(_) | Takes::Bindings(_) | Takes::Rows(_) | Takes::Steps(_) => {
+                "it is ignored"
+            }
             _ => "the default is used",
         };
         let message = format!(
@@ -219,6 +221,7 @@ impl<'a> Reader<'a> {
             }
             (Takes::Pairs(set), Value::Table(table)) => set(&mut self.settings, pairs(table)?),
             (Takes::Rows(keys), Value::List(items)) => self.rows(keys, items),
+            (Takes::Steps(keys), Value::List(items)) => self.steps(keys, items, item.at.start),
             _ => return Err(item),
         }
         Ok(())
@@ -237,6 +240,36 @@ impl<'a> Reader<'a> {
                     self.warn(item.at.start, message);
                 }
             }
+        }
+    }
+
+    /// Reads an array of tables, each as a step of the login script of the
+    /// profile that is being read, with the `keys`. The steps are one script:
+    /// a step that was left out would have what follows it sent at the wrong
+    /// place, so if anything about any of them is warned of, a step that is
+    /// no table, one that has no `expect` or no `send`, or a key that is
+    /// unknown or has the wrong value, the whole script is ignored. `at` is
+    /// where the array starts.
+    fn steps(&mut self, keys: Keys, items: &'a [Item], at: usize) {
+        let warned = self.warnings.len();
+        for item in items {
+            let Value::Table(table) = &item.value else {
+                let found = self.quote(item);
+                self.warn(item.at.start, format!("expected a table, found {found}"));
+                continue;
+            };
+            self.settings.row().login_script.push(LoginStep::default());
+            self.table(keys, table);
+            for needed in ["expect", "send"] {
+                if !table.0.iter().any(|entry| entry.key == needed) {
+                    self.warn(item.at.start, format!("a step has no `{needed}`"));
+                }
+            }
+        }
+        if self.warnings.len() > warned {
+            self.settings.row().login_script.clear();
+            let message = "a step of the script is not valid; the whole script is ignored";
+            self.warn(at, message.to_owned());
         }
     }
 

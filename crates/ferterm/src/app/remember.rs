@@ -166,6 +166,7 @@ impl TabNote {
         Some(state::Tab {
             name: self.tab.name.clone(),
             color: self.tab.color.map(|Rgb(red, green, blue)| [red, green, blue]),
+            pinned: self.tab.pinned,
             focus: place(self.tab.focused).unwrap_or(0),
             // A zoom is of one pane of several.
             zoom: self
@@ -374,6 +375,7 @@ impl Restored {
                     zoomed: zoomed.map(|&number| PaneId(number)),
                     name: tab.name.clone(),
                     color: tab.color.map(|[red, green, blue]| Rgb(red, green, blue)),
+                    pinned: tab.pinned,
                 },
                 starts: starts.collect(),
             }

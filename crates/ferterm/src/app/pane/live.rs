@@ -68,6 +68,7 @@ use super::feed::{Feed, Start, grey};
 use super::shape::Typing;
 use super::tap::Tap;
 use super::{RECORDING, Wake};
+use crate::profiles::{LoginStep, Script};
 use crate::pty::{Pty, Shell};
 
 /// The most output one read takes from the PTY, and so the size of the largest
@@ -107,6 +108,9 @@ pub struct Live {
     /// [`Live::restart`], each as `reader_over` is, those that are over
     /// among them dropped as new ones are added.
     gone: Vec<Receiver<()>>,
+    /// What the profile says to send in answer to what the program prints,
+    /// while there is more of it to send: see [`Live::set_script`].
+    script: Option<Script>,
 }
 
 /// How a program ended.
@@ -223,6 +227,7 @@ impl Live {
             started: Instant::now(),
             ran: Duration::ZERO,
             gone: Vec::new(),
+            script: None,
         }
     }
 
@@ -361,6 +366,7 @@ impl Live {
                     // and drops those that do not fit.
                     let replies = self.terminal.take_replies();
                     self.write(&replies);
+                    self.follow_script(&chunk);
                 }
                 Err(TryRecvError::Empty) => return (false, fed),
                 Err(TryRecvError::Disconnected) => {
@@ -379,6 +385,33 @@ impl Live {
                 return (true, fed);
             }
         }
+    }
+
+    /// Has the login script, if there is one, look at `output`, which the
+    /// program has just printed, and types what it says in answer. A script
+    /// that has nothing more to do goes. What is typed is what the user
+    /// would type: it is shown where the device does not send it back, and
+    /// its new lines are sent as a serial port's profile says.
+    fn follow_script(&mut self, output: &[u8]) {
+        let Some(script) = &mut self.script else {
+            return;
+        };
+        let sends = script.feed(Instant::now(), output);
+        if script.is_over() {
+            self.script = None;
+        }
+        for send in sends {
+            self.typed(send.as_bytes());
+        }
+    }
+
+    /// Has the program wait for the steps of `steps`, from now, as what the
+    /// login script of its profile says: it replaces the script that was
+    /// there, whether it was done or not, and none is there with no steps.
+    /// To be done when a program is started, and again when it is started
+    /// again, so that a script begins at its first step each time.
+    pub fn set_script(&mut self, steps: &[LoginStep]) {
+        self.script = (!steps.is_empty()).then(|| Script::new(steps, Instant::now()));
     }
 
     /// True once the shell has exited and all of its output has been applied.
@@ -410,6 +443,11 @@ impl Live {
         if waiting && ready {
             self.started = Instant::now();
             self.feed.resize(self.terminal.size());
+            // The time a script has is counted from when there is a program
+            // to wait for.
+            if let Some(script) = &mut self.script {
+                script.began(self.started);
+            }
         }
         ready
     }

@@ -45,6 +45,8 @@ pub struct Tab {
     pub name: Option<String>,
     /// The colour the user gave it: red, green and blue.
     pub color: Option<[u8; 3]>,
+    /// Whether the user pinned it.
+    pub pinned: bool,
     /// The pane that had the focus, counted from 0 among the panes in the
     /// order [`Node::panes`] gives them. A pane of the tab.
     pub focus: usize,
@@ -61,6 +63,7 @@ impl Tab {
         Tab {
             name: None,
             color: None,
+            pinned: false,
             focus: 0,
             zoom: None,
             layout: Node::Pane(pane),

@@ -92,6 +92,11 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (ANY,    "alt+shift+l",      "resize_pane_right"),
     (ANY,    "ctrl+shift+enter", "toggle_pane_zoom"),
     (ANY,    "ctrl+shift+i",     "toggle_broadcast"),
+    // And in the panes of every tab, on the same letter with Ctrl and Alt
+    // besides, which is where Tabby has it. Where a layout has a character
+    // for AltGr and the letter, as Windows reports AltGr as Ctrl and Alt,
+    // that character is typed and these chords do not fire.
+    (ANY,    "ctrl+alt+shift+i", "toggle_broadcast_all"),
 
     // Tabs, on the chords that a browser has for them. A shell has a use
     // for both, and more often than for the four above: where a line is
@@ -106,6 +111,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (ANY,    "ctrl+shift+t",     "choose_profile"),
     (ANY,    "ctrl+shift+e",     "choose_profile"),
     (ANY,    "ctrl+shift+d",     "duplicate_tab"),
+    // Another profile in the pane that is there, on the chord that Tabby
+    // has for it, with the same layouts that make it do nothing as above.
+    (ANY,    "ctrl+alt+t",       "switch_profile"),
     // The tab that was closed is brought back on the chord of undo, with
     // the Shift that the chords of tabs have.
     (ANY,    "ctrl+shift+z",     "reopen_closed_tab"),
@@ -236,6 +244,9 @@ pub(super) const PALETTE_ONLY: &[&str] = &[
     "close_other_tabs",
     "close_tabs_to_the_right",
     "close_tabs_to_the_left",
+    "toggle_pin_tab",
+    "explode_tab",
+    "combine_tabs",
     "tab_menu",
     "copy_current_path",
     "save_output",
@@ -354,6 +365,7 @@ mod tests {
         ("alt+shift+l", Command::ResizePane(Direction::Right)),
         ("ctrl+shift+enter", Command::TogglePaneZoom),
         ("ctrl+shift+i", Command::ToggleBroadcast),
+        ("ctrl+alt+shift+i", Command::ToggleBroadcastAll),
     ];
 
     /// The chords that open a tab, close one and close a pane, in every
@@ -390,6 +402,7 @@ mod tests {
         ("ctrl+shift+t", Command::ChooseProfile),
         ("ctrl+shift+e", Command::ChooseProfile),
         ("ctrl+shift+d", Command::DuplicateTab),
+        ("ctrl+alt+t", Command::SwitchProfile),
         ("ctrl+shift+z", Command::ReopenClosedTab),
     ];
 
@@ -505,6 +518,16 @@ mod tests {
             (KeyPress::new(Key::Char('L'), Mods::ALT), ARRANGING[5].1),
             (KeyPress::new(Key::Enter, ctrl_shift), ARRANGING[6].1),
             (KeyPress::new(Key::Char('I'), ctrl_shift), ARRANGING[7].1),
+            // The two that Ctrl and Alt make, as the keys module reports
+            // them where a layout has no character for them.
+            (
+                KeyPress::new(Key::Char('I'), Mods::CTRL | Mods::ALT | Mods::SHIFT),
+                ARRANGING[8].1,
+            ),
+            (
+                KeyPress::new(Key::Char('t'), Mods::CTRL | Mods::ALT),
+                PROFILES[3].1,
+            ),
             (KeyPress::new(Key::Tab, Mods::CTRL), Command::NextTab),
             (KeyPress::new(Key::Tab, ctrl_shift), Command::PreviousTab),
             (KeyPress::new(Key::PageUp, ctrl_shift), Command::MoveTabLeft),
@@ -657,7 +680,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 59);
+        assert_eq!(taken.len(), 61);
 
         let named = [
             Key::Enter,
@@ -700,7 +723,7 @@ mod tests {
         // Tab and page keys of the tabs, and the keys that scroll, which
         // all have their Shift as a part of the chord, and Insert, which
         // pastes).
-        assert_eq!(commands, 45 * 2 + 3 + 4 + 6 + 1);
+        assert_eq!(commands, 47 * 2 + 3 + 4 + 6 + 1);
     }
 
     #[test]

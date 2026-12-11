@@ -1278,6 +1278,88 @@ fn a_host_that_is_a_word_alone_is_offered_only_where_no_profile_is_listed_for_it
     assert_eq!(names(&mut choosing, &terminal)[0], "Connect");
 }
 
+/// The list of the three profiles above, to choose what a pane runs.
+fn switching() -> (Choosing, Terminal) {
+    let terminal = Terminal::new(Size::new(80, 12));
+    let choosing = Choosing::switching(&[work(), wsl(), cmd()], &terminal);
+    (choosing, terminal)
+}
+
+#[test]
+fn the_profiles_to_switch_to_are_the_same_list_with_a_sign_of_its_own() {
+    let (mut choosing, terminal) = switching();
+    assert!(choosing.takes_text());
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        [
+            "switch to:",
+            &profile_row("Work", "ssh me@work.example.com:22"),
+            &profile_row("WSL: Debian", "wsl.exe -d Debian"),
+            &profile_row("Command Prompt", "cmd.exe"),
+        ]
+    );
+    type_text(&mut choosing, "deb");
+    assert_eq!(
+        listed(&mut choosing, &terminal)[..2],
+        [
+            "switch to: deb",
+            &profile_row("WSL: Debian", "wsl.exe -d Debian")
+        ]
+    );
+}
+
+#[test]
+fn enter_switches_to_the_profile_that_is_selected_and_does_not_open_it() {
+    let (mut choosing, _terminal) = switching();
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Switch(Box::new(work()))
+    );
+    press(&mut choosing, Key::Down);
+    press(&mut choosing, Key::Down);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Switch(Box::new(cmd()))
+    );
+    assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+}
+
+#[test]
+fn a_place_typed_is_run_in_the_pane_and_is_said_to_be() {
+    let (mut choosing, terminal) = switching();
+    type_text(&mut choosing, "me@build:2222");
+    let connect = format!(" {:<30}  Run ssh in this pane", "Connect to me@build:2222");
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        ["switch to: me@build:2222", &connect]
+    );
+    let ssh = Ssh {
+        user: Some("me".to_owned()),
+        port: Some(2222),
+        ..Ssh::to("build")
+    };
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::SwitchConnect(Run::Ssh(ssh))
+    );
+
+    // A Telnet address and a serial port are said as what they are.
+    for _ in 0.."me@build:2222".len() {
+        press(&mut choosing, Key::Backspace);
+    }
+    type_text(&mut choosing, "telnet://switch.example.com");
+    let row = listed(&mut choosing, &terminal)[1].clone();
+    assert!(row.starts_with(" Connect to switch"), "{row}");
+    assert!(
+        row.ends_with("Make a Telnet connection in this pane"),
+        "{row}"
+    );
+    assert!(matches!(
+        press(&mut choosing, Key::Enter),
+        Outcome::SwitchConnect(Run::Telnet(_))
+    ));
+}
+
 #[test]
 fn what_is_neither_a_profile_nor_a_place_leaves_enter_with_nothing_to_do() {
     let (mut choosing, terminal) = profiles();
@@ -1388,6 +1470,7 @@ fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
         Command::SetTabColor,
         Command::MoveTabLeft,
         Command::MoveTabRight,
+        Command::TogglePinTab,
         Command::DuplicateTab,
         Command::CopyCurrentPath,
         Command::ToggleNotifyOnActivity,

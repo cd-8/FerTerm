@@ -32,6 +32,8 @@
 //! - `ssh`: a connection, and the arguments of `ssh` that make it.
 //! - `telnet`: where a Telnet connection goes.
 //! - `serial`: a serial port, and how what goes through it is treated.
+//! - `login`: what a profile sends in answer to what its program prints, as a
+//!   script of steps, and the matcher that follows one.
 //! - `quick`: what is typed as a place to connect to: SSH, Telnet or a COM
 //!   port.
 //! - `detect`: which shells the machine has. Asks the machine through a
@@ -50,6 +52,7 @@
 
 mod catalog;
 mod detect;
+mod login;
 mod quick;
 mod serial;
 mod ssh;
@@ -63,6 +66,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use self::catalog::{Catalog, Detect};
+pub use self::login::{LoginStep, Script};
 pub use self::quick::parse as quick_connect;
 pub use self::serial::Serial;
 pub use self::ssh::Ssh;
@@ -103,6 +107,9 @@ pub struct Profile {
     pub dynamic_title: bool,
     /// What becomes of its pane when the program has ended.
     pub on_exit: OnExit,
+    /// What it sends, in answer to what its program prints, once it has
+    /// started: see [`LoginStep`]. Plain text, and no place for a secret.
+    pub login_script: Vec<LoginStep>,
 }
 
 /// What a profile runs.
@@ -205,6 +212,7 @@ impl Profile {
             color_scheme: None,
             dynamic_title: true,
             on_exit: OnExit::default(),
+            login_script: Vec::new(),
         }
     }
 

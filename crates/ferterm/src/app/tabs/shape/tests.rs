@@ -49,6 +49,7 @@ fn build_three() -> TabShape {
         zoomed: Some(pane(3)),
         name: Some("build & test".to_owned()),
         color: Some(BLUE),
+        pinned: false,
     }
 }
 
@@ -75,6 +76,7 @@ fn single(number: u32) -> TabShape {
         zoomed: None,
         name: None,
         color: None,
+        pinned: false,
     }
 }
 
@@ -391,6 +393,124 @@ fn renumbered(shape: &TabShape, first: u32) -> TabShape {
     }
 }
 
+
+// Pinned tabs.
+
+/// The shape of a tab of one pane that is pinned.
+fn pinned_single(number: u32) -> TabShape {
+    TabShape {
+        pinned: true,
+        ..single(number)
+    }
+}
+
+/// The panes of the tabs, each tab as its focused pane, and which of them
+/// are pinned.
+fn row_of(tabs: &Tabs) -> (Vec<u32>, Vec<bool>) {
+    let row = tabs.tab_focuses().map(|pane| pane.0).collect();
+    (row, tabs.tab_marks().map(|mark| mark.pinned).collect())
+}
+
+#[test]
+fn a_pinned_tab_is_described_pinned_and_made_again_pinned() {
+    let mut tabs = three_tabs();
+    assert!(tabs.toggle_pin_tab());
+    let shapes = tabs.shapes();
+    // The pinned tab is the first of the row now, and the only one.
+    assert!(shapes[0].pinned);
+    assert_eq!(shapes[0].shape.panes(), build_three().shape.panes());
+    assert!(shapes[1..].iter().all(|shape| !shape.pinned));
+    let again = Tabs::restore(&shapes, 0).unwrap();
+    assert_eq!(again.shapes(), shapes);
+    assert_eq!(row_of(&again), (vec![3, 0, 4], vec![true, false, false]));
+}
+
+#[test]
+fn tabs_described_with_a_pinned_one_after_one_that_is_not_are_made_with_the_pinned_ones_first() {
+    // What a file that was edited by hand, or another version, may hold.
+    let shapes = [single(0), pinned_single(1), single(2), pinned_single(3)];
+    let tabs = Tabs::restore(&shapes, 2).unwrap();
+    assert_eq!(
+        row_of(&tabs),
+        (vec![1, 3, 0, 2], vec![true, true, false, false])
+    );
+    // The tab that was shown is still the one, wherever it is now.
+    assert_eq!(tabs.focused(), Some(pane(2)));
+    assert_eq!(tabs.active(), Some(3));
+    // Every pane is where it was, and no pane is twice or lost.
+    assert_eq!(numbers(tabs.panes()), [1, 3, 0, 2]);
+}
+
+#[test]
+fn a_pinned_tab_that_was_closed_is_opened_again_pinned_among_the_pinned_ones() {
+    let mut tabs = Tabs::new(pane(0));
+    for number in 1..5 {
+        let _ = tabs.new_tab(pane(number));
+    }
+    let _ = tabs.select_tab(3);
+    assert!(tabs.toggle_pin_tab());
+    // The row is 3, 0, 1, 2, 4 now: the tab of pane 1 is the third.
+    let _ = tabs.select_tab(2);
+    assert!(tabs.toggle_pin_tab());
+    // Pinned first, in the order they were pinned: 3 and 1.
+    assert_eq!(row_of(&tabs).0, [3, 1, 0, 2, 4]);
+    let _ = tabs.close_tab_at(0);
+    let closed = tabs.take_closed().remove(0);
+    assert_eq!((closed.index, closed.tab.pinned), (0, true));
+    // The tab that was pinned first is the first again, and is still pinned.
+    let _ = tabs.insert_tab(closed.index, &closed.tab);
+    assert_eq!(
+        row_of(&tabs),
+        (vec![3, 1, 0, 2, 4], vec![true, true, false, false, false])
+    );
+}
+
+#[test]
+fn a_tab_is_opened_where_it_was_but_never_among_the_pinned_ones_unless_it_is_pinned() {
+    let mut tabs = Tabs::new(pane(0));
+    for number in 1..4 {
+        let _ = tabs.new_tab(pane(number));
+    }
+    let _ = tabs.select_tab(1);
+    assert!(tabs.toggle_pin_tab());
+    let _ = tabs.select_tab(2);
+    assert!(tabs.toggle_pin_tab());
+    assert_eq!(row_of(&tabs).0, [1, 2, 0, 3]);
+    // A tab that was not pinned and was at the start of the row.
+    let _ = tabs.insert_tab(0, &single(8));
+    assert_eq!(row_of(&tabs).0, [1, 2, 8, 0, 3]);
+    // A tab that was pinned, and went when the row was longer, is last of
+    // the pinned.
+    let _ = tabs.insert_tab(40, &pinned_single(9));
+    assert_eq!(row_of(&tabs).0, [1, 2, 9, 8, 0, 3]);
+    assert_eq!(row_of(&tabs).1, [true, true, true, false, false, false]);
+    // And the tab that was shown is the one that was opened.
+    assert_eq!(tabs.focused(), Some(pane(9)));
+}
+
+#[test]
+fn tabs_closed_together_leave_the_pinned_ones_and_are_described_where_they_were() {
+    let mut tabs = Tabs::new(pane(0));
+    for number in 1..5 {
+        let _ = tabs.new_tab(pane(number));
+    }
+    let _ = tabs.select_tab(3);
+    assert!(tabs.toggle_pin_tab());
+    // The row is 3, 0, 1, 2, 4 with 3 pinned and shown; 1 is pinned too.
+    let _ = tabs.select_tab(2);
+    assert!(tabs.toggle_pin_tab());
+    let _ = tabs.select_tab(2);
+    assert_eq!(row_of(&tabs).0, [3, 1, 0, 2, 4]);
+    let _ = tabs.close_other_tabs();
+    let went: Vec<(usize, Vec<u32>)> = tabs
+        .take_closed()
+        .iter()
+        .map(|closed| (closed.index, numbers(closed.tab.shape.panes())))
+        .collect();
+    // The two that are not pinned and are not the one shown.
+    assert_eq!(went, [(3, vec![2]), (4, vec![4])]);
+    assert_eq!(row_of(&tabs), (vec![3, 1, 0], vec![true, true, false]));
+}
 #[test]
 fn whatever_is_done_to_the_tabs_they_are_described_and_made_again_as_they_are() {
     let mut dice = Dice(11);

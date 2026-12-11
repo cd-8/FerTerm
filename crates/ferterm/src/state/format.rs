@@ -13,6 +13,7 @@
 //! tab
 //! name "build & test"
 //! color #0275d8
+//! pinned
 //! focus 1
 //! zoom 1
 //! split vertical 32768
@@ -93,6 +94,9 @@ fn encode_tab(out: &mut String, tab: &Tab) {
     }
     if let Some([red, green, blue]) = tab.color {
         let _ = writeln!(out, "color #{red:02x}{green:02x}{blue:02x}");
+    }
+    if tab.pinned {
+        out.push_str("pinned\n");
     }
     let _ = writeln!(out, "focus {}", tab.focus);
     if let Some(zoom) = tab.zoom {
@@ -181,6 +185,7 @@ struct Building {
     place: usize,
     name: Option<String>,
     color: Option<[u8; 3]>,
+    pinned: bool,
     focus: usize,
     zoom: Option<usize>,
     tree: Tree,
@@ -233,6 +238,7 @@ impl Reading {
             place: self.seen,
             name: None,
             color: None,
+            pinned: false,
             focus: 0,
             zoom: None,
             tree: Tree::default(),
@@ -288,6 +294,7 @@ impl Building {
         match word {
             "name" => self.name = rest.first().and_then(Token::text).map(str::to_owned),
             "color" => self.color = rest.first().and_then(Token::word).and_then(color),
+            "pinned" => self.pinned = true,
             "focus" => self.focus = number(rest, 0).unwrap_or(0),
             "zoom" => self.zoom = number(rest, 0),
             "split" => self.split(rest),
@@ -354,6 +361,7 @@ impl Building {
         Some(Tab {
             name: self.name,
             color: self.color,
+            pinned: self.pinned,
             focus: if self.focus < count { self.focus } else { 0 },
             // A zoom is of one pane of several.
             zoom: self.zoom.filter(|&zoom| zoom < count && count > 1),
