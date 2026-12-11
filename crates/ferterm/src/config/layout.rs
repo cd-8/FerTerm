@@ -119,6 +119,7 @@ pub(super) const ROOT: Keys = &[
     ("recordings", Takes::Table(RECORDINGS)),
     ("tabs", Takes::Table(TABS)),
     ("colors", Takes::Table(COLORS)),
+    ("session", Takes::Table(SESSION)),
     (KEY_BINDINGS, Takes::Table(MODES)),
 ];
 
@@ -242,6 +243,11 @@ const TABS: Keys = &[
         Takes::Flag(|settings, shown| settings.tabs.close_button = shown),
     ),
 ];
+
+const SESSION: Keys = &[(
+    "restore",
+    Takes::Flag(|settings, restore| settings.session.restore = restore),
+)];
 
 const COLORS: Keys = &[
     (
@@ -433,6 +439,8 @@ pub(super) mod tests {
                 "colors.ansi.bright_magenta",
                 "colors.ansi.bright_cyan",
                 "colors.ansi.bright_white",
+                "session",
+                "session.restore",
                 "keys",
                 "keys.insert",
                 "keys.normal",
@@ -575,6 +583,7 @@ pub(super) mod tests {
         assert_eq!(expected("colors.cursor"), "a colour written as \"#RRGGBB\"");
         assert_eq!(expected("colors.scheme"), "the name of a colour scheme");
         assert_eq!(expected("tabs.show_index"), "true or false");
+        assert_eq!(expected("session.restore"), "true or false");
         assert_eq!(expected("shell.profile"), "a string");
         assert_eq!(expected("shell.detect"), "true or false");
         assert_eq!(

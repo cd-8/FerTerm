@@ -251,6 +251,45 @@ show_index = true
 # by close_tab all the same.
 close_button = true
 
+[session]
+# Whether FerTerm opens with the tabs it was left with: true or false.
+#
+# What is remembered is the tabs in their order and the one that was shown,
+# each with the name and the colour you gave it, its panes as they were
+# divided and which of them had the focus or was zoomed. For each pane it is
+# the profile it ran, by its name, and the directory it was in; a
+# connection that was made from the quick connect prompt is remembered by
+# what you typed to make it. The size and the place of the window, and
+# whether it was maximised, are remembered too. What was on the screen of a
+# pane is not, and nothing that was running keeps running: each pane starts
+# its profile again.
+#
+# A profile that is no longer there is replaced by the default one, in the
+# same directory, and a directory that is no longer there by the one the
+# profile starts in. The panes of a tab that is not shown are started when
+# the tab is first shown, so that FerTerm opens as fast as it does without
+# any.
+#
+# The tabs are written down when you quit, and a couple of seconds after you
+# open or close one, split or close a pane, name or colour a tab, or a shell
+# changes directory. They are neither restored nor written when FerTerm is
+# started with a profile, a directory, a command or a recording to play on
+# its command line, since that is not the window you left, and neither
+# does the window that new_window opens. With restore = false nothing is
+# read or written, and every start is the same as the first.
+#
+# The file is session.txt in the folder where FerTerm keeps what it
+# remembers from one run to the next:
+#
+#   Windows          %LOCALAPPDATA%\ferterm
+#   Linux and macOS  $XDG_DATA_HOME/ferterm, or ~/.local/share/ferterm when
+#                    that is not set
+#
+# or a folder called data next to the program, if there is one. It is plain
+# text, and deleting it starts FerTerm as the first time. Changing this key
+# while FerTerm runs takes effect at the next start.
+restore = true
+
 # The colours of the terminal and of the window around it.
 #
 # They come from a colour scheme, which gives the text, what lies behind it,
