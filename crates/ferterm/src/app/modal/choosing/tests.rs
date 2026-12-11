@@ -1131,7 +1131,7 @@ fn profiles() -> (Choosing, Terminal) {
 
 /// A row of the list of profiles: the name, and what it runs.
 fn profile_row(name: &str, runs: &str) -> String {
-    format!(" {name:<30}  {runs}")
+    format!(" {name:<36}  {runs}")
 }
 
 fn connects_to(ssh: Ssh) -> Outcome {
@@ -1149,6 +1149,7 @@ fn the_profiles_are_listed_in_the_order_given_each_with_what_it_runs() {
             &profile_row("Work", "ssh me@work.example.com:22"),
             &profile_row("WSL: Debian", "wsl.exe -d Debian"),
             &profile_row("Command Prompt", "cmd.exe"),
+            &profile_row("New profile", "Fill in a form"),
         ]
     );
     let overlay = shown(&mut choosing, &terminal);
@@ -1200,12 +1201,13 @@ fn a_place_to_connect_to_is_listed_first_and_selected_and_enter_connects_there()
     let (mut choosing, terminal) = profiles();
     type_text(&mut choosing, "me@build:2222");
     let connect = format!(
-        " {:<30}  Open a tab that runs ssh",
+        " {:<36}  Open a tab that runs ssh",
         "Connect to me@build:2222"
     );
+    let save = profile_row("Save me@build:2222 as a profile", "Fill in a form");
     assert_eq!(
         listed(&mut choosing, &terminal),
-        ["profile: me@build:2222", &connect]
+        ["profile: me@build:2222", &connect, &save]
     );
     let overlay = shown(&mut choosing, &terminal);
     assert_eq!(chosen(&overlay, 80), [1]);
@@ -1239,10 +1241,14 @@ fn a_profile_that_is_listed_beside_a_place_to_connect_to_is_one_step_down() {
     assert_eq!(
         listed(&mut choosing, &terminal)[1..],
         [
-            format!(" {:<30}  Open a tab that runs ssh", "Connect to me@work"),
+            format!(" {:<36}  Open a tab that runs ssh", "Connect to me@work"),
+            profile_row("Save me@work as a profile", "Fill in a form"),
             profile_row("Work", "ssh me@work.example.com:22"),
         ]
     );
+    // The places to connect to and to save are the first two, and a profile
+    // is the one after them.
+    press(&mut choosing, Key::Down);
     press(&mut choosing, Key::Down);
     assert_eq!(
         press(&mut choosing, Key::Enter),
@@ -1265,7 +1271,7 @@ fn a_host_that_is_a_word_alone_is_offered_only_where_no_profile_is_listed_for_it
     }
     // One that finds none is a host to connect to.
     type_text(&mut choosing, "zebra");
-    assert_eq!(names(&mut choosing, &terminal), ["Connect"]);
+    assert_eq!(names(&mut choosing, &terminal), ["Connect", "Save"]);
     assert_eq!(
         press(&mut choosing, Key::Enter),
         connects_to(Ssh::to("zebra"))
@@ -1296,6 +1302,7 @@ fn the_profiles_to_switch_to_are_the_same_list_with_a_sign_of_its_own() {
             &profile_row("Work", "ssh me@work.example.com:22"),
             &profile_row("WSL: Debian", "wsl.exe -d Debian"),
             &profile_row("Command Prompt", "cmd.exe"),
+            &profile_row("New profile", "Fill in a form"),
         ]
     );
     type_text(&mut choosing, "deb");
@@ -1328,10 +1335,11 @@ fn enter_switches_to_the_profile_that_is_selected_and_does_not_open_it() {
 fn a_place_typed_is_run_in_the_pane_and_is_said_to_be() {
     let (mut choosing, terminal) = switching();
     type_text(&mut choosing, "me@build:2222");
-    let connect = format!(" {:<30}  Run ssh in this pane", "Connect to me@build:2222");
+    let connect = format!(" {:<36}  Run ssh in this pane", "Connect to me@build:2222");
+    let save = profile_row("Save me@build:2222 as a profile", "Fill in a form");
     assert_eq!(
         listed(&mut choosing, &terminal),
-        ["switch to: me@build:2222", &connect]
+        ["switch to: me@build:2222", &connect, &save]
     );
     let ssh = Ssh {
         user: Some("me".to_owned()),
@@ -1372,11 +1380,14 @@ fn what_is_neither_a_profile_nor_a_place_leaves_enter_with_nothing_to_do() {
         ]
     );
     assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
-    // Nor does a list of no profiles at all list anything but places.
+    // A list of no profiles at all lists the new one, and the places.
     let terminal = Terminal::new(Size::new(80, 12));
     let mut choosing = Choosing::profiles(&[], &terminal);
-    assert_eq!(listed(&mut choosing, &terminal)[0], "profile:");
-    assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        ["profile:", &profile_row("New profile", "Fill in a form")]
+    );
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::NewProfile);
     type_text(&mut choosing, "me@host");
     assert_eq!(
         press(&mut choosing, Key::Enter),
@@ -1472,6 +1483,7 @@ fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
         Command::MoveTabRight,
         Command::TogglePinTab,
         Command::DuplicateTab,
+        Command::SaveProfile,
         Command::CopyCurrentPath,
         Command::ToggleNotifyOnActivity,
         Command::ToggleNotifyWhenDone,
@@ -1548,5 +1560,216 @@ fn a_notification_is_found_by_its_name_whatever_the_box_says_and_chosen_as_a_com
     assert_eq!(
         press(&mut choosing, Key::Enter),
         Outcome::Run(Command::ToggleNotifyWhenDone)
+    );
+}
+
+// Keeping profiles.
+
+fn ssh_profile(name: &str, group: Option<&str>) -> Profile {
+    Profile {
+        name: name.to_owned(),
+        group: group.map(str::to_owned),
+        ..Profile::connecting(Ssh::to("host.example.com"))
+    }
+}
+
+fn host_to_save() -> Run {
+    Run::Ssh(Ssh {
+        user: Some("me".to_owned()),
+        port: Some(2222),
+        ..Ssh::to("build")
+    })
+}
+
+#[test]
+fn the_second_entry_of_a_place_to_connect_to_has_the_form_of_a_profile_made_of_it() {
+    let (mut choosing, _terminal) = profiles();
+    type_text(&mut choosing, "me@build:2222");
+    press(&mut choosing, Key::Down);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::SaveConnection(host_to_save())
+    );
+    // The same where the list is of what a pane is to run.
+    let (mut choosing, _terminal) = switching();
+    type_text(&mut choosing, "me@build:2222");
+    press(&mut choosing, Key::Down);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::SaveConnection(host_to_save())
+    );
+    // Telnet and serial places are kept too.
+    let (mut choosing, _terminal) = profiles();
+    type_text(&mut choosing, "COM3");
+    press(&mut choosing, Key::Down);
+    assert!(matches!(
+        press(&mut choosing, Key::Enter),
+        Outcome::SaveConnection(Run::Serial(_))
+    ));
+}
+
+#[test]
+fn no_entry_to_save_is_made_where_none_to_connect_is() {
+    let (mut choosing, terminal) = profiles();
+    type_text(&mut choosing, "no such thing");
+    let rows = listed(&mut choosing, &terminal);
+    assert!(rows.iter().all(|row| !row.contains("Save")), "{rows:?}");
+}
+
+#[test]
+fn the_last_entry_of_the_profiles_opens_the_form_of_a_new_one_and_is_found_by_typing() {
+    let (mut choosing, terminal) = profiles();
+    press(&mut choosing, Key::End);
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::NewProfile);
+    // It is filtered like the rest.
+    for text in ["new prof", "np"] {
+        let (mut choosing, terminal) = profiles();
+        type_text(&mut choosing, text);
+        assert_eq!(names(&mut choosing, &terminal)[0], "New", "{text}");
+        assert_eq!(press(&mut choosing, Key::Enter), Outcome::NewProfile);
+    }
+    type_text(&mut choosing, "deb");
+    assert_eq!(names(&mut choosing, &terminal), ["WSL:"]);
+    // A list to switch with has it too.
+    let (mut choosing, _terminal) = switching();
+    press(&mut choosing, Key::End);
+    assert_eq!(press(&mut choosing, Key::Enter), Outcome::NewProfile);
+}
+
+#[test]
+fn ctrl_e_has_the_selected_profile_edited_and_shift_delete_has_it_asked_whether_to_delete() {
+    let (mut choosing, _terminal) = profiles();
+    assert_eq!(
+        choosing.key(Key::Char('e'), Mods::CTRL),
+        Outcome::EditProfile(Box::new(work()))
+    );
+    assert_eq!(
+        choosing.key(Key::Delete, Mods::SHIFT),
+        Outcome::AskDeleteProfile("Work".to_owned())
+    );
+    press(&mut choosing, Key::Down);
+    assert_eq!(
+        choosing.key(Key::Char('e'), Mods::CTRL),
+        Outcome::EditProfile(Box::new(wsl()))
+    );
+    assert_eq!(
+        choosing.key(Key::Delete, Mods::SHIFT),
+        Outcome::AskDeleteProfile("WSL: Debian".to_owned())
+    );
+    // Of what the list shows after typing, the selected one.
+    type_text(&mut choosing, "prompt");
+    assert_eq!(
+        choosing.key(Key::Char('e'), Mods::CTRL),
+        Outcome::EditProfile(Box::new(cmd()))
+    );
+    // The same in the list to switch with.
+    let (mut choosing, _terminal) = switching();
+    assert_eq!(
+        choosing.key(Key::Char('e'), Mods::CTRL),
+        Outcome::EditProfile(Box::new(work()))
+    );
+}
+
+#[test]
+fn the_keys_that_work_on_a_profile_do_nothing_where_none_is_selected() {
+    let (mut choosing, _terminal) = profiles();
+    // The entry for a new profile, and the entries made of what is typed.
+    press(&mut choosing, Key::End);
+    assert_eq!(choosing.key(Key::Char('e'), Mods::CTRL), Outcome::Stay);
+    assert_eq!(choosing.key(Key::Delete, Mods::SHIFT), Outcome::Stay);
+    let (mut choosing, _terminal) = profiles();
+    type_text(&mut choosing, "me@build");
+    assert_eq!(choosing.key(Key::Char('e'), Mods::CTRL), Outcome::Stay);
+    assert_eq!(choosing.key(Key::Delete, Mods::SHIFT), Outcome::Stay);
+    // Nothing listed.
+    type_text(&mut choosing, " no such thing");
+    assert_eq!(choosing.key(Key::Char('e'), Mods::CTRL), Outcome::Stay);
+    // Delete without shift, and the letter without control, are other keys.
+    let (mut choosing, _terminal) = profiles();
+    assert_eq!(press(&mut choosing, Key::Delete), Outcome::Stay);
+    assert_eq!(choosing.key(Key::Delete, Mods::CTRL), Outcome::Stay);
+    type_text(&mut choosing, "e");
+    assert_eq!(choosing.key(Key::Char('e'), Mods::ALT), Outcome::Stay);
+}
+
+#[test]
+fn the_other_lists_have_no_keys_to_edit_or_delete() {
+    let terminal = Terminal::new(Size::new(80, 12));
+    let mut choosing = Choosing::recordings(Vec::new(), &terminal);
+    assert_eq!(choosing.key(Key::Char('e'), Mods::CTRL), Outcome::Stay);
+    assert_eq!(choosing.key(Key::Delete, Mods::SHIFT), Outcome::Stay);
+    let (mut choosing, _terminal) = open(100, 30);
+    assert_eq!(choosing.key(Key::Char('e'), Mods::CTRL), Outcome::Stay);
+    assert_eq!(choosing.key(Key::Delete, Mods::SHIFT), Outcome::Stay);
+}
+
+#[test]
+fn the_profiles_of_a_group_are_listed_with_the_group_before_the_name_and_found_by_it() {
+    let terminal = Terminal::new(Size::new(80, 12));
+    let profiles = [
+        ssh_profile("build", Some("Work")),
+        ssh_profile("test", Some("Work")),
+        ssh_profile("home", None),
+    ];
+    let mut choosing = Choosing::profiles(&profiles, &terminal);
+    assert_eq!(
+        names(&mut choosing, &terminal),
+        ["Work", "Work", "home", "New"]
+    );
+    let rows = listed(&mut choosing, &terminal);
+    assert!(rows[1].starts_with(" Work \u{203a} build"), "{rows:?}");
+    assert!(rows[2].starts_with(" Work \u{203a} test"), "{rows:?}");
+    // The group is a part of what is typed. Of two that are found alike the
+    // shorter name comes first, as in any list.
+    type_text(&mut choosing, "work");
+    let rows = listed(&mut choosing, &terminal);
+    assert!(rows[1].starts_with(" Work \u{203a} test"), "{rows:?}");
+    assert!(rows[2].starts_with(" Work \u{203a} build"), "{rows:?}");
+    assert_eq!(rows.len(), 3);
+    // Choosing one is of the profile itself.
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Launch(Box::new(ssh_profile("test", Some("Work"))))
+    );
+}
+
+#[test]
+fn the_list_to_edit_has_the_profiles_alone_and_choosing_one_has_its_form_opened() {
+    let terminal = Terminal::new(Size::new(80, 12));
+    let mut choosing = Choosing::editing(&[work(), wsl(), cmd()], &terminal);
+    assert_eq!(
+        listed(&mut choosing, &terminal),
+        [
+            "edit profile:",
+            &format!(" {:<14}  ssh me@work.example.com:22", "Work"),
+            &format!(" {:<14}  wsl.exe -d Debian", "WSL: Debian"),
+            &format!(" {:<14}  cmd.exe", "Command Prompt"),
+        ]
+    );
+    // What is typed that is a place makes no entry to connect to.
+    type_text(&mut choosing, "me@build");
+    let rows = listed(&mut choosing, &terminal);
+    assert_eq!(rows[1], " no profile is called that");
+    press(&mut choosing, Key::Backspace);
+    for _ in 0.."me@build".len() {
+        press(&mut choosing, Key::Backspace);
+    }
+    type_text(&mut choosing, "wsl");
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::EditProfile(Box::new(wsl()))
+    );
+}
+
+#[test]
+fn the_list_to_delete_has_the_profiles_alone_and_choosing_one_asks_whether_to_delete_it() {
+    let terminal = Terminal::new(Size::new(80, 12));
+    let mut choosing = Choosing::deleting(&[work(), wsl()], &terminal);
+    assert_eq!(names(&mut choosing, &terminal), ["Work", "WSL:"]);
+    assert!(listed(&mut choosing, &terminal)[0].starts_with("delete profile:"));
+    press(&mut choosing, Key::Down);
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::AskDeleteProfile("WSL: Debian".to_owned())
     );
 }

@@ -103,6 +103,8 @@ const PROFILE_SIGN: &str = "profile: ";
 const SWITCH_SIGN: &str = "switch to: ";
 const COLOR_SIGN: &str = "colour: ";
 const TAB_SIGN: &str = "tab: ";
+const EDIT_SIGN: &str = "edit profile: ";
+const DELETE_SIGN: &str = "delete profile: ";
 
 /// What stands before the name of an entry that is a switch, where it is on
 /// and where it is off.
@@ -111,11 +113,11 @@ const UNTICKED: &str = "[ ]";
 
 /// How many cells are left blank before a row of the list, and between
 /// two of its columns.
-const INSET: u16 = 1;
-const GAP: u16 = 2;
+pub(super) const INSET: u16 = 1;
+pub(super) const GAP: u16 = 2;
 
 /// The fewest cells a column is shown in.
-const LEAST: u16 = 4;
+pub(super) const LEAST: u16 = 4;
 
 /// The widest the column of names gets, which no command's name is: the
 /// name of a file can be any length, and is cut short past this.
@@ -136,6 +138,7 @@ const NO_COMMAND: &str = "no command is called that or does that";
 const NO_RECORDING: &str = "no recording is called that";
 const NO_SCHEME: &str = "no colour scheme is called that";
 const NO_PROFILE: &str = "no profile is called that, and it is no place to connect to";
+const NO_PROFILE_NAMED: &str = "no profile is called that";
 const NO_COLOR: &str = "no colour is called that";
 const NO_TAB_THING: &str = "nothing to do to a tab is called that or does that";
 
@@ -148,18 +151,38 @@ const SWITCHING_SSH: &str = "Run ssh in this pane";
 const SWITCHING_TELNET: &str = "Make a Telnet connection in this pane";
 const SWITCHING_SERIAL: &str = "Open the serial port in this pane";
 
-/// The fewest cells the names take in a list that has an entry to connect:
-/// "Connect to" and a place to connect to, of a usual length.
-const CONNECT_NAME: u16 = 30;
+/// What is said beside the entry that keeps what was typed as a profile.
+const SAVING: &str = "Fill in a form";
+
+/// The entry at the end of a list of profiles that opens the form of a new
+/// one, and what is said beside it.
+const NEW_PROFILE: &str = "New profile";
+const NEW_PROFILE_ABOUT: &str = "Fill in a form";
+
+/// The fewest cells the names take in a list that has entries to connect and
+/// to save: "Save" and a place to connect to, of a usual length, "as a
+/// profile".
+const CONNECT_NAME: u16 = 36;
 
 /// What sets one list of profiles apart from another: what stands before
 /// what is typed, what choosing a profile comes to, and how a place that is
-/// typed is offered and chosen.
+/// typed is offered and chosen. The function that chooses is told which of
+/// the entries made of what is typed was chosen, from 0.
 struct Ways {
     sign: &'static str,
     pick: fn(Box<Profile>) -> Outcome,
     lead: Lead,
-    led: fn(&str) -> Option<Outcome>,
+    led: fn(&str, usize) -> Option<Outcome>,
+}
+
+/// What the keys that work on the profile selected come to, for an entry
+/// that is a profile.
+#[derive(Clone, Debug)]
+struct Works {
+    /// What `ctrl+e` does: the form of the profile.
+    edit: Outcome,
+    /// What `shift+Delete` does: asks whether to delete it.
+    delete: Outcome,
 }
 
 /// What sets apart the characters that what is typed was found at.
@@ -171,9 +194,16 @@ pub struct Choosing {
     /// What choosing each entry comes to, by the entry's place among those
     /// the palette was made of.
     picks: Vec<Outcome>,
-    /// What choosing the entry that the palette makes of what is typed comes
-    /// to, if it has such an entry, which is a connection.
-    led: Option<fn(&str) -> Option<Outcome>>,
+    /// What choosing the entries that the palette makes of what is typed
+    /// comes to, if it makes any, given what is typed and which of them it
+    /// is. They are a connection, and keeping it as a profile.
+    led: Option<fn(&str, usize) -> Option<Outcome>>,
+    /// What the keys that work on the selected profile come to, by the
+    /// place of the entry among those the palette was made of: none for
+    /// an entry that is no profile of the list, and no entry at all for
+    /// the lists that are not of profiles to open a tab with or to switch
+    /// to.
+    works: Vec<Option<Works>>,
     /// What stands before what is typed, and what the list says when it
     /// lists nothing.
     sign: &'static str,
@@ -273,17 +303,32 @@ impl Choosing {
         Choosing::listing(profiles, ways, terminal)
     }
 
-    /// A list of `profiles` that goes `ways`.
+    /// A list of `profiles` that goes `ways`, with an entry at its end that
+    /// opens the form of a new profile. `ctrl+e` edits the profile that is
+    /// selected, and `shift+Delete` asks whether to delete it.
     fn listing(profiles: &[Profile], ways: Ways, terminal: &Terminal) -> Choosing {
-        let listed = profiles.iter().map(|profile| {
-            let entry = Entry {
-                name: profile.name.clone().into(),
-                description: profile.describe().into(),
-                keys: Vec::new(),
-            };
-            (entry, (ways.pick)(Box::new(profile.clone())))
-        });
-        let (entries, picks): (Vec<_>, Vec<_>) = listed.unzip();
+        let mut entries: Vec<Entry> = profiles.iter().map(profile_entry).collect();
+        let mut picks: Vec<Outcome> = profiles
+            .iter()
+            .map(|profile| (ways.pick)(Box::new(profile.clone())))
+            .collect();
+        let mut works: Vec<Option<Works>> = profiles
+            .iter()
+            .map(|profile| {
+                Some(Works {
+                    edit: Outcome::EditProfile(Box::new(profile.clone())),
+                    delete: Outcome::AskDeleteProfile(profile.name.clone()),
+                })
+            })
+            .collect();
+        let new = Entry {
+            name: NEW_PROFILE.into(),
+            description: NEW_PROFILE_ABOUT.into(),
+            keys: Vec::new(),
+        };
+        entries.push(new);
+        picks.push(Outcome::NewProfile);
+        works.push(None);
         let mut choosing = Choosing::made(
             ways.sign,
             NO_PROFILE,
@@ -293,8 +338,39 @@ impl Choosing {
             terminal,
         );
         choosing.led = Some(ways.led);
+        choosing.works = works;
         choosing.name_width = choosing.name_width.max(CONNECT_NAME);
         choosing
+    }
+
+    /// Opens the list of `profiles` over `terminal` to choose the one to
+    /// change, in the order they are given in. Choosing one has the form of
+    /// it opened: the form decides whether that changes a profile of the
+    /// config file or makes a new one of a shell that was found.
+    pub fn editing(profiles: &[Profile], terminal: &Terminal) -> Choosing {
+        let picks = |profile: &Profile| Outcome::EditProfile(Box::new(profile.clone()));
+        Choosing::of_profiles(EDIT_SIGN, profiles, picks, terminal)
+    }
+
+    /// Opens the list of `profiles` over `terminal` to choose the one to
+    /// delete, in the order they are given in. Choosing one has it asked
+    /// whether to delete it.
+    pub fn deleting(profiles: &[Profile], terminal: &Terminal) -> Choosing {
+        let picks = |profile: &Profile| Outcome::AskDeleteProfile(profile.name.clone());
+        Choosing::of_profiles(DELETE_SIGN, profiles, picks, terminal)
+    }
+
+    /// A list of `profiles` with nothing made of what is typed, where
+    /// choosing one comes to what `pick` says of it.
+    fn of_profiles(
+        sign: &'static str,
+        profiles: &[Profile],
+        pick: fn(&Profile) -> Outcome,
+        terminal: &Terminal,
+    ) -> Choosing {
+        let entries = profiles.iter().map(profile_entry).collect();
+        let picks = profiles.iter().map(pick).collect();
+        Choosing::of(sign, NO_PROFILE_NAMED, entries, picks, terminal)
     }
 
     /// Opens the list of the colours a tab can have over `terminal`, with
@@ -366,6 +442,7 @@ impl Choosing {
         Choosing {
             picks,
             led: None,
+            works: Vec::new(),
             sign,
             nothing,
             name_width,
@@ -378,6 +455,19 @@ impl Choosing {
             row: Vec::new(),
             text: String::new(),
         }
+    }
+
+    /// What a key that works on the selected profile comes to, as `pick`
+    /// takes it of what the keys come to for that profile. Nothing where
+    /// the list is not of profiles, where no entry is selected, or the
+    /// selected one is not a profile.
+    fn work(&self, pick: fn(&Works) -> &Outcome) -> Outcome {
+        let works = self
+            .palette
+            .chosen()
+            .and_then(|place| self.works.get(place))
+            .and_then(Option::as_ref);
+        works.map_or(Outcome::Stay, |works| pick(works).clone())
     }
 }
 
@@ -394,9 +484,12 @@ impl Modal for Choosing {
                 let chosen = self.palette.chosen();
                 let pick = chosen.and_then(|place| match self.picks.get(place) {
                     Some(pick) => Some(pick.clone()),
-                    // Past the entries that were given: the one that was
+                    // Past the entries that were given: the ones that were
                     // made of what is typed.
-                    None => self.led.and_then(|led| led(self.palette.query())),
+                    None => {
+                        let made = place - self.picks.len();
+                        self.led.and_then(|led| led(self.palette.query(), made))
+                    }
                 });
                 return pick.unwrap_or(Outcome::Stay);
             }
@@ -408,6 +501,8 @@ impl Modal for Choosing {
             Key::End => Step::Last,
             Key::Char('p' | 'k') if mods == Mods::CTRL => Step::Up,
             Key::Char('n' | 'j') if mods == Mods::CTRL => Step::Down,
+            Key::Char('e') if mods == Mods::CTRL => return self.work(|works| &works.edit),
+            Key::Delete if mods == Mods::SHIFT => return self.work(|works| &works.delete),
             _ => return Outcome::Stay,
         };
         self.palette.select(step);
@@ -505,50 +600,85 @@ fn fit_keys(mut entry: Entry) -> Entry {
     entry
 }
 
-/// The entry that offers to connect to what is typed, if that is a place to
-/// connect to: by SSH, by Telnet or by a serial port. A host that is no more
-/// than a word is one only where nothing is listed for it: it is as likely
-/// to be the start of a profile's name.
-fn connecting(typed: &str, listed: usize) -> Option<Entry> {
-    connection_entry(typed, listed, [CONNECTING_SSH, CONNECTING_TELNET, CONNECTING_SERIAL])
+/// The entry of `profile` as a list of profiles has it: its name, with its
+/// group before it, and what it runs.
+fn profile_entry(profile: &Profile) -> Entry {
+    Entry {
+        name: profile.listed_as().into(),
+        description: profile.describe().into(),
+        keys: Vec::new(),
+    }
+}
+
+/// The entries that offer to connect to what is typed, and to keep it as a
+/// profile, if that is a place to connect to: by SSH, by Telnet or by a
+/// serial port. A host that is no more than a word is one only where nothing
+/// is listed for it: it is as likely to be the start of a profile's name.
+fn connecting(typed: &str, listed: usize) -> Vec<Entry> {
+    connection_entries(
+        typed,
+        listed,
+        [CONNECTING_SSH, CONNECTING_TELNET, CONNECTING_SERIAL],
+    )
 }
 
 /// What [`connecting`] makes of what is typed, for a list that chooses what a
 /// pane runs: the entry says what it does to the pane, and not to a tab.
-fn connecting_here(typed: &str, listed: usize) -> Option<Entry> {
+fn connecting_here(typed: &str, listed: usize) -> Vec<Entry> {
     let said = [SWITCHING_SSH, SWITCHING_TELNET, SWITCHING_SERIAL];
-    connection_entry(typed, listed, said)
+    connection_entries(typed, listed, said)
 }
 
-/// The entry of what is typed, if it is a place to connect to, with what is
-/// said beside it for an SSH connection, a Telnet connection and a serial
-/// port, in this order.
-fn connection_entry(typed: &str, listed: usize, said: [&'static str; 3]) -> Option<Entry> {
-    let quick = quick_connect(typed)?;
+/// The entries of what is typed, if it is a place to connect to: the one that
+/// connects, with what is said beside it for an SSH connection, a Telnet
+/// connection and a serial port, in this order, and the one that keeps it as
+/// a profile.
+fn connection_entries(typed: &str, listed: usize, said: [&'static str; 3]) -> Vec<Entry> {
+    let Some(quick) = quick_connect(typed) else {
+        return Vec::new();
+    };
     if quick.bare && listed > 0 {
-        return None;
+        return Vec::new();
     }
     let description = match quick.run {
         Run::Ssh(_) => said[0],
         Run::Telnet(_) => said[1],
         Run::Serial(_) => said[2],
-        Run::Program { .. } => return None,
+        Run::Program { .. } => return Vec::new(),
     };
-    Some(Entry {
-        name: format!("Connect to {}", quick.run.target()).into(),
-        description: description.into(),
-        keys: Vec::new(),
+    let target = quick.run.target();
+    vec![
+        Entry {
+            name: format!("Connect to {target}").into(),
+            description: description.into(),
+            keys: Vec::new(),
+        },
+        Entry {
+            name: format!("Save {target} as a profile").into(),
+            description: SAVING.into(),
+            keys: Vec::new(),
+        },
+    ]
+}
+
+/// What choosing the entries of [`connecting`] comes to: the first has a
+/// tab opened that connects, and the second has the form of a profile of it.
+fn connect(typed: &str, which: usize) -> Option<Outcome> {
+    let run = quick_connect(typed)?.run;
+    Some(match which {
+        0 => Outcome::Connect(run),
+        _ => Outcome::SaveConnection(run),
     })
 }
 
-/// What choosing the entry of [`connecting`] comes to.
-fn connect(typed: &str) -> Option<Outcome> {
-    Some(Outcome::Connect(quick_connect(typed)?.run))
-}
-
-/// What choosing the entry of [`connecting_here`] comes to.
-fn connect_here(typed: &str) -> Option<Outcome> {
-    Some(Outcome::SwitchConnect(quick_connect(typed)?.run))
+/// What choosing the entries of [`connecting_here`] comes to: the first
+/// switches the pane, and the second is as that of [`connect`].
+fn connect_here(typed: &str, which: usize) -> Option<Outcome> {
+    let run = quick_connect(typed)?.run;
+    Some(match which {
+        0 => Outcome::SwitchConnect(run),
+        _ => Outcome::SaveConnection(run),
+    })
 }
 
 /// How many rows of the list a palette over `terminal` has on show: all
@@ -657,7 +787,7 @@ impl Columns {
 /// blanks if it is shorter. Every cell has `attrs`, and those of the
 /// characters numbered in `hits`, from 0 and in increasing order, are set
 /// apart as found.
-fn put(
+pub(super) fn put(
     cells: &mut Vec<Cell>,
     line: &mut Line,
     text: &str,

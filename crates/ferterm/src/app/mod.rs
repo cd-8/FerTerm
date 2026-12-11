@@ -32,6 +32,9 @@
 //!   else is chosen from one, and which of its entries is selected.
 //! - `recordings`: the folder recordings are kept in, what a new one is
 //!   called there and which ones it holds.
+//! - `profile_form`: the fields of a profile as a form has them, and the
+//!   profile that a filled form comes to; and the reverse, a profile as the
+//!   form of it starts from.
 //! - `remember`: what the window keeps of its tabs, for the next run and for
 //!   the tabs that were closed: what each pane was started with, the
 //!   description of the tabs for the file, and when the file is to be
@@ -128,6 +131,7 @@ mod palette;
 mod pane;
 mod panes;
 mod paste;
+mod profile_form;
 mod recordings;
 mod remember;
 mod session;
@@ -155,7 +159,7 @@ use self::keys::{Input, mods_from};
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Source, Spawn};
 use self::recordings::Recordings;
-use self::session::{Session, WindowRequest};
+use self::session::{ProfileChange, Session, WindowRequest};
 use self::setup::Setup;
 use self::window::{Request, View};
 use crate::command::Command;
@@ -488,6 +492,7 @@ impl ApplicationHandler<Wake> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(ui) = &mut self.ui {
+            ui.follow_profile_changes(&mut self.setup, &mut self.starter);
             ui.settle(event_loop, &mut self.setup);
         }
     }
@@ -892,6 +897,44 @@ impl Ui {
         if !std::ptr::eq(wanted, self.scheme) {
             self.view.set_theme(setup.theme_for(wanted));
             self.scheme = wanted;
+        }
+    }
+
+    /// Has `setup` write what the user asked of the profiles of the config
+    /// file since the last time, in the order they asked, and then has the
+    /// file read again at once, so that the lists have what was written
+    /// without waiting for the watcher to say that the file was saved.
+    ///
+    /// Told in a notice: that a profile was saved or deleted, and what the
+    /// file says that is wrong, if anything is. A profile that cannot be
+    /// written is not lost: a notice says why, and the form is open again as
+    /// it was filled in.
+    fn follow_profile_changes(&mut self, setup: &mut Setup, starter: &mut Starter) {
+        for change in self.session.take_profile_changes() {
+            let (written, done) = match &change {
+                ProfileChange::Save { replacing, profile } => (
+                    setup.save_profile(replacing.as_deref(), profile),
+                    format!("Saved the profile {}", profile.name),
+                ),
+                ProfileChange::Delete(name) => (
+                    setup.delete_profile(name),
+                    format!("Deleted the profile {name}"),
+                ),
+            };
+            match (written, change) {
+                (Ok(()), _) => {
+                    self.watch_config(setup);
+                    self.config_changed(setup, starter);
+                    let mut lines = vec![done];
+                    lines.extend(setup.problems());
+                    self.session.notify(lines);
+                }
+                (Err(why), ProfileChange::Save { replacing, profile }) => {
+                    self.session
+                        .reopen_profile_form(replacing.as_deref(), &profile, why);
+                }
+                (Err(why), ProfileChange::Delete(_)) => self.session.notify(vec![why]),
+            }
         }
     }
 

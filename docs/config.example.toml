@@ -658,6 +658,7 @@ scheme = "Tabby Default"
 #   close_tabs_to_the_right close_tabs_to_the_left tab_menu
 #   choose_profile duplicate_tab restart_pane
 #   toggle_pin_tab explode_tab combine_tabs switch_profile
+#   new_profile edit_profile delete_profile save_profile
 #   toggle_broadcast_all reopen_closed_tab
 #   toggle_notify_on_activity toggle_notify_when_done
 #   increase_font_size decrease_font_size reset_font_size
@@ -855,6 +856,51 @@ scheme = "Tabby Default"
 # where AltGr and t type a character on your keyboard, that character is
 # typed and the chord does nothing, and the palette has the command all the
 # same.
+#
+# new_profile opens the form of a new profile, over the pane the keyboard is
+# in: an SSH connection to begin with, which Type changes to a program, a
+# Telnet connection or a serial port, and with it which of the other fields
+# show. Tab and Down go to the next field and shift+Tab and Up to the one
+# before, Left, Right and Space go through the words of a choice and turn a
+# switch, ctrl+u clears a field, and Enter writes the profile into this file
+# and Escape leaves the form. Anything that is wrong with it is said in the
+# form, which stays open: a number that is none, a colour that is none, a
+# name that another profile has, and what reading the file back would warn
+# of. The profile is a [[profiles]] table at the end of the file, with the
+# keys that were filled in, and the file is read again at once, so that the
+# profile is in the lists of profiles. The rest of the file, comments and
+# all, is left as it is. A file that cannot be written leaves the form
+# open as it was, with a notice that says why. ssh asks for a password
+# itself and FerTerm keeps none: use an identity file or the OpenSSH agent
+# to go without. The lists of profiles that choose_profile and
+# switch_profile show have a last row, "New profile", that opens the form,
+# and a row "Save ... as a profile" under what is typed that is a place to
+# connect to, which opens it for that place. new_profile has no keys: the
+# palette has it.
+#
+# edit_profile lists the profiles, and the one that is chosen has its form
+# opened. A profile of this file is changed where it is, keeping its place
+# among the others and its name unless the form changes it; the comments of
+# its table go with it. A shell or a serial port that was found is in no
+# file: its form makes a new profile of it, which then takes its place in
+# the list. In the lists of choose_profile and switch_profile ctrl+e does
+# the same to the profile that is selected. It has no keys: the palette has
+# it.
+#
+# delete_profile lists the profiles of this file, and only those, and asks
+# whether to delete the one that is chosen: Enter deletes it and Escape
+# keeps it. Its table is taken out of the file with the blank line before
+# it, and nothing else is changed. In the lists of choose_profile and
+# switch_profile shift+Delete asks the same of the profile that is selected.
+# It has no keys: the palette has it.
+#
+# save_profile opens the form of the profile that the pane the keyboard is
+# in was started from, as it was started, to be written as a new profile. Where
+# that profile is one of this file, it is its form that is opened, to change
+# it. "Save as profile" of tab_menu is the same. A pane that was not started
+# from a profile, as the first shell of a window is not, has none, and a notice
+# says so; use new_profile there. It has no keys: tab_menu and the palette
+# have it.
 #
 # toggle_pin_tab pins the tab that is shown, and takes its pin off if it is
 # pinned. A pinned tab moves to the start of the row, behind the tabs that

@@ -278,7 +278,9 @@ fn the_serial_ports_are_listed_after_the_shells_and_looked_for_each_time_the_lis
     session.set_profiles(catalog);
     press(&mut session, "ctrl+shift+t");
     let rows = patches(&mut session);
-    assert_eq!(rows.len(), 4, "{rows:?}");
+    // The row that opens the form of a new profile is the last.
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert!(rows[4].starts_with(" New profile"), "{rows:?}");
     assert!(rows[1].starts_with(" Quiet"), "{rows:?}");
     assert!(rows[2].starts_with(" Detected"), "{rows:?}");
     assert!(rows[3].starts_with(" Serial COM7"), "{rows:?}");
@@ -288,8 +290,9 @@ fn the_serial_ports_are_listed_after_the_shells_and_looked_for_each_time_the_lis
     PORTS.with(|ports| *ports.borrow_mut() = vec!["COM7", "COM8"]);
     press(&mut session, "ctrl+shift+t");
     let rows = patches(&mut session);
-    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows.len(), 6, "{rows:?}");
     assert!(rows[4].starts_with(" Serial COM8"), "{rows:?}");
+    assert!(rows[5].starts_with(" New profile"), "{rows:?}");
     press(&mut session, "esc");
     // And what is typed finds one like any other entry.
     press(&mut session, "ctrl+shift+t s e r i a l space c o m 8");
