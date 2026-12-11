@@ -89,7 +89,7 @@ fn an_entry_has_the_keys_that_run_its_command() {
     );
     assert_eq!(
         keys_of(&normal, Command::Split(Direction::Up)),
-        ["ctrl+shift+k"]
+        ["ctrl+shift+k", "ctrl+shift+up"]
     );
     assert_eq!(keys_of(&normal, Command::ClosePane), ["ctrl+shift+w"]);
     assert_eq!(keys_of(&normal, Command::NewTab), ["ctrl+t"]);

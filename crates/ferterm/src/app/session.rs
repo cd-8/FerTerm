@@ -2559,12 +2559,12 @@ mod tests {
             rows.map(|mark| mark.repeat(21)).to_vec()
         };
         let sides = [
-            (Left, beside("1", "0")),
-            (Down, stacked("0", "1")),
-            (Up, stacked("1", "0")),
-            (Right, beside("0", "1")),
+            (Left, "left", beside("1", "0")),
+            (Down, "down", stacked("0", "1")),
+            (Up, "up", stacked("1", "0")),
+            (Right, "right", beside("0", "1")),
         ];
-        for (direction, expected) in sides {
+        for (direction, arrow, expected) in sides {
             let (mut session, _shells) = session_in(SMALL);
             print(&mut session, "old");
             session.execute(Command::Split(direction));
@@ -2575,6 +2575,13 @@ mod tests {
             assert_eq!(session.mode(), Mode::Insert, "{direction:?}");
             assert_eq!(rows(pane(&session))[0], "", "{direction:?}");
             assert_eq!(rows(pane_of(&mut session, 0))[0], "old", "{direction:?}");
+            close(session);
+
+            // The same from insert mode by the arrow that points that way.
+            let (mut session, _shells) = session_in(SMALL);
+            press(&mut session, &format!("ctrl+shift+{arrow}"));
+            assert_eq!(drawn(&mut session), expected, "ctrl+shift+{arrow}");
+            assert_eq!(focused(&mut session), Some(1), "ctrl+shift+{arrow}");
             close(session);
         }
     }

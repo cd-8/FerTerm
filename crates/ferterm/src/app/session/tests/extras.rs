@@ -408,9 +408,11 @@ fn the_keys_that_scroll_move_the_view_in_insert_mode_and_typing_brings_it_back()
     press(&mut session, "shift+pagedown");
     assert_eq!(top_row(&session), "line-77");
 
-    press(&mut session, "ctrl+shift+up ctrl+shift+up");
+    // By a line it is a command with no key of its own in insert mode.
+    session.execute(Command::ScrollUp(ScrollAmount::Line));
+    session.execute(Command::ScrollUp(ScrollAmount::Line));
     assert_eq!(top_row(&session), "line-75");
-    press(&mut session, "ctrl+shift+down");
+    session.execute(Command::ScrollDown(ScrollAmount::Line));
     assert_eq!(top_row(&session), "line-76");
 
     press(&mut session, "ctrl+shift+home");

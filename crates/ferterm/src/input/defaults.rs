@@ -48,14 +48,14 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
 
     // The view moved through what has scrolled off, without leaving insert
     // mode, on the keys that Windows Terminal and Tabby have for it: by a
-    // page, by a line and to either end. Typing brings the view back to the
-    // live screen. Normal mode has its own keys for scrolling, which move
-    // its cursor along. Without Shift or with Control alone these keys are
-    // the shell's, which uses them to move through a line and its history.
+    // page and to either end. Typing brings the view back to the live
+    // screen. Normal mode has its own keys for scrolling, which move its
+    // cursor along. Without Shift or with Control alone these keys are the
+    // shell's, which uses them to move through a line and its history. The
+    // arrows with Control and Shift, which scroll by a line in those
+    // terminals, split a pane here.
     (INSERT, "shift+pageup",     "scroll_page_up"),
     (INSERT, "shift+pagedown",   "scroll_page_down"),
-    (INSERT, "ctrl+shift+up",    "scroll_line_up"),
-    (INSERT, "ctrl+shift+down",  "scroll_line_down"),
     (INSERT, "ctrl+shift+home",  "scroll_to_top"),
     (INSERT, "ctrl+shift+end",   "scroll_to_bottom"),
     // All of the text of the pane selected, on Tabby's chord, from wherever
@@ -66,11 +66,17 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (VISUAL, "ctrl+shift+c",     "copy"),
 
     // Panes, from whatever mode the keyboard is in: a new one on the side
-    // that vim's `h`, `j`, `k` and `l` lead to.
+    // that vim's `h`, `j`, `k` and `l` lead to, or that the arrow points
+    // to. A shell selects a word with the arrows to the sides; a pane at
+    // one press is worth them, and a user who thinks otherwise unbinds them.
     (ANY,    "ctrl+shift+h",     "split_left"),
     (ANY,    "ctrl+shift+j",     "split_down"),
     (ANY,    "ctrl+shift+k",     "split_up"),
     (ANY,    "ctrl+shift+l",     "split_right"),
+    (ANY,    "ctrl+shift+left",  "split_left"),
+    (ANY,    "ctrl+shift+down",  "split_down"),
+    (ANY,    "ctrl+shift+up",    "split_up"),
+    (ANY,    "ctrl+shift+right", "split_right"),
     // And the focus to the pane on that side. A program in the shell may
     // have a use for these four: going from pane to pane is worth them, and
     // a user who thinks otherwise unbinds them.
@@ -331,8 +337,6 @@ mod tests {
     const SCROLLING: &[(&str, Command)] = &[
         ("shift+pageup", Command::ScrollUp(ScrollAmount::Page)),
         ("shift+pagedown", Command::ScrollDown(ScrollAmount::Page)),
-        ("ctrl+shift+up", Command::ScrollUp(ScrollAmount::Line)),
-        ("ctrl+shift+down", Command::ScrollDown(ScrollAmount::Line)),
         ("ctrl+shift+home", Command::ScrollUp(ScrollAmount::All)),
         ("ctrl+shift+end", Command::ScrollDown(ScrollAmount::All)),
     ];
@@ -350,6 +354,10 @@ mod tests {
         ("ctrl+shift+j", Command::Split(Direction::Down)),
         ("ctrl+shift+k", Command::Split(Direction::Up)),
         ("ctrl+shift+l", Command::Split(Direction::Right)),
+        ("ctrl+shift+left", Command::Split(Direction::Left)),
+        ("ctrl+shift+down", Command::Split(Direction::Down)),
+        ("ctrl+shift+up", Command::Split(Direction::Up)),
+        ("ctrl+shift+right", Command::Split(Direction::Right)),
     ];
 
     /// The chords that move the focus to another pane, in every mode too.
@@ -596,14 +604,10 @@ mod tests {
                 KeyPress::new(Key::PageDown, Mods::SHIFT),
                 Command::ScrollDown(ScrollAmount::Page),
             ),
-            (
-                KeyPress::new(Key::Up, ctrl_shift),
-                Command::ScrollUp(ScrollAmount::Line),
-            ),
-            (
-                KeyPress::new(Key::Down, ctrl_shift),
-                Command::ScrollDown(ScrollAmount::Line),
-            ),
+            (KeyPress::new(Key::Left, ctrl_shift), SPLITS[4].1),
+            (KeyPress::new(Key::Down, ctrl_shift), SPLITS[5].1),
+            (KeyPress::new(Key::Up, ctrl_shift), SPLITS[6].1),
+            (KeyPress::new(Key::Right, ctrl_shift), SPLITS[7].1),
             (
                 KeyPress::new(Key::Home, ctrl_shift),
                 Command::ScrollUp(ScrollAmount::All),
@@ -686,7 +690,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 61);
+        assert_eq!(taken.len(), 63);
 
         let named = [
             Key::Enter,
@@ -726,10 +730,10 @@ mod tests {
         // Each chord is met once per state of Shift where Shift is dropped
         // (the letters, the brackets, `=`, `-`, the digits) and once where it
         // is kept (space and Enter, F11 which Shift does not change, and the
-        // Tab and page keys of the tabs, and the keys that scroll, which
-        // all have their Shift as a part of the chord, and Insert, which
-        // pastes).
-        assert_eq!(commands, 47 * 2 + 3 + 4 + 6 + 1);
+        // Tab and page keys of the tabs, the keys that scroll and the arrows
+        // that split, which all have their Shift as a part of the chord, and
+        // Insert, which pastes).
+        assert_eq!(commands, 47 * 2 + 3 + 4 + 4 + 4 + 1);
     }
 
     #[test]
@@ -886,8 +890,12 @@ mod tests {
             assert_bound(mode, SPLITS);
         }
         // Without Shift the letters are the shell's, as its backspace, its
-        // new line and the keys that cut a line short and clear the screen.
+        // new line and the keys that cut a line short and clear the screen,
+        // and so are the arrows, which go by a word and through history.
         assert_unbound(Mode::Insert, &["ctrl+h", "ctrl+j", "ctrl+k", "ctrl+l"]);
+        let arrows = ["ctrl+left", "ctrl+down", "ctrl+up", "ctrl+right"];
+        assert_unbound(Mode::Insert, &arrows);
+        assert_unbound(Mode::Insert, &["shift+left", "shift+right"]);
     }
 
     /// The focus goes from pane to pane in any mode as well, also in the
@@ -1090,7 +1098,6 @@ mod tests {
             "shift+down",
             "shift+home",
             "shift+end",
-            "ctrl+shift+left",
             "alt+shift+pageup",
         ];
         assert_unbound(Mode::Insert, &others);

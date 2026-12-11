@@ -692,11 +692,12 @@ scheme = "Tabby Default"
 #
 # split_left, split_down, split_up and split_right divide the pane the
 # keyboard is in and start a shell in the new half, which is the one on
-# that side. They are on ctrl+shift+h, j, k and l in every mode. The new
-# half starts what the pane runs, which is its profile, in the directory
-# that pane is in: the one its shell says it is in (a shell that writes
-# OSC 7 or OSC 9;9 in its prompt does, as PowerShell can be set up to), and
-# else the one the pane was started in. A file that says split_horizontal or
+# that side. They are on ctrl+shift+h, j, k and l in every mode, and on
+# ctrl+shift with the arrow that points to that side. The new half starts
+# what the pane runs, which is its profile, in the directory that pane is
+# in: the one its shell says it is in (a shell that writes OSC 7 or
+# OSC 9;9 in its prompt does, as PowerShell can be set up to), and else
+# the one the pane was started in. A file that says split_horizontal or
 # split_vertical, as split_down and split_right were called before, is read
 # as it was meant.
 #
@@ -1089,11 +1090,12 @@ scheme = "Tabby Default"
 # the view follows it). In insert mode they, and the scroll commands that
 # move less, work on the view alone: they are on the keys that Windows
 # Terminal and Tabby have for them, shift+pageup and shift+pagedown for
-# scroll_page_up and scroll_page_down, ctrl+shift+up and ctrl+shift+down
-# for scroll_line_up and scroll_line_down, and ctrl+shift+home and
+# scroll_page_up and scroll_page_down, and ctrl+shift+home and
 # ctrl+shift+end for scroll_to_top and scroll_to_bottom. The shell does not
-# get those six chords; with the Shift or the Control left off the keys are
-# the shell's. Typing, or pasting, returns the view to the live screen.
+# get those four chords; with the Shift or the Control left off the keys are
+# the shell's. scroll_line_up and scroll_line_down have no key in insert
+# mode, as ctrl+shift+up and ctrl+shift+down split a pane. Typing, or
+# pasting, returns the view to the live screen.
 #
 # select_all selects every line the pane holds, scrollback and screen, from
 # the oldest to the newest one with anything on it, as a selection by
