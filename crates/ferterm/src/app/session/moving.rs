@@ -125,6 +125,12 @@ impl Session {
             self.remember.hold(pane, start);
         }
         self.change(|tabs, _| tabs.attach(tab, at).unwrap_or(Change::NONE));
+        // A page of settings that came is told what this window knows, and
+        // is given the file again, as one that was opened here is.
+        if self.page_pane().is_some() {
+            self.settings_wanted = true;
+            self.refresh_page();
+        }
         Ok(())
     }
 

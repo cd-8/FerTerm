@@ -21,6 +21,7 @@ impl Session {
     /// again.
     pub fn set_keymap(&mut self, keymap: Keymap) {
         self.keymap = keymap;
+        self.refresh_page();
     }
 
     /// Has `spawn` start every pane that is opened from now on. The shells

@@ -185,5 +185,43 @@ pub fn reload(path: &Path) -> Result<(Settings, Vec<Warning>), Warning> {
     }
 }
 
+/// Sets the key `key` of the table at the path `table` in the config file at
+/// `path` to `to`, as [`edit::set_value`] does to its text, or takes the key
+/// out with `None`, as [`edit::remove_value`] does. The rest of the file
+/// stays as it is. A file that is not there is made, with its folder, when
+/// there is a value to put in it; taking a key out of it is nothing to do.
+///
+/// The file is written where it is and not replaced by another, so that a
+/// file that is a link to somewhere stays one.
+///
+/// # Errors
+///
+/// A message for the user if the file cannot be read, is not text that can be
+/// changed with certainty, or cannot be written. Nothing is written then.
+pub fn write_setting(
+    path: &Path,
+    table: &str,
+    key: &str,
+    to: Option<&edit::Literal>,
+) -> Result<(), String> {
+    let text = text_of(path)?.unwrap_or_default();
+    let changed = match to {
+        Some(value) => edit::set_value(&text, table, key, value)?,
+        None => edit::remove_value(&text, table, key)?,
+    };
+    write_changed(path, &text, &changed)
+}
+
+/// The text of the config file at `path`, or `None` if there is no such
+/// file.
+///
+/// # Errors
+///
+/// A message for the user if the file cannot be read, is larger than a
+/// config file is, or is not UTF-8 text.
+pub fn read_text(path: &Path) -> Result<Option<String>, String> {
+    text_of(path)
+}
+
 #[cfg(test)]
 mod tests;

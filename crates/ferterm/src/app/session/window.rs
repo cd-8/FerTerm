@@ -31,7 +31,7 @@ pub enum WindowRequest {
     TabToNewWindow(usize),
     /// Open the config file in the user's editor, making it first if there
     /// is none: where the file is, and what an editor is, are not the
-    /// session's to know.
+    /// session's to know. What `open_config_file` asks for.
     OpenSettings,
     /// Draw the attention of the user to the window without bringing it to
     /// the front: its button in the taskbar flashes until the window has the

@@ -371,3 +371,33 @@ fn a_window_of_one_tab_says_that_it_is_the_window_already_and_asks_for_nothing()
     assert_eq!(told, "this is the only tab of its window");
     assert_eq!(one.tabs.tab_count(), 1);
 }
+
+#[test]
+fn a_tab_that_shows_the_settings_goes_on_showing_them_in_the_window_it_goes_to() {
+    let (mut one, mut other, _shells, _others) = two_windows();
+    one.execute(Command::OpenSettings);
+    assert_eq!(one.tabs.tab_count(), 2);
+    assert!(one.take_settings_wanted());
+    let page = one.tabs.panes_of(1).unwrap()[0];
+    assert!(pane_of(&mut one, page.0).is_page());
+
+    let parts = one.take_tab(1).unwrap();
+    // The tab has no shell to be held for or to start, and is not one that
+    // the file of tabs remembers.
+    assert_eq!(parts.panes(), [page]);
+    assert_eq!(one.tabs.tab_count(), 1);
+    assert_eq!(one.remembered(None).tabs.len(), 1);
+    other.put_tab(parts, 1).unwrap();
+
+    assert_eq!(other.tabs.tab_count(), 2);
+    assert_eq!(other.active_tab(), 1);
+    assert!(pane_of(&mut other, page.0).is_page());
+    assert_eq!(other.remembered(None).tabs.len(), 1);
+    // It is given the file again, as a page that is opened is, and what this
+    // window knows.
+    assert!(other.take_settings_wanted());
+    assert_eq!(other.title(), "Settings");
+    // Keys are the page's still.
+    press(&mut other, "j");
+    assert!(pane_of(&mut other, page.0).is_page());
+}

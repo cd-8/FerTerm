@@ -135,6 +135,7 @@ mod profile_form;
 mod recordings;
 mod remember;
 mod session;
+mod settings_page;
 mod setup;
 mod strip;
 mod tabs;
@@ -359,6 +360,7 @@ impl Starter {
             Source::Shell => self.launch(id, size, &self.profile, wake),
             Source::Profile(profile) => self.launch(id, size, profile, wake),
             Source::Recording(file) => Ok(Pane::replay(id, file, size, scrollback, wake)),
+            Source::Page => Ok(Pane::page(id, size)),
         }
     }
 
@@ -904,6 +906,36 @@ impl Ui {
         }
     }
 
+    /// Writes what the page of settings asked to put in the config file, and
+    /// gives the page the file as it is now. A setting that cannot be written
+    /// is told on the page.
+    ///
+    /// The file is read again for what it sets as it is when it is saved:
+    /// where it was written and nothing is watching it yet, that is asked
+    /// for here, as the watch is what would ask.
+    fn follow_settings(&mut self, setup: &mut Setup) {
+        let mut written = false;
+        for change in self.session.take_setting_changes() {
+            match setup.write_setting(&change) {
+                Ok(()) => written = true,
+                Err(said) => self.session.setting_refused(&said),
+            }
+        }
+        if written {
+            let watching = self.watcher.is_some();
+            self.watch_config(setup);
+            if !watching && let Some(proxy) = &self.proxy {
+                // Fails only once the event loop is gone.
+                let _ = proxy.send_event(Wake::ConfigChanged);
+            }
+            self.session.settings_file_changed();
+        }
+        if self.session.take_settings_wanted() {
+            let (file, text) = setup.settings_file();
+            self.session.set_settings_file(file, text);
+        }
+    }
+
     /// Has `setup` write what the user asked of the profiles of the config
     /// file since the last time, in the order they asked, and then has the
     /// file read again at once, so that the lists have what was written
@@ -970,6 +1002,7 @@ impl Ui {
     /// session and `starter` what is different in it, and no more. What is
     /// wrong with the file is told in a notice, as at the start.
     fn config_changed(&mut self, setup: &mut Setup, starter: &mut Starter) {
+        self.session.settings_file_changed();
         let changes = setup.reload();
         let mut told = Vec::new();
         if changes.colors {
@@ -1100,6 +1133,7 @@ impl Ui {
         // grid, its title, its tabs and its mode.
         self.do_window_requests(setup);
         self.follow_color_scheme(setup);
+        self.follow_settings(setup);
         self.view.set_font_px(self.session.font_px());
         self.fit_panes();
         self.view.set_title(self.session.title());
