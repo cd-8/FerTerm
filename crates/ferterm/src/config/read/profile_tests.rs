@@ -289,6 +289,163 @@ fn a_key_for_the_other_kind_of_profile_is_ignored_with_a_warning() {
 }
 
 #[test]
+fn a_profile_that_is_a_telnet_connection_is_read_with_the_keys_it_has() {
+    let text = r##"
+[[profiles]]
+name = "Router"
+type = "telnet"
+host = "192.168.1.1"
+port = 2323
+tab_color = "#0A0B0C"
+color_scheme = "Dark"
+on_exit = "keep"
+"##;
+    let expected = Profile {
+        place: Place(Some(2)),
+        name: "Router".to_owned(),
+        kind: Kind::Telnet,
+        tab_color: Some([0x0A, 0x0B, 0x0C]),
+        color_scheme: Some("Dark".to_owned()),
+        on_exit: Some(OnExit::Keep),
+        ssh: Connection {
+            host: "192.168.1.1".to_owned(),
+            port: Some(2323),
+            ..Connection::default()
+        },
+        ..Profile::default()
+    };
+    assert_eq!(profiles(text), [expected]);
+}
+
+#[test]
+fn a_profile_that_is_a_serial_port_is_read_with_the_keys_it_has() {
+    let text = r##"
+[[profiles]]
+name = "Console"
+type = "serial"
+port = "COM3"
+baud = 9600
+frame = "7E2"
+flow_control = "rtscts"
+input_newline = "crlf"
+output_newline = "lf_to_crlf"
+local_echo = true
+hex_output = true
+on_exit = "reconnect"
+
+[[profiles]]
+name = "Apart"
+type = "serial"
+port = "COM4"
+data_bits = 7
+parity = "even"
+stop_bits = 1.5
+"##;
+    let found = profiles(text);
+    assert_eq!(
+        found[0],
+        Profile {
+            place: Place(Some(2)),
+            name: "Console".to_owned(),
+            kind: Kind::Serial,
+            on_exit: Some(OnExit::Reconnect),
+            serial: Serial {
+                port: "COM3".to_owned(),
+                baud: Some(9600),
+                frame: Some("7E2".to_owned()),
+                flow_control: Some("rtscts".to_owned()),
+                input_newline: Some("crlf".to_owned()),
+                output_newline: Some("lf_to_crlf".to_owned()),
+                local_echo: true,
+                hex_output: true,
+                ..Serial::default()
+            },
+            ..Profile::default()
+        }
+    );
+    // Whole numbers are written as text, to be read as the parts of a frame.
+    assert_eq!(found[1].serial.data_bits.as_deref(), Some("7"));
+    assert_eq!(found[1].serial.parity.as_deref(), Some("even"));
+    assert_eq!(found[1].serial.stop_bits.as_deref(), Some("1.5"));
+    // Nothing of a connection or a program is kept.
+    assert_eq!(found[1].ssh, Connection::default());
+    assert_eq!(found[1].program, None);
+}
+
+#[test]
+fn a_telnet_profile_without_a_host_and_a_serial_profile_without_a_port_are_left_out() {
+    let (found, warnings) = read_profiles(
+        "[[profiles]]\nname = \"a\"\ntype = \"telnet\"\n\
+         [[profiles]]\nname = \"b\"\ntype = \"serial\"\nbaud = 9600\n",
+    );
+    assert!(found.is_empty());
+    assert_eq!(
+        warnings,
+        [
+            "line 1: profiles: profile \"a\": it is `type = \"telnet\"` and has no `host`; the \
+             profile is ignored",
+            "line 4: profiles: profile \"b\": it is `type = \"serial\"` and has no `port`; the \
+             profile is ignored",
+        ]
+    );
+}
+
+#[test]
+fn keys_of_other_kinds_are_ignored_with_a_warning_in_a_telnet_or_a_serial_profile() {
+    let text = "[[profiles]]\nname = \"a\"\ntype = \"telnet\"\nhost = \"h\"\nuser = \"me\"\n\
+                baud = 9600\ndirectory = \"C:\\\\\"\nargs = [\"x\"]\n\
+                [[profiles]]\nname = \"b\"\ntype = \"serial\"\nport = \"COM3\"\nhost = \"h\"\n\
+                env = { A = \"b\" }\n";
+    let (found, warnings) = read_profiles(text);
+    assert_eq!(found.len(), 2);
+    // Nothing of what is ignored is kept.
+    assert_eq!(found[0].ssh.user, None);
+    assert_eq!(found[0].serial, Serial::default());
+    assert_eq!(
+        (found[0].directory.as_deref(), found[0].args.len()),
+        (None, 0)
+    );
+    assert_eq!(found[1].ssh, Connection::default());
+    assert!(found[1].env.is_empty());
+    assert_eq!(
+        warnings,
+        [
+            "line 5: profiles.user: only `type = \"ssh\"` has this; it is ignored",
+            "line 6: profiles.baud: only `type = \"serial\"` has this; it is ignored",
+            "line 7: profiles.directory: only `type = \"local\"` or `type = \"ssh\"` has this; it \
+             is ignored",
+            "line 8: profiles.args: only `type = \"local\"` or `type = \"ssh\"` has this; it is \
+             ignored",
+            "line 13: profiles.host: only `type = \"ssh\"` or `type = \"telnet\"` has this; it is \
+             ignored",
+            "line 14: profiles.env: only `type = \"local\"` or `type = \"ssh\"` has this; it is \
+             ignored",
+        ]
+    );
+}
+
+#[test]
+fn a_port_of_the_wrong_kind_is_warned_of_and_a_serial_port_is_a_string_and_no_number() {
+    let (found, warnings) = read_profiles(
+        "[[profiles]]\nname = \"a\"\ntype = \"ssh\"\nhost = \"h\"\nport = \"COM3\"\n\
+         [[profiles]]\nname = \"b\"\ntype = \"serial\"\nport = 3\n",
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].ssh.port, None);
+    assert_eq!(
+        warnings,
+        [
+            "line 5: profiles.port: expected a whole number from 1 to 65535, found \"COM3\"; the \
+             default is used",
+            "line 9: profiles.port: expected the name of a serial port as a string, such as \
+             \"COM3\", found 3; the default is used",
+            "line 6: profiles: profile \"b\": it is `type = \"serial\"` and has no `port`; the \
+             profile is ignored",
+        ]
+    );
+}
+
+#[test]
 fn a_key_that_a_profile_does_not_have_is_warned_of_with_what_it_may_be() {
     let (found, warnings) = read_profiles(
         "[[profiles]]\nname = \"a\"\nprogram = \"x\"\ndirectry = \"C:\\\\\"\ncolour = 1\n",

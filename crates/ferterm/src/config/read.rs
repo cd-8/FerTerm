@@ -191,7 +191,9 @@ impl<'a> Reader<'a> {
             (Takes::Count(limits, set), Value::Integer(count)) if limits.contains(count) => {
                 set(&mut self.settings, *count);
             }
-            (Takes::CountOrText(limits, set, _), Value::Integer(count)) if limits.contains(count) => {
+            (Takes::CountOrText(limits, set, _), Value::Integer(count))
+                if limits.contains(count) =>
+            {
                 set(&mut self.settings, *count);
             }
             (Takes::CountOrText(_, _, set), Value::Text(text)) => {
@@ -341,19 +343,20 @@ impl<'a> Reader<'a> {
             return;
         };
         let wanted = match profile.kind {
-            Kind::Serial => (profile.ssh.port.take().is_some()).then_some(
-                "expected the name of a serial port as a string, such as \"COM3\"",
-            ),
-            Kind::Ssh | Kind::Telnet => (!profile.serial.port.is_empty())
-                .then(|| {
-                    profile.serial.port.clear();
-                    "expected a whole number from 1 to 65535"
-                }),
+            Kind::Serial => (profile.ssh.port.take().is_some())
+                .then_some("expected the name of a serial port as a string, such as \"COM3\""),
+            Kind::Ssh | Kind::Telnet => (!profile.serial.port.is_empty()).then(|| {
+                profile.serial.port.clear();
+                "expected a whole number from 1 to 65535"
+            }),
             Kind::Program => None,
         };
         if let Some(wanted) = wanted {
             self.path.push("port");
-            let message = format!("{wanted}, found {}; the default is used", self.quote(&entry.item));
+            let message = format!(
+                "{wanted}, found {}; the default is used",
+                self.quote(&entry.item)
+            );
             self.warn(entry.item.at.start, message);
             self.path.pop();
         }

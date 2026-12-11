@@ -877,7 +877,9 @@ fn serial_from(wanted: &config::Serial) -> Result<profiles::Serial, String> {
     if let Some(flow) = &wanted.flow_control {
         settings.flow_control = parsed(flow)?;
     }
-    if let Some(newline) = &wanted.input_newline {
+    // "keep" is what is typed sent as it is, which the others are not.
+    let typed = wanted.input_newline.as_deref();
+    if let Some(newline) = typed.filter(|word| !word.trim().eq_ignore_ascii_case("keep")) {
         serial.input_newline = Some(parsed(newline)?);
     }
     if let Some(newline) = &wanted.output_newline {
@@ -901,7 +903,8 @@ where
 /// some of what the frame is made of: the frame is used, and the rest is not.
 fn frame_said_twice(wanted: &config::Profile) -> Option<String> {
     let serial = &wanted.serial;
-    let separate = serial.data_bits.is_some() || serial.parity.is_some() || serial.stop_bits.is_some();
+    let separate =
+        serial.data_bits.is_some() || serial.parity.is_some() || serial.stop_bits.is_some();
     (wanted.kind == config::Kind::Serial && serial.frame.is_some() && separate).then(|| {
         "`frame` is given with `data_bits`, `parity` or `stop_bits`; the frame is used and the \
          others are not"
@@ -2764,6 +2767,152 @@ args = ["-v"]
         assert!(said[0].ends_with("; the profile is ignored"), "{said:?}");
         assert!(named(&mut setup, "Bad").is_none());
         assert!(named(&mut setup, "Good").is_some() && named(&mut setup, "Fine").is_some());
+    }
+
+    /// What a profile that the file says is, or the warnings it got.
+    fn read_one(name: &str, body: &str) -> (Option<Profile>, Vec<String>) {
+        let text = format!("[[profiles]]\nname = \"P\"\n{body}");
+        let mut setup = with_profiles(name, &text, Args::default());
+        (named(&mut setup, "P"), told(&setup))
+    }
+
+    #[test]
+    fn a_telnet_profile_is_a_host_and_the_port_telnet_has_unless_it_is_given_another() {
+        let (profile, said) = read_one("telnet", "type = \"telnet\"\nhost = \"router.lab\"\n");
+        assert_eq!(said, [] as [&str; 0]);
+        assert_eq!(profile.unwrap().run, Run::Telnet(Telnet::to("router.lab")));
+        let (profile, said) = read_one(
+            "telnet-port",
+            "type = \"telnet\"\nhost = \"10.0.0.1\"\nport = 2323\n",
+        );
+        assert_eq!(said, [] as [&str; 0]);
+        let mut telnet = Telnet::to("10.0.0.1");
+        telnet.port = 2323;
+        assert_eq!(profile.unwrap().run, Run::Telnet(telnet));
+    }
+
+    #[test]
+    fn a_telnet_profile_whose_host_cannot_be_asked_for_is_a_warning_and_is_left_out() {
+        let (profile, said) = read_one("telnet-bad", "type = \"telnet\"\nhost = \"-x\"\n");
+        assert!(profile.is_none());
+        let [said] = &said[..] else {
+            panic!("{said:?}");
+        };
+        assert!(said.starts_with("line "), "{said}");
+        assert!(said.contains("profiles: profile \"P\": "), "{said}");
+        assert!(said.ends_with("; the profile is ignored"), "{said}");
+    }
+
+    #[test]
+    fn a_serial_profile_has_the_speed_and_frame_that_most_devices_have_unless_it_says_other() {
+        let (profile, said) = read_one("serial", "type = \"serial\"\nport = \"COM3\"\n");
+        assert_eq!(said, [] as [&str; 0]);
+        assert_eq!(
+            profile.unwrap().run,
+            Run::Serial(profiles::Serial::on("COM3"))
+        );
+    }
+
+    #[test]
+    fn a_serial_profile_is_read_with_every_key_it_has() {
+        let body = "type = \"serial\"\nport = \"COM12\"\nbaud = 9600\nframe = \"7E2\"\n\
+                    flow_control = \"rtscts\"\ninput_newline = \"crlf\"\n\
+                    output_newline = \"lf_to_crlf\"\nlocal_echo = true\nhex_output = true\n";
+        let (profile, said) = read_one("serial-all", body);
+        assert_eq!(said, [] as [&str; 0]);
+        let Run::Serial(serial) = profile.unwrap().run else {
+            panic!("not a serial port");
+        };
+        assert_eq!(serial.settings.port, "COM12");
+        assert_eq!(serial.settings.baud, 9600);
+        assert_eq!(serial.settings.frame().to_string(), "7E2");
+        assert_eq!(serial.settings.flow_control.to_string(), "rtscts");
+        assert_eq!(
+            serial.input_newline,
+            Some(crate::serial::TypedNewline::CrLf)
+        );
+        assert_eq!(
+            serial.output_newline,
+            crate::serial::ReceivedNewline::LfToCrLf
+        );
+        assert!(serial.local_echo && serial.hex_output);
+    }
+
+    #[test]
+    fn a_serial_profile_can_give_the_parts_of_the_frame_apart() {
+        let body = "type = \"serial\"\nport = \"COM4\"\ndata_bits = 7\nparity = \"even\"\n\
+                    stop_bits = 2\ninput_newline = \"keep\"\n";
+        let (profile, said) = read_one("serial-parts", body);
+        assert_eq!(said, [] as [&str; 0]);
+        let Run::Serial(serial) = profile.unwrap().run else {
+            panic!("not a serial port");
+        };
+        assert_eq!(serial.settings.frame().to_string(), "7E2");
+        // "keep" is what is typed sent as it is.
+        assert_eq!(serial.input_newline, None);
+    }
+
+    #[test]
+    fn a_frame_that_is_given_with_the_parts_of_one_is_used_and_the_parts_are_warned_of() {
+        let body = "type = \"serial\"\nport = \"COM4\"\nframe = \"8N1\"\nparity = \"even\"\n";
+        let (profile, said) = read_one("serial-twice", body);
+        let Run::Serial(serial) = profile.unwrap().run else {
+            panic!("not a serial port");
+        };
+        assert_eq!(serial.settings.frame().to_string(), "8N1");
+        let [said] = &said[..] else {
+            panic!("{said:?}");
+        };
+        assert!(
+            said.contains("profiles: profile \"P\": `frame` is given with"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_serial_profile_whose_settings_are_not_any_a_port_has_is_a_warning_and_is_left_out() {
+        for (name, setting) in [
+            ("serial-frame", "frame = \"9X9\""),
+            ("serial-parity", "parity = \"sometimes\""),
+            ("serial-flow", "flow_control = \"smoke\""),
+            ("serial-newline", "input_newline = \"nl\""),
+            ("serial-output", "output_newline = \"all\""),
+            // Five data bits and two stop bits are not what a port has.
+            ("serial-together", "data_bits = 5\nstop_bits = 2"),
+        ] {
+            let body = format!("type = \"serial\"\nport = \"COM3\"\n{setting}\n");
+            let (profile, said) = read_one(name, &body);
+            assert!(profile.is_none(), "{setting}");
+            let [said] = &said[..] else {
+                panic!("{setting}: {said:?}");
+            };
+            assert!(said.ends_with("; the profile is ignored"), "{said}");
+        }
+    }
+
+    #[test]
+    fn the_port_of_a_serial_profile_is_a_string_and_the_port_of_a_connection_is_a_number() {
+        let (profile, said) = read_one("serial-number", "type = \"serial\"\nport = 3\n");
+        assert!(profile.is_none());
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[0].contains("it is `type = \"serial\"` and has no `port`"),
+            "{said:?}"
+        );
+        assert!(
+            said[1].contains("profiles.port: expected the name of a serial port"),
+            "{said:?}"
+        );
+        let body = "type = \"telnet\"\nhost = \"h\"\nport = \"COM3\"\n";
+        let (profile, said) = read_one("telnet-string", body);
+        // The profile is kept, with the port that telnet has.
+        assert_eq!(profile.unwrap().run, Run::Telnet(Telnet::to("h")));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0]
+                .contains("profiles.port: expected a whole number from 1 to 65535, found \"COM3\""),
+            "{said:?}"
+        );
     }
 
     #[test]

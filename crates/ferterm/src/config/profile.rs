@@ -477,7 +477,10 @@ mod tests {
         for (i, (name, kinds)) in KEY_KINDS.iter().enumerate() {
             assert!(names.contains(name), "{name}");
             assert!(!kinds.is_empty(), "{name}");
-            assert!(KEY_KINDS[..i].iter().all(|(other, _)| other != name), "{name}");
+            assert!(
+                KEY_KINDS[..i].iter().all(|(other, _)| other != name),
+                "{name}"
+            );
         }
         // The keys of every kind are not among them.
         for name in ["name", "type", "tab_color", "color_scheme", "on_exit"] {
