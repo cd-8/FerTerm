@@ -422,19 +422,23 @@ impl Session {
             return;
         }
         let (id, at) = (*pane, *at);
-        let Some(area) = self.area_of(id) else {
-            return;
-        };
-        let beyond = rows_outside(area, at.row);
+        // A pane that is gone, or a pointer that is back in it, as a window
+        // that changed size can make it, leaves nothing to scroll for. What
+        // is due must not stay so, or the event loop would wake for it again
+        // and again.
+        let beyond = self
+            .area_of(id)
+            .map_or(0, |area| rows_outside(area, at.row));
         if beyond == 0 {
+            if let Some(Held::Marking { tick, .. }) = &mut self.mouse.held {
+                *tick = None;
+            }
             return;
         }
         // The pointer is past the first row, and the text that is there
         // comes into view: older text above, newer text below.
         let speed = (1 + (beyond.abs() - 1) / 2).min(AUTOSCROLL_MOST);
-        if let Some(pane) = self.panes.get_mut(id) {
-            pane.scroll(if beyond < 0 { speed } else { -speed });
-        }
+        self.scroll_pane(id, if beyond < 0 { speed } else { -speed });
         self.drag_marking(id, at, now);
         if let Some(Held::Marking { tick, .. }) = &mut self.mouse.held {
             *tick = Some(now + AUTOSCROLL_STEP);

@@ -1231,6 +1231,7 @@ mod tests {
     use std::time::Instant;
 
     mod modal;
+    mod mouse;
     mod panes;
     mod playing;
     mod profiles;
