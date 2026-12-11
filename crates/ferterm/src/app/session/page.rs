@@ -24,7 +24,7 @@ use std::mem;
 use super::Session;
 use crate::app::pane::{Pane, PaneId};
 use crate::app::panes::Source;
-use crate::app::settings_page::{SettingChange, ProfileLine, Request};
+use crate::app::settings_page::{ProfileLine, Request, SettingChange};
 use crate::app::tabs::Tabs;
 use crate::command::Mode;
 use crate::config::Scheme;
@@ -80,7 +80,7 @@ impl Session {
             .collect();
         let profiles = self
             .catalog
-            .own_profiles()
+            .list_own()
             .iter()
             .map(|profile| ProfileLine {
                 name: profile.name.clone(),
@@ -164,7 +164,11 @@ impl Session {
     /// Gives the page the config file: where it is, which is for it to say,
     /// and what it holds, or `None` if it is not there, or why it cannot be
     /// read.
-    pub fn set_settings_file(&mut self, file: Option<String>, text: Result<Option<String>, String>) {
+    pub fn set_settings_file(
+        &mut self,
+        file: Option<String>,
+        text: Result<Option<String>, String>,
+    ) {
         let Some(page) = self.page_pane() else {
             return;
         };

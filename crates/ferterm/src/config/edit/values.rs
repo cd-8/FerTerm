@@ -100,7 +100,8 @@ impl Literal {
 /// nothing that cannot stand in them, which a path has, and otherwise as
 /// [`quoted`] has it.
 fn string(text: &str) -> String {
-    let literal = text.contains('\\') && !text.contains('\'') && !text.chars().any(char::is_control);
+    let literal =
+        text.contains('\\') && !text.contains('\'') && !text.chars().any(char::is_control);
     if literal {
         format!("'{text}'")
     } else {
@@ -300,7 +301,10 @@ fn after_header(text: &str, tables: &[&str], setting: &str, line: Line) -> Optio
 /// of tables is none.
 fn is_header_of(line: &str, tables: &[&str]) -> bool {
     let line = line.trim_start_matches('\u{feff}').trim();
-    let Some(inside) = line.strip_prefix('[').filter(|inside| !inside.starts_with('[')) else {
+    let Some(inside) = line
+        .strip_prefix('[')
+        .filter(|inside| !inside.starts_with('['))
+    else {
         return false;
     };
     let Some((names, rest)) = inside.split_once(']') else {
@@ -318,7 +322,10 @@ fn is_header_of(line: &str, tables: &[&str]) -> bool {
             .unwrap_or(name)
             .to_owned()
     };
-    names.split('.').map(unquoted).eq(tables.iter().map(|name| (*name).to_owned()))
+    names
+        .split('.')
+        .map(unquoted)
+        .eq(tables.iter().map(|name| (*name).to_owned()))
 }
 
 /// The text with `setting` first in the inline table that `holder` is, if it
@@ -407,14 +414,20 @@ fn whole_lines(text: &str, entry: &Entry) -> Option<String> {
     } else {
         0
     };
-    let start = text.get(..entry.key_at)?.rfind('\n').map_or(mark, |at| at + 1);
+    let start = text
+        .get(..entry.key_at)?
+        .rfind('\n')
+        .map_or(mark, |at| at + 1);
     let leading = text.get(start..entry.key_at)?;
     let own = |c: char| c.is_alphanumeric() || c.is_whitespace() || "._-\"'".contains(c);
     if !leading.chars().all(own) {
         return None;
     }
     let value_end = entry.item.at.end;
-    let end = text.get(value_end..)?.find('\n').map_or(text.len(), |at| value_end + at + 1);
+    let end = text
+        .get(value_end..)?
+        .find('\n')
+        .map_or(text.len(), |at| value_end + at + 1);
     let trailing = text.get(value_end..end)?.trim();
     if !(trailing.is_empty() || trailing.starts_with('#')) {
         return None;
@@ -431,7 +444,11 @@ fn with_next_comma(text: &str, entry: &Entry) -> Option<String> {
     let comma = after_blanks.strip_prefix(',')?;
     let kept = comma.trim_start_matches([' ', '\t']);
     let next = text.len() - kept.len();
-    Some(format!("{}{}", text.get(..entry.key_at)?, text.get(next..)?))
+    Some(format!(
+        "{}{}",
+        text.get(..entry.key_at)?,
+        text.get(next..)?
+    ))
 }
 
 /// The text without `entry`, from the comma before its key to the end of its
@@ -465,7 +482,9 @@ fn is_as_before_but_the_key(
         return false;
     };
     let mut at = &after;
-    let (key, tables) = path.split_last().map_or(("", &[][..]), |(key, tables)| (*key, tables));
+    let (key, tables) = path
+        .split_last()
+        .map_or(("", &[][..]), |(key, tables)| (*key, tables));
     for name in tables {
         let inner = at.0.iter().find(|entry| entry.key == *name);
         match inner.map(|entry| &entry.item.value) {
@@ -489,13 +508,7 @@ fn same_but(before: &Table, after: &Table, path: &[&str]) -> bool {
     let Some((head, rest)) = path.split_first() else {
         return same_table(before, after);
     };
-    let others = |table: &Table| {
-        table
-            .0
-            .iter()
-            .filter(|entry| entry.key != *head)
-            .count()
-    };
+    let others = |table: &Table| table.0.iter().filter(|entry| entry.key != *head).count();
     let same_others = others(before) == others(after)
         && before
             .0

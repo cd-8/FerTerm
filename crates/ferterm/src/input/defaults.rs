@@ -252,6 +252,10 @@ pub(super) const PALETTE_ONLY: &[&str] = &[
     "copy_current_path",
     "save_output",
     "clear_scrollback",
+    "new_profile",
+    "edit_profile",
+    "delete_profile",
+    "save_profile",
 ];
 
 impl Default for Keymap {

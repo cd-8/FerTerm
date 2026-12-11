@@ -45,7 +45,10 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
                 if !line.is_empty() {
                     lines.push(std::mem::take(&mut line));
                 }
-                let at = word.char_indices().nth(width).map_or(word.len(), |(at, _)| at);
+                let at = word
+                    .char_indices()
+                    .nth(width)
+                    .map_or(word.len(), |(at, _)| at);
                 lines.push(word[..at].to_owned());
                 word = &word[at..];
             }
@@ -81,7 +84,11 @@ pub(super) fn first_sentence(text: &str) -> String {
     let end = text
         .char_indices()
         .find(|&(at, character)| {
-            character == '.' && text[at + 1..].chars().next().is_none_or(char::is_whitespace)
+            character == '.'
+                && text[at + 1..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
         })
         .map_or(text.len(), |(at, _)| at + 1);
     text[..end].split_whitespace().collect::<Vec<_>>().join(" ")
@@ -142,7 +149,10 @@ mod tests {
 
     #[test]
     fn text_is_wrapped_between_words() {
-        assert_eq!(wrap("the size of the text", 10), ["the size", "of the", "text"]);
+        assert_eq!(
+            wrap("the size of the text", 10),
+            ["the size", "of the", "text"]
+        );
         assert_eq!(wrap("one two", 7), ["one two"]);
         assert_eq!(wrap("one two", 6), ["one", "two"]);
         assert_eq!(wrap("", 10), Vec::<String>::new());
@@ -181,12 +191,24 @@ mod tests {
         let choice = Kind::Choice(&["off", "visual"]);
         assert_eq!(shown(&Kind::Flag, &Literal::Flag(true)), "[x] on");
         assert_eq!(shown(&Kind::Flag, &Literal::Flag(false)), "[ ] off");
-        assert_eq!(shown(&choice, &Literal::Text("off".into())), "\u{2039} off \u{203a}");
+        assert_eq!(
+            shown(&choice, &Literal::Text("off".into())),
+            "\u{2039} off \u{203a}"
+        );
         assert_eq!(shown(&Kind::Text, &Literal::Text(String::new())), "(empty)");
         assert_eq!(shown(&Kind::Texts, &Literal::Texts(vec![])), "(none)");
-        assert_eq!(shown(&Kind::Texts, &Literal::Texts(vec!["a".into(), "b".into()])), "a, b");
-        assert_eq!(shown(&Kind::Number(1.0..=2.0), &Literal::Number(14.0)), "14");
-        assert_eq!(shown(&Kind::Number(1.0..=2.0), &Literal::Number(1.5)), "1.5");
+        assert_eq!(
+            shown(&Kind::Texts, &Literal::Texts(vec!["a".into(), "b".into()])),
+            "a, b"
+        );
+        assert_eq!(
+            shown(&Kind::Number(1.0..=2.0), &Literal::Number(14.0)),
+            "14"
+        );
+        assert_eq!(
+            shown(&Kind::Number(1.0..=2.0), &Literal::Number(1.5)),
+            "1.5"
+        );
     }
 
     #[test]

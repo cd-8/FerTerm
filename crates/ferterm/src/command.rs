@@ -234,6 +234,20 @@ pub enum Command {
     /// one chosen in the focused pane, in the directory that pane is in, in
     /// place of what it runs, with what the pane shows kept above it.
     SwitchProfile,
+    /// Open the form of a new profile, to be written into the config file:
+    /// an SSH connection, a Telnet one, a serial port or a program.
+    NewProfile,
+    /// List the profiles there are and open the form of the one chosen. A
+    /// profile of the config file is changed where it is; a shell or a serial
+    /// port that was found has its form make a new profile of it.
+    EditProfile,
+    /// List the profiles of the config file and, after asking, take the one
+    /// chosen out of it.
+    DeleteProfile,
+    /// Open the form of the profile that the focused pane was started from,
+    /// to be written into the config file: a new profile, or the change of
+    /// the one of the file that it is.
+    SaveProfile,
     /// Send what is typed to every pane of every tab, or to the focused
     /// pane only.
     ToggleBroadcastAll,
@@ -410,6 +424,10 @@ command_names! {
     "explode_tab"           => ExplodeTab,
     "combine_tabs"          => CombineTabs,
     "switch_profile"        => SwitchProfile,
+    "new_profile"           => NewProfile,
+    "edit_profile"          => EditProfile,
+    "delete_profile"        => DeleteProfile,
+    "save_profile"          => SaveProfile,
     "toggle_broadcast_all"  => ToggleBroadcastAll,
     "reopen_closed_tab"     => ReopenClosedTab,
     "toggle_notify_on_activity" => ToggleNotifyOnActivity,
@@ -555,6 +573,10 @@ impl Command {
             ExplodeTab => "Put each pane of the tab in a tab of its own",
             CombineTabs => "Bring the panes of every tab into this one",
             SwitchProfile => "Run a profile chosen from a list in this pane",
+            NewProfile => "Make a profile in a form and keep it",
+            EditProfile => "Change a profile chosen from a list",
+            DeleteProfile => "Delete a profile chosen from a list",
+            SaveProfile => "Keep what this pane runs as a profile",
             ToggleBroadcastAll => "Type in every pane of every tab at once, or in one",
             ReopenClosedTab => "Open the tab that was closed last again",
             ToggleNotifyOnActivity => "Tell when output comes in this tab unseen, or stop",
@@ -570,7 +592,7 @@ impl Command {
 
             Palette => "List every command, to find one by typing & run it",
             ChooseColorScheme => "Choose a colour scheme, with a live preview",
-            OpenSettings => "Show the settings in a tab, to change them",
+            OpenSettings => "Show the settings page, to change them",
             OpenConfigFile => "Open the config file in your editor",
 
             Quit => "Close every tab and exit",
@@ -745,6 +767,10 @@ mod tests {
                 "explode_tab",
                 "combine_tabs",
                 "switch_profile",
+                "new_profile",
+                "edit_profile",
+                "delete_profile",
+                "save_profile",
                 "toggle_broadcast_all",
                 "reopen_closed_tab",
                 "toggle_notify_on_activity",

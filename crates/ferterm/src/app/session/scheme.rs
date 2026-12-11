@@ -35,7 +35,9 @@ impl Session {
     /// to follow the selection and to put the window back.
     pub fn color_scheme(&self) -> &'static Scheme {
         let preview = self.modal.as_ref().and_then(|modal| modal.preview());
-        preview.or_else(|| self.page_preview()).unwrap_or(self.scheme)
+        preview
+            .or_else(|| self.page_preview())
+            .unwrap_or(self.scheme)
     }
 
     /// The scheme that the user chose from the list since the last call,

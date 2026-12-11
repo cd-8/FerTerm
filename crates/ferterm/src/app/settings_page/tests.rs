@@ -82,7 +82,11 @@ fn with_file(page: &mut SettingsPage, text: &str) {
 /// Selects the setting at `path`, in the section that has it.
 fn select(page: &mut SettingsPage, path: &str) {
     for (part, section) in described::sections().iter().enumerate() {
-        if let Some(at) = section.settings.iter().position(|setting| setting.path() == path) {
+        if let Some(at) = section
+            .settings
+            .iter()
+            .position(|setting| setting.path() == path)
+        {
             page.set_part(part);
             page.focus = Focus::Rows;
             let target = Row::Setting { section: part, at };
@@ -142,8 +146,22 @@ fn the_page_has_a_title_a_column_of_sections_and_the_rows_of_the_first() {
     assert_eq!(
         column[..16],
         [
-            "Colours", "Font", "Window", "Scrollback", "Bell", "Cursor", "Paste", "Shell",
-            "Hints", "Recordings", "Tabs", "Mouse", "Session", "Keys", "Profiles", ""
+            "Colours",
+            "Font",
+            "Window",
+            "Scrollback",
+            "Bell",
+            "Cursor",
+            "Paste",
+            "Shell",
+            "Hints",
+            "Recordings",
+            "Tabs",
+            "Mouse",
+            "Session",
+            "Keys",
+            "Profiles",
+            ""
         ]
     );
     assert!(has(&terminal, "scheme"));
@@ -165,17 +183,31 @@ fn the_selected_row_has_a_mark_and_all_its_words_and_the_others_one_line() {
     page.set_part(1);
     page.draw(&mut terminal);
     let lines = screen(&terminal);
-    let on = lines.iter().position(|line| line.contains("family")).unwrap();
+    let on = lines
+        .iter()
+        .position(|line| line.contains("family"))
+        .unwrap();
     assert!(lines[on].contains('\u{258e}'), "{:?}", lines[on]);
     // All of what the example says of `family`, wrapped, and what it takes.
     assert!(lines[on + 1].contains("The family to draw text in"));
-    assert!(lines.iter().any(|line| line.contains("usual monospace font.")));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("usual monospace font."))
+    );
     assert!(lines.iter().any(|line| line.contains("Takes a string.")));
     // The next, `file`, has its first line and the rest as an ellipsis.
-    let file = lines.iter().position(|line| line.contains("file ")).unwrap();
+    let file = lines
+        .iter()
+        .position(|line| line.contains("file "))
+        .unwrap();
     assert!(!lines[file].contains('\u{258e}'));
     assert!(lines[file + 1].contains("A font file to draw text with"));
-    assert!(lines[file + 1].ends_with('\u{2026}'), "{:?}", lines[file + 1]);
+    assert!(
+        lines[file + 1].ends_with('\u{2026}'),
+        "{:?}",
+        lines[file + 1]
+    );
 }
 
 #[test]
@@ -195,7 +227,11 @@ fn the_description_is_dim_and_the_selected_name_is_bold() {
     let (mut page, mut terminal) = page();
     select(&mut page, "font.family");
     page.draw(&mut terminal);
-    assert!(cell_of(&terminal, "The family to draw").attrs.contains(Attrs::DIM));
+    assert!(
+        cell_of(&terminal, "The family to draw")
+            .attrs
+            .contains(Attrs::DIM)
+    );
     assert!(cell_of(&terminal, "family").attrs.contains(Attrs::BOLD));
     assert!(!cell_of(&terminal, "file ").attrs.contains(Attrs::BOLD));
 }
@@ -206,7 +242,10 @@ fn a_value_that_the_file_has_and_the_key_does_not_take_is_told_in_red() {
     with_file(&mut page, "[font]\nsize = 1000\n");
     select(&mut page, "font.size");
     page.draw(&mut terminal);
-    assert!(has(&terminal, "the file has 1000, which this does not take"));
+    assert!(has(
+        &terminal,
+        "the file has 1000, which this does not take"
+    ));
     let cell = cell_of(&terminal, "the file has 1000");
     assert_eq!(cell.fg, Color::Indexed(1));
     // The value in use is the default.
@@ -243,7 +282,13 @@ fn the_schemes_are_listed_with_their_colours_and_the_one_in_use_is_marked() {
     let lines = screen(&terminal);
     let (row, _) = find(&terminal, "\u{25cf} Tabby Default").unwrap();
     assert!(!lines[usize::from(row) + 1].contains('\u{25cf}'));
-    assert_eq!(lines.iter().filter(|line| line.contains('\u{25cf}')).count(), 1);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains('\u{25cf}'))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -256,7 +301,12 @@ fn the_colours_of_the_page_are_the_windows_and_not_its_own() {
     for row in 0..terminal.size().rows {
         for cell in terminal.row(row) {
             if cell.ch != ' ' {
-                assert!(!matches!(cell.fg, Color::Rgb(..)), "`{}` in {:?}", cell.ch, cell.fg);
+                assert!(
+                    !matches!(cell.fg, Color::Rgb(..)),
+                    "`{}` in {:?}",
+                    cell.ch,
+                    cell.fg
+                );
             }
         }
     }
@@ -279,7 +329,11 @@ fn moving_the_selection_writes_only_the_rows_that_changed() {
     let before = page.written.clone();
     page.key(Key::Down, NONE);
     page.draw(&mut terminal);
-    let changed = before.iter().zip(&page.written).filter(|(a, b)| a != b).count();
+    let changed = before
+        .iter()
+        .zip(&page.written)
+        .filter(|(a, b)| a != b)
+        .count();
     // `family` shrinks and `file` grows, and the title and the rule are
     // not written again.
     assert!(changed > 0 && changed < 30, "{changed}");
@@ -291,7 +345,11 @@ fn moving_the_selection_writes_only_the_rows_that_changed() {
 fn a_page_in_a_narrow_pane_has_no_column_and_says_which_section_it_is_in() {
     let (mut page, mut terminal) = page_of(50, 20);
     let lines = screen(&terminal);
-    assert!(lines[0].contains("Settings \u{b7} Colours"), "{:?}", lines[0]);
+    assert!(
+        lines[0].contains("Settings \u{b7} Colours"),
+        "{:?}",
+        lines[0]
+    );
     assert!(lines.iter().all(|line| !line.contains('\u{2502}')));
     page.key(Key::Tab, NONE);
     page.draw(&mut terminal);
@@ -315,10 +373,27 @@ fn a_page_in_a_short_pane_still_shows_the_selected_row() {
 
 #[test]
 fn a_page_in_a_tiny_pane_does_not_fail() {
-    let sizes = [(1, 1), (2, 2), (5, 3), (10, 4), (20, 7), (3, 40), (56, 1), (57, 9)];
+    let sizes = [
+        (1, 1),
+        (2, 2),
+        (5, 3),
+        (10, 4),
+        (20, 7),
+        (3, 40),
+        (56, 1),
+        (57, 9),
+    ];
     for (cols, rows) in sizes {
         let (mut page, mut terminal) = page_of(cols, rows);
-        let keys = [Key::Down, Key::Tab, Key::Enter, Key::Right, Key::PageDown, Key::End, Key::Home];
+        let keys = [
+            Key::Down,
+            Key::Tab,
+            Key::Enter,
+            Key::Right,
+            Key::PageDown,
+            Key::End,
+            Key::Home,
+        ];
         for key in keys {
             press(&mut page, &mut terminal, key);
         }
@@ -340,7 +415,11 @@ fn the_page_follows_the_size_of_its_pane() {
     page.draw(&mut terminal);
     assert_eq!(terminal.size(), Size::new(60, 12));
     assert!(screen(&terminal)[0].starts_with(" Settings"));
-    assert!(screen(&terminal).iter().all(|line| line.chars().count() <= 60));
+    assert!(
+        screen(&terminal)
+            .iter()
+            .all(|line| line.chars().count() <= 60)
+    );
 }
 
 #[test]
@@ -393,14 +472,23 @@ fn what_the_file_sets_is_what_a_setting_is_and_the_rest_is_the_default() {
     let (mut page, _) = page();
     with_file(&mut page, "[font]\nsize = 16\n");
     let value = |page: &SettingsPage, path: &str| {
-        let found = described::sections().iter().enumerate().find_map(|(part, section)| {
-            let at = section.settings.iter().position(|setting| setting.path() == path)?;
-            Some((part, at))
-        });
+        let found = described::sections()
+            .iter()
+            .enumerate()
+            .find_map(|(part, section)| {
+                let at = section
+                    .settings
+                    .iter()
+                    .position(|setting| setting.path() == path)?;
+                Some((part, at))
+            });
         let (part, at) = found.unwrap();
         page.value_of(part, at)
     };
-    assert_eq!(value(&page, "font.size"), (Literal::Number(16.0), Origin::File));
+    assert_eq!(
+        value(&page, "font.size"),
+        (Literal::Number(16.0), Origin::File)
+    );
     let empty = (Literal::Text(String::new()), Origin::Default);
     assert_eq!(value(&page, "font.family"), empty);
 }
@@ -411,13 +499,19 @@ fn a_file_that_is_not_toml_is_told_on_the_page() {
     with_file(&mut page, "[font\nsize = 1");
     page.draw(&mut terminal);
     assert!(has(&terminal, "not valid TOML"));
-    assert_eq!(cell_of(&terminal, "the file is not valid").fg, Color::Indexed(1));
+    assert_eq!(
+        cell_of(&terminal, "the file is not valid").fg,
+        Color::Indexed(1)
+    );
 }
 
 #[test]
 fn a_file_that_cannot_be_read_is_told_on_the_page() {
     let (mut page, mut terminal) = page();
-    page.set_file(None, Err("cannot read the file: it is not UTF-8".to_owned()));
+    page.set_file(
+        None,
+        Err("cannot read the file: it is not UTF-8".to_owned()),
+    );
     page.draw(&mut terminal);
     assert!(has(&terminal, "cannot read the file: it is not UTF-8"));
 }
@@ -429,11 +523,17 @@ fn a_flag_is_changed_with_space_and_with_enter() {
     let (mut page, _) = page();
     select(&mut page, "window.always_on_top");
     page.key(Key::Char(' '), NONE);
-    assert_eq!(asked(&mut page), [set("window", "always_on_top", Some(Literal::Flag(true)))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("window", "always_on_top", Some(Literal::Flag(true)))]
+    );
     // The file has it set: the next press unsets it.
     with_file(&mut page, "[window]\nalways_on_top = true\n");
     page.key(Key::Enter, NONE);
-    assert_eq!(asked(&mut page), [set("window", "always_on_top", Some(Literal::Flag(false)))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("window", "always_on_top", Some(Literal::Flag(false)))]
+    );
 }
 
 #[test]
@@ -443,10 +543,16 @@ fn a_flag_is_set_by_left_and_right() {
     // It is on by default: Left turns it off. Right, where it is on, is
     // the same as the default and has not been written, so it is written.
     page.key(Key::Left, NONE);
-    assert_eq!(asked(&mut page), [set("bell", "flash_taskbar", Some(Literal::Flag(false)))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("bell", "flash_taskbar", Some(Literal::Flag(false)))]
+    );
     with_file(&mut page, "[bell]\nflash_taskbar = false\n");
     page.key(Key::Right, NONE);
-    assert_eq!(asked(&mut page), [set("bell", "flash_taskbar", Some(Literal::Flag(true)))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("bell", "flash_taskbar", Some(Literal::Flag(true)))]
+    );
 }
 
 #[test]
@@ -475,7 +581,9 @@ fn a_number_is_typed_on_a_line_that_enter_applies() {
     assert!(page.edit.is_some());
     // The line starts with the value as it is, and has the cursor.
     assert!(has(&terminal, "14"));
-    assert!(screen(&terminal)[39].contains("Enter to apply, Esc to leave it: a number from 6 to 72"));
+    assert!(
+        screen(&terminal)[39].contains("Enter to apply, Esc to leave it: a number from 6 to 72")
+    );
     assert!(page.cursor_shown.is_some());
     for _ in 0..2 {
         page.key(Key::Backspace, NONE);
@@ -484,7 +592,10 @@ fn a_number_is_typed_on_a_line_that_enter_applies() {
     page.draw(&mut terminal);
     assert!(has(&terminal, "16.5"));
     page.key(Key::Enter, NONE);
-    assert_eq!(asked(&mut page), [set("font", "size", Some(Literal::Number(16.5)))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("font", "size", Some(Literal::Number(16.5)))]
+    );
     assert!(page.edit.is_none());
     page.draw(&mut terminal);
     assert_eq!(page.cursor_shown, None);
@@ -503,16 +614,28 @@ fn a_value_is_checked_before_it_is_asked_for() {
     assert_eq!(asked(&mut page), []);
     assert!(page.edit.is_some());
     assert!(has(&terminal, "font.size: expected a number from 6 to 72"));
-    assert_eq!(cell_of(&terminal, "font.size: expected").fg, Color::Indexed(1));
+    assert_eq!(
+        cell_of(&terminal, "font.size: expected").fg,
+        Color::Indexed(1)
+    );
     // What is typed next takes the words down, and a value that is taken
     // is asked for.
     page.key(Key::Backspace, NONE);
     page.key(Key::Backspace, NONE);
     page.key(Key::Enter, NONE);
-    assert_eq!(asked(&mut page), [set("font", "size", Some(Literal::Number(5.0)))].into_iter().take(0).collect::<Vec<_>>());
+    assert_eq!(
+        asked(&mut page),
+        [set("font", "size", Some(Literal::Number(5.0)))]
+            .into_iter()
+            .take(0)
+            .collect::<Vec<_>>()
+    );
     page.key(Key::Char('0'), NONE);
     page.key(Key::Enter, NONE);
-    assert_eq!(asked(&mut page), [set("font", "size", Some(Literal::Number(50.0)))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("font", "size", Some(Literal::Number(50.0)))]
+    );
 }
 
 #[test]
@@ -536,7 +659,10 @@ fn a_whole_number_is_typed_the_same_way() {
     page.key(Key::Char('u'), CTRL);
     type_in(&mut page, "120");
     page.key(Key::Enter, NONE);
-    assert_eq!(asked(&mut page), [set("window", "columns", Some(Literal::Integer(120)))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("window", "columns", Some(Literal::Integer(120)))]
+    );
     page.key(Key::Enter, NONE);
     page.key(Key::Char('u'), CTRL);
     type_in(&mut page, "12.5");
@@ -559,7 +685,13 @@ fn a_colour_is_typed_as_hex_and_written_in_capitals() {
     type_in(&mut page, "blue");
     page.key(Key::Enter, NONE);
     assert_eq!(asked(&mut page), []);
-    assert!(page.status.as_ref().unwrap().text.contains("colors.cursor: expected"));
+    assert!(
+        page.status
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("colors.cursor: expected")
+    );
 }
 
 #[test]
@@ -570,7 +702,10 @@ fn the_colours_of_the_sixteen_are_set_in_their_own_table() {
     page.key(Key::Char('u'), CTRL);
     type_in(&mut page, "#FF0000");
     page.key(Key::Enter, NONE);
-    assert_eq!(asked(&mut page), [set("colors.ansi", "red", text("#FF0000"))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("colors.ansi", "red", text("#FF0000"))]
+    );
 }
 
 #[test]
@@ -580,7 +715,10 @@ fn a_text_and_a_list_are_typed_the_same_way() {
     page.key(Key::Enter, NONE);
     type_in(&mut page, "Cascadia Mono");
     page.key(Key::Enter, NONE);
-    assert_eq!(asked(&mut page), [set("font", "family", text("Cascadia Mono"))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("font", "family", text("Cascadia Mono"))]
+    );
     select(&mut page, "shell.args");
     page.key(Key::Enter, NONE);
     type_in(&mut page, "-NoLogo, -NoProfile");
@@ -690,9 +828,15 @@ fn moving_over_a_scheme_previews_it_and_moving_off_puts_it_back() {
     select(&mut page, "colors.scheme");
     assert_eq!(page.preview(), None);
     page.key(Key::Down, NONE);
-    assert_eq!(page.preview().map(|scheme| scheme.name), Some("Tabby Default"));
+    assert_eq!(
+        page.preview().map(|scheme| scheme.name),
+        Some("Tabby Default")
+    );
     page.key(Key::Down, NONE);
-    assert_eq!(page.preview().map(|scheme| scheme.name), Some("Tabby Default Light"));
+    assert_eq!(
+        page.preview().map(|scheme| scheme.name),
+        Some("Tabby Default Light")
+    );
     page.key(Key::Up, NONE);
     page.key(Key::Up, NONE);
     assert_eq!(page.preview(), None);
@@ -714,7 +858,10 @@ fn enter_on_a_scheme_keeps_it() {
     press(&mut page, &mut terminal, Key::Enter);
     assert_eq!(asked(&mut page), [Request::Keep(wanted)]);
     assert!(std::ptr::eq(page.outside.scheme, wanted));
-    assert!(has(&terminal, &format!("The colour scheme is {}", wanted.name)));
+    assert!(has(
+        &terminal,
+        &format!("The colour scheme is {}", wanted.name)
+    ));
 }
 
 #[test]
@@ -923,7 +1070,10 @@ fn what_is_typed_in_the_search_is_not_taken_for_keys() {
 #[test]
 fn the_search_finds_bindings_and_profiles() {
     let (mut page, mut terminal) = page();
-    page.set_bindings(vec![(Mode::Insert, vec![("ctrl+t".to_owned(), Command::NewTab)])]);
+    page.set_bindings(vec![(
+        Mode::Insert,
+        vec![("ctrl+t".to_owned(), Command::NewTab)],
+    )]);
     page.set_profiles(vec![ProfileLine {
         name: "Build box".to_owned(),
         runs: "ssh me@build:22".to_owned(),
@@ -954,7 +1104,10 @@ fn the_keys_section_lists_the_bindings_in_force_by_mode() {
     let (row, _) = find(&terminal, "ctrl+t").unwrap();
     let lines = screen(&terminal);
     let line = &lines[usize::from(row)];
-    assert!(line.contains("insert") && line.contains("new_tab"), "{line:?}");
+    assert!(
+        line.contains("insert") && line.contains("new_tab"),
+        "{line:?}"
+    );
     assert!(lines[usize::from(row) + 1].contains(Command::NewTab.description()));
     assert!(has(&terminal, "normal"));
 }
@@ -981,10 +1134,35 @@ fn the_profiles_section_lists_the_profiles_of_the_file() {
 }
 
 #[test]
+fn the_profiles_section_has_a_row_for_each_thing_the_form_does() {
+    let (mut page, mut terminal) = page();
+    page.set_part(page.parts() - 1);
+    page.draw(&mut terminal);
+    for label in ["Make a new profile", "Change a profile", "Delete a profile"] {
+        assert!(has(&terminal, label), "{label}");
+    }
+    let mut commands = Vec::new();
+    for _ in 0..4 {
+        page.key(Key::Enter, NONE);
+        commands.extend(asked(&mut page));
+        page.key(Key::Down, NONE);
+    }
+    assert_eq!(
+        commands,
+        [
+            Request::Run(Command::NewProfile),
+            Request::Run(Command::EditProfile),
+            Request::Run(Command::DeleteProfile),
+            Request::Run(Command::OpenConfigFile),
+        ]
+    );
+}
+
+#[test]
 fn the_row_that_opens_the_file_runs_the_command_for_it() {
     let (mut page, mut terminal) = page();
     page.set_file(Some("C:\\config\\ferterm.toml".to_owned()), Ok(None));
-    page.set_part(page.parts() - 1);
+    page.set_part(page.parts() - 2);
     page.draw(&mut terminal);
     assert!(has(&terminal, "C:\\config\\ferterm.toml"));
     page.key(Key::Enter, NONE);
@@ -994,7 +1172,10 @@ fn the_row_that_opens_the_file_runs_the_command_for_it() {
 #[test]
 fn a_binding_is_not_run_by_choosing_it() {
     let (mut page, _) = page();
-    page.set_bindings(vec![(Mode::Insert, vec![("ctrl+q".to_owned(), Command::Quit)])]);
+    page.set_bindings(vec![(
+        Mode::Insert,
+        vec![("ctrl+q".to_owned(), Command::Quit)],
+    )]);
     page.set_part(page.parts() - 2);
     page.key(Key::Down, NONE);
     page.key(Key::Enter, NONE);
@@ -1060,7 +1241,10 @@ fn a_click_on_the_value_of_a_flag_changes_it_and_one_on_its_name_only_selects() 
     let line = &screen(&terminal)[usize::from(row)];
     let col = line.find("[ ] off").unwrap() as u16;
     page.click(col, row, 1);
-    assert_eq!(asked(&mut page), [set("window", "always_on_top", Some(Literal::Flag(true)))]);
+    assert_eq!(
+        asked(&mut page),
+        [set("window", "always_on_top", Some(Literal::Flag(true)))]
+    );
 }
 
 #[test]
@@ -1098,7 +1282,7 @@ fn a_click_on_the_reset_button_takes_the_setting_out() {
 #[test]
 fn a_click_on_the_row_that_opens_the_file_runs_the_command() {
     let (mut page, mut terminal) = page();
-    page.set_part(page.parts() - 1);
+    page.set_part(page.parts() - 2);
     page.draw(&mut terminal);
     let (col, row) = at(&terminal, "Open the config file in an editor");
     page.click(col, row, 1);

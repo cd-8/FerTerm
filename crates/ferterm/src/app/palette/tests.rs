@@ -187,8 +187,8 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
             "enter_insert",
             "enter_normal",
             "enter_visual",
+            "edit_profile",
             "equalize_panes",
-            "enter_visual_line",
         ],
     ),
     // A word of names: the one that it starts first, and then the shortest.
@@ -935,17 +935,33 @@ fn the_menu_of_a_tab_has_every_command_that_can_be_done_to_a_tab_once() {
 
 /// Makes an entry of what is typed where that has an `@` in it, and of a
 /// word that is on its own where no entry is listed for it.
-fn lead(typed: &str, listed: usize) -> Option<Entry> {
+fn lead(typed: &str, listed: usize) -> Vec<Entry> {
     let alone = typed == "alone";
     if typed.contains('@') || (alone && listed == 0) {
         let name = format!("Connect to {typed}");
-        return Some(Entry {
+        return vec![Entry {
             name: name.into(),
             description: "Open a tab".into(),
             keys: Vec::new(),
-        });
+        }];
     }
-    None
+    Vec::new()
+}
+
+/// Makes two entries of what is typed where that has an `@` in it.
+fn leads(typed: &str, _: usize) -> Vec<Entry> {
+    if !typed.contains('@') {
+        return Vec::new();
+    }
+    let made = |name: String, description: &'static str| Entry {
+        name: name.into(),
+        description: description.into(),
+        keys: Vec::new(),
+    };
+    vec![
+        made(format!("Connect to {typed}"), "Open a tab"),
+        made(format!("Save {typed} as a profile"), "Fill in a form"),
+    ]
 }
 
 fn hosts() -> Palette {
@@ -1016,4 +1032,32 @@ fn the_entry_that_is_made_goes_with_what_is_typed() {
     palette.select(Step::Last);
     assert_eq!(names(&palette), ["a@y"]);
     assert_eq!(palette.chosen(), Some(1));
+}
+
+#[test]
+fn several_entries_made_of_what_is_typed_are_listed_first_in_the_order_they_were_made() {
+    let entries = vec![entry("work", "ssh me@work"), entry("home", "ssh me@home")];
+    let mut palette = Palette::with_lead(entries, ALL_ROWS, leads);
+    palette.type_text("me@w");
+    assert_eq!(
+        names(&palette),
+        ["Connect to me@w", "Save me@w as a profile", "work"]
+    );
+    // The first is selected, and the places are those past the entries given.
+    assert_eq!(palette.chosen(), Some(2));
+    palette.select(Step::Down);
+    assert_eq!(palette.chosen(), Some(3));
+    palette.select(Step::Down);
+    assert_eq!(palette.chosen(), Some(0));
+    let rows: Vec<Row> = palette.rows().collect();
+    assert_eq!(rows[1].description, "Fill in a form");
+    // Where nothing is typed that makes them, there are none.
+    palette.type_text("x");
+    palette.backspace();
+    palette.backspace();
+    palette.backspace();
+    palette.backspace();
+    palette.backspace();
+    assert_eq!(names(&palette), ["work", "home"]);
+    assert_eq!(palette.chosen(), Some(0));
 }

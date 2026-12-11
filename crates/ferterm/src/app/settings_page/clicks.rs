@@ -36,7 +36,11 @@ impl SettingsPage {
         let line = usize::from(row - layout.top);
         if layout.column > 0 && col < layout.column {
             let body = usize::from(layout.body);
-            let first = if self.part < body { 0 } else { self.part + 1 - body };
+            let first = if self.part < body {
+                0
+            } else {
+                self.part + 1 - body
+            };
             if first + line < self.parts() {
                 self.set_part(first + line);
                 self.focus = Focus::Sections;

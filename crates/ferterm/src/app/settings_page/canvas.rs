@@ -136,7 +136,11 @@ impl Canvas {
             if at >= self.cols {
                 break;
             }
-            let shown = if character.is_control() { ' ' } else { character };
+            let shown = if character.is_control() {
+                ' '
+            } else {
+                character
+            };
             let place = usize::from(row) * usize::from(self.cols) + usize::from(at);
             self.cells[place] = (shown, style);
             at += 1;
@@ -165,7 +169,9 @@ impl Canvas {
         let cells = &self.cells[start..start + usize::from(self.cols)];
         let used = cells
             .iter()
-            .rposition(|&(character, style)| character != ' ' || style.bg != Shade::Plain || style.inverse)
+            .rposition(|&(character, style)| {
+                character != ' ' || style.bg != Shade::Plain || style.inverse
+            })
             .map_or(0, |last| last + 1);
         let mut sequences = String::new();
         let mut current = Style::PLAIN;

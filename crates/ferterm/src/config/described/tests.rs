@@ -51,7 +51,8 @@ fn every_key_of_the_layout_has_a_description_and_a_default() {
             .iter()
             .flat_map(|section| &section.settings)
             .find(|setting| &setting.path() == path);
-        let setting = has.unwrap_or_else(|| panic!("`{path}` is not described: the example has no line for it"));
+        let setting = has
+            .unwrap_or_else(|| panic!("`{path}` is not described: the example has no line for it"));
         assert!(!setting.about.is_empty(), "`{path}` has no description");
         assert!(
             setting.about.chars().next().is_some_and(char::is_uppercase),
@@ -59,8 +60,15 @@ fn every_key_of_the_layout_has_a_description_and_a_default() {
             setting.about
         );
     }
-    let described: usize = sections().iter().map(|section| section.settings.len()).sum();
-    assert_eq!(described, keys.len(), "a setting is described that the layout has not");
+    let described: usize = sections()
+        .iter()
+        .map(|section| section.settings.len())
+        .sum();
+    assert_eq!(
+        described,
+        keys.len(),
+        "a setting is described that the layout has not"
+    );
 }
 
 #[test]
@@ -84,11 +92,25 @@ fn the_colours_come_first_and_the_other_sections_in_the_order_of_the_example() {
     assert_eq!(
         tables,
         [
-            "colors", "font", "window", "scrollback", "bell", "cursor", "paste", "shell", "hints",
-            "recordings", "tabs", "mouse", "session"
+            "colors",
+            "font",
+            "window",
+            "scrollback",
+            "bell",
+            "cursor",
+            "paste",
+            "shell",
+            "hints",
+            "recordings",
+            "tabs",
+            "mouse",
+            "session"
         ]
     );
-    let titles: Vec<&str> = sections().iter().map(|section| section.title.as_str()).collect();
+    let titles: Vec<&str> = sections()
+        .iter()
+        .map(|section| section.title.as_str())
+        .collect();
     assert_eq!(titles[..3], ["Colours", "Font", "Window"]);
 }
 
@@ -111,19 +133,40 @@ fn a_key_has_the_default_that_the_line_of_the_example_gives() {
     assert_eq!(setting("window.columns").default, Literal::Integer(100));
     assert_eq!(setting("window.opacity").default, Literal::Number(1.0));
     assert_eq!(setting("bell.flash_taskbar").default, Literal::Flag(true));
-    assert_eq!(setting("bell.mode").default, Literal::Text("off".to_owned()));
+    assert_eq!(
+        setting("bell.mode").default,
+        Literal::Text("off".to_owned())
+    );
     assert_eq!(setting("shell.args").default, Literal::Texts(Vec::new()));
     assert_eq!(setting("font.family").default, Literal::Text(String::new()));
-    assert_eq!(setting("mouse.word_separators").default, Literal::Text(" ()[]{}'\"".to_owned()));
-    assert_eq!(setting("colors.scheme").default, Literal::Text("Tabby Default".to_owned()));
+    assert_eq!(
+        setting("mouse.word_separators").default,
+        Literal::Text(" ()[]{}'\"".to_owned())
+    );
+    assert_eq!(
+        setting("colors.scheme").default,
+        Literal::Text("Tabby Default".to_owned())
+    );
 }
 
 #[test]
 fn a_key_that_is_commented_out_in_the_example_has_its_default_all_the_same() {
-    assert_eq!(setting("colors.foreground").default, Literal::Text("#CACACA".to_owned()));
-    assert_eq!(setting("colors.accent").default, Literal::Text("#5DA9F6".to_owned()));
-    assert_eq!(setting("colors.ansi.black").default, Literal::Text("#000000".to_owned()));
-    assert_eq!(setting("colors.ansi.bright_white").default, Literal::Text("#FFFFFF".to_owned()));
+    assert_eq!(
+        setting("colors.foreground").default,
+        Literal::Text("#CACACA".to_owned())
+    );
+    assert_eq!(
+        setting("colors.accent").default,
+        Literal::Text("#5DA9F6".to_owned())
+    );
+    assert_eq!(
+        setting("colors.ansi.black").default,
+        Literal::Text("#000000".to_owned())
+    );
+    assert_eq!(
+        setting("colors.ansi.bright_white").default,
+        Literal::Text("#FFFFFF".to_owned())
+    );
     assert_eq!(
         setting("colors.foreground").about,
         "Text that asks for no colour of its own."
@@ -136,14 +179,22 @@ fn a_list_that_leads_into_an_indented_one_is_left_to_the_user_to_read_in_the_fil
     assert!(scheme.ends_with("the default is used."), "{scheme}");
     assert!(!scheme.contains("Dracula"), "{scheme}");
     let folder = &setting("recordings.directory").about;
-    assert!(folder.ends_with("which is made when the first recording is."), "{folder}");
+    assert!(
+        folder.ends_with("which is made when the first recording is."),
+        "{folder}"
+    );
     assert!(!folder.contains("APPDATA"), "{folder}");
 }
 
 #[test]
 fn a_key_with_no_comment_of_its_own_has_that_of_its_table() {
     let red = setting("colors.ansi.red");
-    assert!(red.about.starts_with("The sixteen colours that programs ask for by number"), "{}", red.about);
+    assert!(
+        red.about
+            .starts_with("The sixteen colours that programs ask for by number"),
+        "{}",
+        red.about
+    );
     assert_eq!(red.label, "ansi.red");
     assert_eq!(red.table, "colors.ansi");
     assert_eq!(red.kind, Kind::Color);
@@ -154,12 +205,18 @@ fn a_comment_of_several_paragraphs_keeps_them_apart() {
     let mode = &setting("bell.mode").about;
     let paragraphs: Vec<&str> = mode.split("\n\n").collect();
     assert_eq!(paragraphs.len(), 2, "{mode}");
-    assert!(paragraphs[1].starts_with("Whatever this says, a bell in a tab"), "{mode}");
+    assert!(
+        paragraphs[1].starts_with("Whatever this says, a bell in a tab"),
+        "{mode}"
+    );
 }
 
 #[test]
 fn what_a_key_takes_is_what_the_layout_says() {
-    assert_eq!(setting("window.dock").kind, Kind::Choice(&["none", "top", "bottom", "left", "right"]));
+    assert_eq!(
+        setting("window.dock").kind,
+        Kind::Choice(&["none", "top", "bottom", "left", "right"])
+    );
     assert_eq!(setting("window.columns").kind, Kind::Count(20..=1000));
     assert_eq!(setting("hints.alphabet").kind, Kind::Alphabet(2..=64));
     assert_eq!(setting("colors.scheme").kind, Kind::Scheme);
@@ -181,8 +238,15 @@ fn the_commented_keys_of_the_profiles_are_not_settings() {
         }
     }
     // `on_exit` is a key of the shell, and is its line, not the profile's.
-    assert_eq!(setting("shell.on_exit").default, Literal::Text("auto".to_owned()));
-    assert!(setting("shell.on_exit").about.starts_with("What becomes of a pane when its program has ended"));
+    assert_eq!(
+        setting("shell.on_exit").default,
+        Literal::Text("auto".to_owned())
+    );
+    assert!(
+        setting("shell.on_exit")
+            .about
+            .starts_with("What becomes of a pane when its program has ended")
+    );
 }
 
 // --- What is typed ---
@@ -219,14 +283,20 @@ fn what_is_typed_for_a_count_is_whole_and_held_to_the_limits() {
 
 #[test]
 fn what_is_typed_for_a_choice_is_one_of_its_words() {
-    assert_eq!(parses("bell.mode", "Audible"), Ok(Literal::Text("audible".to_owned())));
+    assert_eq!(
+        parses("bell.mode", "Audible"),
+        Ok(Literal::Text("audible".to_owned()))
+    );
     let said = parses("bell.mode", "loud").unwrap_err();
     assert_eq!(said, "expected one of \"off\", \"visual\" or \"audible\"");
 }
 
 #[test]
 fn what_is_typed_for_a_colour_is_a_colour_in_capitals() {
-    assert_eq!(parses("colors.cursor", "#aabbcc"), Ok(Literal::Text("#AABBCC".to_owned())));
+    assert_eq!(
+        parses("colors.cursor", "#aabbcc"),
+        Ok(Literal::Text("#AABBCC".to_owned()))
+    );
     for wrong in ["aabbcc", "#abc", "#gggggg", "red", ""] {
         assert_eq!(
             parses("colors.cursor", wrong),
@@ -240,20 +310,29 @@ fn what_is_typed_for_a_colour_is_a_colour_in_capitals() {
 fn what_is_typed_for_a_list_is_split_at_the_commas() {
     assert_eq!(
         parses("shell.args", "-NoLogo, -NoProfile ,, "),
-        Ok(Literal::Texts(vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()]))
+        Ok(Literal::Texts(vec![
+            "-NoLogo".to_owned(),
+            "-NoProfile".to_owned()
+        ]))
     );
     assert_eq!(parses("shell.args", "  "), Ok(Literal::Texts(Vec::new())));
 }
 
 #[test]
 fn what_is_typed_for_text_is_kept_as_it_is() {
-    assert_eq!(parses("font.family", " Cascadia Mono "), Ok(Literal::Text(" Cascadia Mono ".to_owned())));
+    assert_eq!(
+        parses("font.family", " Cascadia Mono "),
+        Ok(Literal::Text(" Cascadia Mono ".to_owned()))
+    );
     assert_eq!(parses("font.family", ""), Ok(Literal::Text(String::new())));
 }
 
 #[test]
 fn what_is_typed_for_the_alphabet_is_keys_that_are_all_different() {
-    assert_eq!(parses("hints.alphabet", "abcd"), Ok(Literal::Text("abcd".to_owned())));
+    assert_eq!(
+        parses("hints.alphabet", "abcd"),
+        Ok(Literal::Text("abcd".to_owned()))
+    );
     for wrong in ["a", "aab", "a b"] {
         assert!(parses("hints.alphabet", wrong).is_err(), "{wrong}");
     }
@@ -261,7 +340,10 @@ fn what_is_typed_for_the_alphabet_is_keys_that_are_all_different() {
 
 #[test]
 fn what_is_typed_for_a_scheme_is_the_name_of_one() {
-    assert_eq!(parses("colors.scheme", "dracula"), Ok(Literal::Text("Dracula".to_owned())));
+    assert_eq!(
+        parses("colors.scheme", "dracula"),
+        Ok(Literal::Text("Dracula".to_owned()))
+    );
     assert!(parses("colors.scheme", "Rainbow").is_err());
 }
 
@@ -294,7 +376,10 @@ fn a_value_of_each_kind_is_found() {
     is("window.opacity", Literal::Number(0.8));
     is("window.dock", Literal::Text("top".to_owned()));
     is("window.always_on_top", Literal::Flag(true));
-    is("shell.args", Literal::Texts(vec!["-a".to_owned(), "-b".to_owned()]));
+    is(
+        "shell.args",
+        Literal::Texts(vec!["-a".to_owned(), "-b".to_owned()]),
+    );
     is("colors.scheme", Literal::Text("Nord".to_owned()));
     is("colors.cursor", Literal::Text("#AABBCC".to_owned()));
     is("hints.alphabet", Literal::Text("xyz".to_owned()));
@@ -315,15 +400,31 @@ fn a_table_written_in_any_way_is_read() {
         assert_eq!(given(text, "cursor.shape"), want, "{text:?}");
     }
     let want = Some(Given::Valid(Literal::Text("#112233".to_owned())));
-    assert_eq!(given("[colors.ansi]\nred = \"#112233\"\n", "colors.ansi.red"), want);
-    assert_eq!(given("colors.ansi.red = \"#112233\"\n", "colors.ansi.red"), want);
-    assert_eq!(given("colors = { ansi = { red = \"#112233\" } }\n", "colors.ansi.red"), want);
+    assert_eq!(
+        given("[colors.ansi]\nred = \"#112233\"\n", "colors.ansi.red"),
+        want
+    );
+    assert_eq!(
+        given("colors.ansi.red = \"#112233\"\n", "colors.ansi.red"),
+        want
+    );
+    assert_eq!(
+        given(
+            "colors = { ansi = { red = \"#112233\" } }\n",
+            "colors.ansi.red"
+        ),
+        want
+    );
 }
 
 #[test]
 fn a_value_that_the_key_does_not_take_is_found_as_the_file_has_it() {
     let wrong = |text: &str, path: &str, shown: &str| {
-        assert_eq!(given(text, path), Some(Given::Invalid(shown.to_owned())), "{text:?}");
+        assert_eq!(
+            given(text, path),
+            Some(Given::Invalid(shown.to_owned())),
+            "{text:?}"
+        );
     };
     wrong("[font]\nsize = 100\n", "font.size", "100");
     wrong("[font]\nsize = \"big\"\n", "font.size", "\"big\"");
@@ -331,7 +432,11 @@ fn a_value_that_the_key_does_not_take_is_found_as_the_file_has_it() {
     wrong("[bell]\nmode = \"loud\"\n", "bell.mode", "\"loud\"");
     wrong("[bell]\nflash_taskbar = 1\n", "bell.flash_taskbar", "1");
     wrong("[colors]\ncursor = \"red\"\n", "colors.cursor", "\"red\"");
-    wrong("[colors]\nscheme = \"Rainbow\"\n", "colors.scheme", "\"Rainbow\"");
+    wrong(
+        "[colors]\nscheme = \"Rainbow\"\n",
+        "colors.scheme",
+        "\"Rainbow\"",
+    );
     wrong("[shell]\nargs = [1, 2]\n", "shell.args", "[1, 2]");
     wrong("[hints]\nalphabet = \"aa\"\n", "hints.alphabet", "\"aa\"");
 }

@@ -2,7 +2,8 @@
 //! mode, the command palette, the lists of recordings to play, of profiles
 //! to open a tab with, of colours for a tab and of what can be done to one,
 //! which are the palette with other entries, and the line that asks for the
-//! name of a tab, and the question that is answered yes or no.
+//! name of a tab, the question that is answered yes or no, and the form of a
+//! profile.
 //!
 //! Each is put up over the pane with the focus by a command, takes every
 //! key for itself while it is up, and is gone again after a few presses,
@@ -21,8 +22,9 @@
 //! from the palette is handed back to be run where every command is run,
 //! a recording chosen from the list of them is handed back to be played, a
 //! profile chosen from its list, or a connection typed in it, is handed back to
-//! be started in a tab, and a colour scheme chosen from its list is handed back
-//! to be kept.
+//! be started in a tab, a colour scheme chosen from its list is handed back
+//! to be kept, and a profile that was filled in is handed back to be written to
+//! the config file.
 //!
 //! Its parts, by what each one knows:
 //!
@@ -33,6 +35,8 @@
 //! - `asking`: a line of text to answer, and what the answer comes to.
 //! - `confirming`: a question that is answered yes with Enter and no with
 //!   Escape.
+//! - `filling`: a form of fields to fill in, of text, of choices and of
+//!   switches, and what the filled form comes to.
 //!
 //! What there is to pick, and which entries are listed for what is typed,
 //! is the knowledge of the models, `hints` and `palette`.
@@ -40,6 +44,7 @@
 mod asking;
 mod choosing;
 mod confirming;
+mod filling;
 mod hinting;
 
 use std::path::PathBuf;
@@ -49,10 +54,11 @@ use ferterm_core::{Key, Mods, Terminal};
 pub use self::asking::Asking;
 pub use self::choosing::Choosing;
 pub use self::confirming::Confirming;
+pub use self::filling::{Field, Fields, Filling, Submit};
 pub use self::hinting::Hinting;
 use super::frame::Overlay;
 use crate::command::Command;
-use crate::config::Scheme;
+use crate::config::{self, Scheme};
 use crate::profiles::{Profile, Run};
 use crate::render::Rgb;
 
@@ -138,4 +144,29 @@ pub enum Outcome {
     /// Take the modal down and then write the text of the focused pane to
     /// the file at this path, as the user typed it.
     SaveOutput(String),
+    /// Take the modal down and then put up the form of a profile that is
+    /// new: one that runs ssh.
+    NewProfile,
+    /// Take the modal down and then put up the form of this profile. If the
+    /// config file has a profile of its name, it is that profile that is
+    /// changed, and saving replaces it. Otherwise the profile is one that was
+    /// found, a shell or a serial port, and the form is of a new profile made
+    /// of it.
+    EditProfile(Box<Profile>),
+    /// Take the modal down and then put up the form of a new profile that
+    /// connects as this does, as it was typed in a list of profiles.
+    SaveConnection(Run),
+    /// Take the modal down and then ask whether to delete the profile of the
+    /// config file that has this name.
+    AskDeleteProfile(String),
+    /// Take the modal down and then have the profile of the config file that
+    /// has this name deleted: the user was asked and said yes.
+    DeleteProfile(String),
+    /// Take the modal down and then have this profile written to the config
+    /// file: in place of the profile of that name, which is the one that the
+    /// form was opened on, or after the others if there is none.
+    SaveProfile {
+        replacing: Option<String>,
+        profile: Box<config::Profile>,
+    },
 }

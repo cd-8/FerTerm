@@ -51,6 +51,11 @@ const SHELL_PROGRAM: &str = "shell.program";
 const SHELL_PROFILE: &str = "shell.profile";
 const GLOBAL_HOTKEY: &str = "window.global_hotkey";
 
+/// What is said of a profile that is to be written or deleted where there is
+/// no config file to do it in.
+const NO_FILE_FOR_PROFILES: &str =
+    "this platform has no place for a config file, so no profile can be saved or deleted";
+
 /// How far the first pane has fallen back: which of the places that a
 /// profile can come from it was last started with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -822,6 +827,46 @@ impl Setup {
             .map_err(|problem| format!("{problem}; {unsaved}"))
     }
 
+    /// Writes `profile` into the config file as a `[[profiles]]` table: in
+    /// the place of the profile called `replacing`, if one is, and after the
+    /// others if not. The rest of the file stays as it is. What the settings
+    /// and the catalog make of it is for [`Setup::reload`] to find out, as it
+    /// is after any other change of the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no place for a config
+    /// file, or the profile cannot be written: the file cannot be read or
+    /// written, is not TOML that can be changed with certainty, has no
+    /// profile called `replacing` or has another with the name of this one,
+    /// or the profile would not be read back as it is.
+    pub fn save_profile(
+        &self,
+        replacing: Option<&str>,
+        profile: &config::Profile,
+    ) -> Result<(), String> {
+        let Some(file) = self.file() else {
+            return Err(NO_FILE_FOR_PROFILES.to_owned());
+        };
+        config::write_profile(file, replacing, profile)
+    }
+
+    /// Takes the profile called `name` out of the config file, and the rest
+    /// of the file stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no place for a config
+    /// file, or the profile cannot be taken out: the file cannot be read or
+    /// written, is not TOML that can be changed with certainty, or has no
+    /// such profile.
+    pub fn delete_profile(&self, name: &str) -> Result<(), String> {
+        let Some(file) = self.file() else {
+            return Err(NO_FILE_FOR_PROFILES.to_owned());
+        };
+        config::delete_profile(file, name)
+    }
+
     /// Puts the setting that the page of settings asked for in the config
     /// file, or takes it out, as [`config::write_setting`] does: the rest of
     /// the file stays as it is. A file that is not there is made.
@@ -989,7 +1034,10 @@ fn own_profiles(
 
 /// What `wanted` says as a profile that can be started. The error says, for
 /// the user, why not.
-fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<Profile, String> {
+pub(super) fn profile_from(
+    wanted: &config::Profile,
+    on_exit: profiles::OnExit,
+) -> Result<Profile, String> {
     let run = match wanted.kind {
         config::Kind::Program => {
             let program = wanted.program.as_deref().unwrap_or_default();
@@ -1028,6 +1076,7 @@ fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<P
     };
     Ok(Profile {
         name: wanted.name.clone(),
+        group: wanted.group.clone(),
         run,
         directory: wanted.directory.as_ref().map(PathBuf::from),
         env: wanted
@@ -1754,6 +1803,89 @@ mod tests {
         let _ = fs::remove_dir_all(&folder);
     }
 
+    fn change(table: &str, key: &str, to: Option<config::Literal>) -> SettingChange {
+        SettingChange {
+            table: table.to_owned(),
+            key: key.to_owned(),
+            to,
+        }
+    }
+
+    #[test]
+    fn a_setting_of_the_page_is_written_into_the_file_and_taken_out_again() {
+        let file = TempFile::holding("page-setting", "# mine\n[font]\nsize = 15\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let setup = Setup::read(args, no_default);
+        let size = Some(config::Literal::Integer(18));
+        setup.write_setting(&change("font", "size", size)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "# mine\n[font]\nsize = 18\n"
+        );
+        setup.write_setting(&change("font", "size", None)).unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), "# mine\n[font]\n");
+    }
+
+    #[test]
+    fn a_setting_of_the_page_makes_the_file_and_its_folder_when_there_is_none() {
+        let file = TempFile::missing("page-setting-made");
+        let folder = file.0.with_extension("");
+        let place = folder.join("ferterm").join("config.toml");
+        let setup = Setup::read(Args::default(), || Some(place.clone()));
+        let flag = Some(config::Literal::Flag(true));
+        setup
+            .write_setting(&change("window", "always_on_top", flag))
+            .unwrap();
+        let written = fs::read_to_string(&place).unwrap();
+        assert_eq!(written.trim(), "[window]\nalways_on_top = true");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_setting_of_the_page_is_refused_where_there_is_no_file_and_where_the_file_is_not_toml() {
+        let said = without_a_file()
+            .write_setting(&change("font", "size", None))
+            .unwrap_err();
+        assert!(said.contains("no place for a config file"), "{said}");
+
+        let file = TempFile::holding("page-setting-broken", "[font\nsize = 1\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let setup = Setup::read(args, no_default);
+        let size = Some(config::Literal::Integer(2));
+        assert!(setup.write_setting(&change("font", "size", size)).is_err());
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), "[font\nsize = 1\n");
+    }
+
+    #[test]
+    fn the_page_is_given_the_place_and_the_text_of_the_file() {
+        let (place, text) = without_a_file().settings_file();
+        assert_eq!((place, text), (None, Ok(None)));
+
+        let file = TempFile::holding("page-file", "[font]\nsize = 15\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let (place, text) = Setup::read(args, no_default).settings_file();
+        assert_eq!(place, Some(file.0.display().to_string()));
+        assert_eq!(text, Ok(Some("[font]\nsize = 15\n".to_owned())));
+
+        let missing = TempFile::missing("page-file-missing");
+        let args = Args {
+            config: Some(missing.0.clone()),
+            ..Args::default()
+        };
+        let (place, text) = Setup::read(args, no_default).settings_file();
+        assert_eq!(place, Some(missing.0.display().to_string()));
+        assert_eq!(text, Ok(None));
+    }
+
     #[test]
     fn a_scheme_that_cannot_be_written_is_still_in_use_and_the_user_is_told() {
         // No place for a file.
@@ -1774,6 +1906,112 @@ mod tests {
         let said = setup.keep_scheme(nord).unwrap_err();
         assert!(said.contains("in use until the program ends"), "{said}");
         assert!(std::ptr::eq(setup.scheme(), nord));
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "[colors\nscheme = 1\n"
+        );
+    }
+
+    /// A profile of the file that runs `program`, as a form makes it.
+    fn made(name: &str, program: &str) -> config::Profile {
+        config::Profile {
+            name: name.to_owned(),
+            program: Some(program.to_owned()),
+            ..config::Profile::default()
+        }
+    }
+
+    #[test]
+    fn a_profile_that_is_saved_is_in_the_file_and_in_the_catalog_once_the_file_is_read_again() {
+        let before = "# my settings\n[font]\nsize = 20\n";
+        let (mut setup, file) = with_file("saved-profile", before);
+        setup.save_profile(None, &made("Work", "nu.exe")).unwrap();
+        let written = fs::read_to_string(&file.0).unwrap();
+        assert!(written.starts_with(before), "{written}");
+        assert!(written.contains("[[profiles]]"), "{written}");
+        assert!(written.contains("name = \"Work\""), "{written}");
+
+        // The profile is not in the catalog until the file is read again.
+        let changes = setup.reload();
+        assert!(changes.shell);
+        let catalog = setup.catalog();
+        let names: Vec<String> = catalog.list_own().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Work"]);
+        assert_eq!(told(&setup), [] as [&str; 0]);
+        // What the file holds that was not changed is as it was.
+        assert_eq!(setup.font_px(), 20.0);
+        // And one that was written is one that the watcher saying so finds
+        // nothing new in.
+        assert!(!setup.reload().shell);
+    }
+
+    #[test]
+    fn a_profile_that_is_saved_in_place_of_another_has_its_place_and_one_that_is_deleted_is_gone() {
+        let text = format!("{}{}", table("Work", "nu.exe"), table("Home", "zsh.exe"));
+        let (mut setup, file) = with_file("replaced-profile", &text);
+        setup
+            .save_profile(Some("work"), &made("Office", "nu.exe"))
+            .unwrap();
+        assert!(setup.reload().shell);
+        let catalog = setup.catalog();
+        let names: Vec<String> = catalog.list_own().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Office", "Home"]);
+
+        setup.delete_profile("OFFICE").unwrap();
+        assert!(setup.reload().shell);
+        let catalog = setup.catalog();
+        let names: Vec<String> = catalog.list_own().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Home"]);
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            table("Home", "zsh.exe")
+        );
+    }
+
+    #[test]
+    fn a_profile_is_saved_in_a_file_that_is_not_there_yet() {
+        let file = TempFile::missing("saved-profile-made");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let setup = Setup::read(args, no_default);
+        setup.save_profile(None, &made("Work", "nu.exe")).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "[[profiles]]\nname = \"Work\"\nprogram = \"nu.exe\"\n"
+        );
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_written_or_deleted_says_why_and_the_file_is_left_as_it_is() {
+        // No place for a file.
+        let setup = without_a_file();
+        let said = setup
+            .save_profile(None, &made("Work", "nu.exe"))
+            .unwrap_err();
+        assert!(said.contains("no place for a config file"), "{said}");
+        let said = setup.delete_profile("Work").unwrap_err();
+        assert!(said.contains("no place for a config file"), "{said}");
+
+        // A name that the file has already, a profile that is not there to
+        // replace or delete, and one the file would not read back.
+        let text = table("Work", "nu.exe");
+        let (setup, file) = with_file("refused-profile", &text);
+        assert!(setup.save_profile(None, &made("work", "x.exe")).is_err());
+        assert!(
+            setup
+                .save_profile(Some("Nobody"), &made("A", "x.exe"))
+                .is_err()
+        );
+        assert!(setup.delete_profile("Nobody").is_err());
+        assert!(setup.save_profile(None, &made("No program", "")).is_err());
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), text);
+
+        // A file that is not TOML.
+        let (setup, file) = with_file("broken-profile-file", "[colors\nscheme = 1\n");
+        assert!(setup.save_profile(None, &made("Work", "nu.exe")).is_err());
+        assert!(setup.delete_profile("Work").is_err());
         assert_eq!(
             fs::read_to_string(&file.0).unwrap(),
             "[colors\nscheme = 1\n"

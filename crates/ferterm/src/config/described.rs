@@ -166,7 +166,10 @@ impl Setting {
             },
             Kind::Text => Ok(Literal::Text(typed.to_owned())),
             Kind::Texts => {
-                let items = typed.split(',').map(str::trim).filter(|item| !item.is_empty());
+                let items = typed
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty());
                 Ok(Literal::Texts(items.map(str::to_owned).collect()))
             }
             Kind::Alphabet(limits) => {
@@ -192,19 +195,21 @@ impl Setting {
     fn read(&self, value: &Value) -> Option<Literal> {
         match (&self.kind, value) {
             (Kind::Flag, Value::Bool(flag)) => Some(Literal::Flag(*flag)),
-            (Kind::Choice(words), Value::Text(word)) => {
-                words.contains(&word.as_str()).then(|| Literal::Text(word.clone()))
-            }
+            (Kind::Choice(words), Value::Text(word)) => words
+                .contains(&word.as_str())
+                .then(|| Literal::Text(word.clone())),
             (Kind::Count(limits), Value::Integer(count)) => {
                 limits.contains(count).then_some(Literal::Integer(*count))
             }
             (Kind::Number(limits), Value::Integer(whole)) => {
                 let number = *whole as f64;
-                limits.contains(&(number as f32)).then_some(Literal::Number(number))
+                limits
+                    .contains(&(number as f32))
+                    .then_some(Literal::Number(number))
             }
-            (Kind::Number(limits), Value::Number(number)) => {
-                limits.contains(&(*number as f32)).then_some(Literal::Number(*number))
-            }
+            (Kind::Number(limits), Value::Number(number)) => limits
+                .contains(&(*number as f32))
+                .then_some(Literal::Number(*number)),
             (Kind::Text, Value::Text(text)) => Some(Literal::Text(text.clone())),
             (Kind::Texts, Value::List(items)) => {
                 let texts = items.iter().map(|item| match &item.value {
@@ -235,9 +240,17 @@ impl Setting {
 pub fn given_in(text: &str) -> Result<Vec<Vec<Option<Given>>>, String> {
     let root = on_a_big_stack(|| {
         let root = document::parse(text).map_err(|error| {
-            format!("the file is not valid TOML ({}): put that right first", error.message)
+            format!(
+                "the file is not valid TOML ({}): put that right first",
+                error.message
+            )
         })?;
-        Ok::<_, String>(sections().iter().map(|section| given_of(section, text, &root)).collect())
+        Ok::<_, String>(
+            sections()
+                .iter()
+                .map(|section| given_of(section, text, &root))
+                .collect(),
+        )
     })??;
     Ok(root)
 }
@@ -378,12 +391,18 @@ fn collect(
             continue;
         };
         let about = comment_above(lines, at, &names);
-        let about = if about.is_empty() { table_about.clone() } else { about };
-        let below = path.strip_prefix(section).and_then(|rest| rest.strip_prefix('.'));
+        let about = if about.is_empty() {
+            table_about.clone()
+        } else {
+            about
+        };
+        let below = path
+            .strip_prefix(section)
+            .and_then(|rest| rest.strip_prefix('.'));
         let label = below.map_or_else(|| (*key).to_owned(), |rest| format!("{rest}.{key}"));
         let mut setting = Setting {
             table: path.to_owned(),
-            key: *key,
+            key,
             label,
             kind,
             about: paragraphs(&about),
@@ -415,7 +434,10 @@ fn range_of(lines: &[&str], path: &str) -> (usize, usize) {
         return (0, 0);
     };
     let is_end = |line: &&str| line.starts_with('[') || line.starts_with("# [[");
-    let length = lines[header + 1..].iter().take_while(|line| !is_end(line)).count();
+    let length = lines[header + 1..]
+        .iter()
+        .take_while(|line| !is_end(line))
+        .count();
     (header + 1, header + 1 + length)
 }
 

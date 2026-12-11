@@ -20,7 +20,7 @@ use ferterm_core::{Size, Terminal};
 
 use super::canvas::{Canvas, Shade, Style};
 use super::text::{cut, rgb, shown, wrap};
-use super::{Edit, Filter, Focus, Origin, Row, SettingsPage, Tone, View};
+use super::{Action, Edit, Filter, Focus, Origin, Row, SettingsPage, Tone, View};
 use crate::config::described::Kind;
 use crate::config::{Literal, Scheme};
 
@@ -155,7 +155,9 @@ impl SettingsPage {
         }
         if cursor != self.cursor_shown || !self.drawn {
             match cursor {
-                Some((col, row)) => out.push_str(&format!("\x1b[{};{}H\x1b[?25h", row + 1, col + 1)),
+                Some((col, row)) => {
+                    out.push_str(&format!("\x1b[{};{}H\x1b[?25h", row + 1, col + 1))
+                }
                 None => out.push_str("\x1b[?25l"),
             }
             self.cursor_shown = cursor;
@@ -252,7 +254,11 @@ impl SettingsPage {
 
     fn paint_sections(&self, canvas: &mut Canvas, layout: &Layout) {
         let body = usize::from(layout.body);
-        let first = if self.part < body { 0 } else { self.part + 1 - body };
+        let first = if self.part < body {
+            0
+        } else {
+            self.part + 1 - body
+        };
         let searching = !self.filter.words().trim().is_empty();
         for line in 0..body {
             let part = first + line;
@@ -330,7 +336,11 @@ impl SettingsPage {
         let searching = !self.filter.words().trim().is_empty();
         let mut lines: Vec<Vec<Seg>> = Vec::new();
         for (note, tone) in &view.notes {
-            let style = if *tone == Tone::Bad { bad() } else { Style::dim() };
+            let style = if *tone == Tone::Bad {
+                bad()
+            } else {
+                Style::dim()
+            };
             for line in wrap(note, width) {
                 lines.push(vec![(line, style)]);
             }
@@ -401,7 +411,11 @@ impl SettingsPage {
             ("\u{258e} ".to_owned(), Style::dim())
         };
         let name = pad(&self.name_of(row, searching), name_width);
-        let name_style = if selected { Style::bold() } else { Style::PLAIN };
+        let name_style = if selected {
+            Style::bold()
+        } else {
+            Style::PLAIN
+        };
         let room = width.saturating_sub(2);
         let plain = |lines: Vec<Vec<Seg>>| Built {
             lines,
@@ -438,17 +452,26 @@ impl SettingsPage {
                 plain(vec![line, about])
             }
             Row::Profile(at) => {
-                let runs = cut(&self.outside.profiles[at].runs, room.saturating_sub(name_width));
+                let runs = cut(
+                    &self.outside.profiles[at].runs,
+                    room.saturating_sub(name_width),
+                );
                 plain(vec![vec![marker, (name, name_style), (runs, Style::dim())]])
             }
             Row::Action(action) => {
                 let label = format!("[ {} ]", action.label());
                 let line = vec![marker, (cut(&label, room), name_style)];
-                let place = match &self.outside.file {
-                    Some(file) => file.clone(),
-                    None => "This platform has no place for a config file.".to_owned(),
+                let place = match (action, &self.outside.file) {
+                    (Action::OpenFile, Some(file)) => file.clone(),
+                    (Action::OpenFile, None) => {
+                        "This platform has no place for a config file.".to_owned()
+                    }
+                    (action, _) => action.command().description().to_owned(),
                 };
-                let about = vec![("  ".to_owned(), Style::PLAIN), (cut(&place, room), Style::dim())];
+                let about = vec![
+                    ("  ".to_owned(), Style::PLAIN),
+                    (cut(&place, room), Style::dim()),
+                ];
                 plain(vec![line, about])
             }
         }
@@ -468,7 +491,11 @@ impl SettingsPage {
     ) -> Built {
         let setting = self.setting(section, at);
         let (value, origin) = self.value_of(section, at);
-        let name_style = if selected { Style::bold() } else { Style::PLAIN };
+        let name_style = if selected {
+            Style::bold()
+        } else {
+            Style::PLAIN
+        };
         let value_style = match origin {
             Origin::Default => Style::dim(),
             Origin::File => Style::PLAIN,
@@ -514,7 +541,12 @@ impl SettingsPage {
         }
         let mut lines = vec![line];
         let about = wrap(&setting.about, width.saturating_sub(2));
-        let dim = |text: &str| vec![("  ".to_owned(), Style::PLAIN), (text.to_owned(), Style::dim())];
+        let dim = |text: &str| {
+            vec![
+                ("  ".to_owned(), Style::PLAIN),
+                (text.to_owned(), Style::dim()),
+            ]
+        };
         if selected {
             lines.extend(about.iter().map(|text| dim(text)));
             let takes = format!(
@@ -523,10 +555,18 @@ impl SettingsPage {
                 shown(&setting.kind, &setting.default)
             );
             lines.push(Vec::new());
-            lines.extend(wrap(&takes, width.saturating_sub(2)).iter().map(|text| dim(text)));
+            lines.extend(
+                wrap(&takes, width.saturating_sub(2))
+                    .iter()
+                    .map(|text| dim(text)),
+            );
         } else if let Some(first) = about.first() {
             let more = about.len() > 1;
-            let text = if more { format!("{first} \u{2026}") } else { first.clone() };
+            let text = if more {
+                format!("{first} \u{2026}")
+            } else {
+                first.clone()
+            };
             lines.push(dim(&cut(&text, width.saturating_sub(2))));
         }
         Built {

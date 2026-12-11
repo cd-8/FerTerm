@@ -7,12 +7,12 @@
 
 use ferterm_core::{Key, Mods};
 
-use super::draw::Layout;
-use super::{SettingChange, Filter, Focus, Request, Row, SettingsPage, Status};
-use crate::config::described::Kind;
-use crate::config::Literal;
-use super::text::{shown, typed};
 use super::Edit;
+use super::draw::Layout;
+use super::text::{shown, typed};
+use super::{Filter, Focus, Request, Row, SettingChange, SettingsPage, Status};
+use crate::config::Literal;
+use crate::config::described::Kind;
 
 impl SettingsPage {
     /// Takes a key press that no binding took.
@@ -81,7 +81,10 @@ impl SettingsPage {
             return;
         }
         let rows = self.view().rows.len();
-        self.selected = self.selected.saturating_add_signed(by).min(rows.saturating_sub(1));
+        self.selected = self
+            .selected
+            .saturating_add_signed(by)
+            .min(rows.saturating_sub(1));
         self.show_selected();
     }
 
@@ -185,9 +188,9 @@ impl SettingsPage {
     /// Moves the selection to the colour scheme that is in use.
     fn go_to_scheme(&mut self) {
         let rows = self.view().rows;
-        let in_use = rows
-            .iter()
-            .position(|row| matches!(row, Row::Scheme(scheme) if std::ptr::eq(*scheme, self.outside.scheme)));
+        let in_use = rows.iter().position(
+            |row| matches!(row, Row::Scheme(scheme) if std::ptr::eq(*scheme, self.outside.scheme)),
+        );
         if let Some(at) = in_use {
             self.selected = at;
             self.show_selected();
@@ -413,7 +416,11 @@ impl SettingsPage {
             let line = here.first.saturating_sub(body);
             content.spans.iter().rposition(|span| span.first <= line)
         };
-        let fallback = if down { content.spans.len().saturating_sub(1) } else { 0 };
+        let fallback = if down {
+            content.spans.len().saturating_sub(1)
+        } else {
+            0
+        };
         self.selected = at.unwrap_or(fallback);
         self.show_selected();
     }

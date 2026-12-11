@@ -387,7 +387,11 @@ impl Pane {
         let directory = self.working_directory();
         let directory = directory.or_else(|| profile.directory.clone());
         let Kind::Live(live) = &mut self.kind else {
-            let what = if self.is_page() { "shows the settings" } else { "plays a recording" };
+            let what = if self.is_page() {
+                "shows the settings"
+            } else {
+                "plays a recording"
+            };
             return Err(format!("this pane {what}, which has no program to change"));
         };
         let start = Start::of(profile, directory.as_deref());
@@ -1649,6 +1653,81 @@ pub(super) mod tests {
         assert!(!pane.has_ended());
         pane.send_key(Key::Char('q'), Mods::empty());
         assert!(pane.has_ended());
+        close(pane);
+    }
+
+    // The pane that shows the settings.
+
+    #[test]
+    fn a_pane_of_the_settings_shows_them_in_its_cells_and_is_called_so() {
+        let mut pane = Pane::page(PaneId(3), Size::new(80, 24));
+        assert!(pane.is_page());
+        assert_eq!(title(&pane), "Settings");
+        assert!(pane.take_changed());
+        assert!(!pane.take_changed());
+        assert_eq!(pane.terminal().size(), Size::new(80, 24));
+        assert!(screen(&pane).contains("Settings"), "{}", screen(&pane));
+        // It is made to fit the cells it is given.
+        pane.resize(Size::new(40, 12));
+        assert_eq!(pane.terminal().size(), Size::new(40, 12));
+        assert!(pane.take_changed());
+        // Nothing is waited for: no reader, no timer, no news.
+        assert_eq!(pane.due(), None);
+        assert!(!pane.pump(Duration::from_millis(1)));
+        let mut news = Vec::new();
+        pane.take_news(&mut news);
+        assert_eq!(news, [] as [String; 0]);
+        close(pane);
+    }
+
+    #[test]
+    fn what_a_pane_of_the_settings_is_not_is_said_where_it_is_asked() {
+        let mut pane = Pane::page(PaneId(3), Size::new(80, 24));
+        assert!(!pane.takes_text());
+        assert!(!pane.is_recorded());
+        assert_eq!(pane.working_directory(), None);
+        let said = pane.restart().unwrap_err();
+        assert!(said.contains("no program"), "{said}");
+        let said = pane
+            .switch_to(&Profile::program("cmd.exe", Vec::new()))
+            .unwrap_err();
+        assert!(said.contains("shows the settings"), "{said}");
+        let said = pane.record(&Recordings::new(None)).unwrap_err();
+        assert!(said.contains("shows the settings"), "{said}");
+        assert!(pane.page_preview().is_none());
+        close(pane);
+    }
+
+    #[test]
+    fn keys_text_and_the_wheel_given_to_the_pane_of_the_settings_change_what_it_shows() {
+        let mut pane = Pane::page(PaneId(3), Size::new(80, 24));
+        pane.take_changed();
+        let before = screen(&pane);
+        pane.send_key(Key::Char('j'), Mods::empty());
+        assert!(pane.take_changed());
+        assert_ne!(screen(&pane), before);
+        // What is pasted goes to the line that is being typed, and there is
+        // none, so it changes nothing.
+        pane.take_changed();
+        pane.paste("hello");
+        pane.scroll(3);
+        pane.scroll_to_bottom();
+        // The page is not the shell's: nothing was written to a program.
+        assert!(!pane.has_ended());
+        pane.send_key(Key::Char('q'), Mods::empty());
+        assert!(pane.has_ended());
+        close(pane);
+    }
+
+    #[test]
+    fn a_pane_of_the_settings_is_changed_through_its_page_and_only_it() {
+        let mut pane = Pane::page(PaneId(3), Size::new(80, 24));
+        pane.take_changed();
+        let rows = pane.edit_page(|page| page.take_requests().len());
+        assert_eq!(rows, Some(0));
+        let (mut live, _wakes) = spawn(&shell("cmd.exe", &[]));
+        assert!(live.edit_page(|page| page.is_done()).is_none());
+        close(live);
         close(pane);
     }
 }

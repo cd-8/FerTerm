@@ -197,19 +197,30 @@ enum Row {
 /// What a row that is no setting does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    /// Open the config file in an editor.
     OpenFile,
+    /// The three that the profile form is made for.
+    NewProfile,
+    EditProfile,
+    DeleteProfile,
 }
 
 impl Action {
     fn label(self) -> &'static str {
         match self {
             Action::OpenFile => "Open the config file in an editor",
+            Action::NewProfile => "Make a new profile",
+            Action::EditProfile => "Change a profile",
+            Action::DeleteProfile => "Delete a profile",
         }
     }
 
     fn command(self) -> Command {
         match self {
             Action::OpenFile => Command::OpenConfigFile,
+            Action::NewProfile => Command::NewProfile,
+            Action::EditProfile => Command::EditProfile,
+            Action::DeleteProfile => Command::DeleteProfile,
         }
     }
 }
@@ -418,7 +429,8 @@ impl SettingsPage {
         if self.part < sections.len() {
             let section = &sections[self.part];
             if !section.about.is_empty() {
-                view.notes.push((text::first_sentence(&section.about), Tone::Plain));
+                view.notes
+                    .push((text::first_sentence(&section.about), Tone::Plain));
             }
             for (at, setting) in section.settings.iter().enumerate() {
                 view.rows.push(Row::Setting {
@@ -441,10 +453,17 @@ impl SettingsPage {
             }
         } else {
             let file = "A profile is a [[profiles]] table of the config file, which says what \
-                        a tab runs: a program, or a connection."
+                        a tab runs: a program, or a connection. A form makes, changes and \
+                        deletes them there."
                 .to_owned();
             view.notes.push((file, Tone::Plain));
-            view.rows.push(Row::Action(Action::OpenFile));
+            let actions = [
+                Action::NewProfile,
+                Action::EditProfile,
+                Action::DeleteProfile,
+                Action::OpenFile,
+            ];
+            view.rows.extend(actions.map(Row::Action));
             view.rows
                 .extend((0..self.outside.profiles.len()).map(Row::Profile));
         }

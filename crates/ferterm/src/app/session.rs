@@ -24,6 +24,9 @@
 //! - `extras`: what the commands do that make use of the text of a pane:
 //!   select all of it, save it to a file, copy the directory the pane is
 //!   in, forget the scrollback.
+//! - `profile_changes`: the forms and lists that make, change and delete
+//!   profiles, and what was asked of the config file, which is for the
+//!   caller to write.
 //! - `recording`: what the commands that record a pane and play a recording
 //!   do, and what a tab shows of a recording.
 //! - `remembering`: that the tabs are opened again at the next start, with
@@ -102,6 +105,7 @@ mod extras;
 mod mouse;
 mod page;
 mod paste;
+mod profile_changes;
 mod profiles;
 mod recording;
 mod remembering;
@@ -117,6 +121,7 @@ use std::time::{Duration, Instant};
 use ferterm_core::{Key, Mods, ProgressState, Size, Terminal};
 
 use self::mouse::Mouse;
+pub use self::profile_changes::ProfileChange;
 use super::area::Area;
 use super::earlier;
 use super::frame::{CursorLook, Overlay, PaneView, Patches};
@@ -220,6 +225,9 @@ pub struct Session {
     /// the one the user has chosen from that list and not yet been taken.
     scheme: &'static Scheme,
     kept_scheme: Option<&'static Scheme>,
+    /// What the user asked of the profiles of the config file and has not
+    /// had written yet.
+    profile_changes: Vec<ProfileChange>,
     /// What commands have asked of the window and not been taken yet.
     window_requests: Vec<WindowRequest>,
     /// The settings that the page asked to put in the config file and have
@@ -283,6 +291,7 @@ impl Session {
             usual_font_px: font_px,
             scheme: schemes::DEFAULT,
             kept_scheme: None,
+            profile_changes: Vec::new(),
             window_requests: Vec::new(),
             setting_changes: Vec::new(),
             settings_wanted: false,
@@ -549,6 +558,10 @@ impl Session {
             Command::ExplodeTab => self.change(|tabs, _| tabs.explode_tab()),
             Command::CombineTabs => self.change(|tabs, _| tabs.combine_tabs()),
             Command::SwitchProfile => self.choose_switch_profile(),
+            Command::NewProfile => self.new_profile(),
+            Command::EditProfile => self.choose_profile_to_edit(),
+            Command::DeleteProfile => self.choose_profile_to_delete(),
+            Command::SaveProfile => self.save_pane_profile(),
             Command::ToggleBroadcastAll => self.broadcast_all = !self.broadcast_all,
             Command::ReopenClosedTab => self.reopen_closed_tab(),
 
@@ -1256,6 +1269,30 @@ impl Session {
                 self.modal = None;
                 self.send_paste(&text);
             }
+            modal::Outcome::NewProfile => {
+                self.modal = None;
+                self.new_profile();
+            }
+            modal::Outcome::EditProfile(profile) => {
+                self.modal = None;
+                self.edit_profile(&profile);
+            }
+            modal::Outcome::SaveConnection(run) => {
+                self.modal = None;
+                self.save_connection(run);
+            }
+            modal::Outcome::AskDeleteProfile(name) => {
+                self.modal = None;
+                self.ask_to_delete_profile(name);
+            }
+            modal::Outcome::DeleteProfile(name) => {
+                self.modal = None;
+                self.delete_profile(name);
+            }
+            modal::Outcome::SaveProfile { replacing, profile } => {
+                self.modal = None;
+                self.save_profile(replacing, profile);
+            }
         }
         // Whatever it was, the modal may show something else now.
         self.overlay_stale = true;
@@ -1364,9 +1401,11 @@ mod tests {
     mod extras;
     mod modal;
     mod mouse;
+    mod page;
     mod panes;
     mod paste;
     mod playing;
+    mod profile_changes;
     mod profiles;
     mod recording;
     mod remembering;
