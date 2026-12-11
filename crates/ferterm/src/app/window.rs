@@ -62,7 +62,7 @@ use self::pointer::{Action, Pointer};
 use super::area::Area;
 use super::frame::{Edge, Frame, PaneView, Pixels, Rect, Target};
 use super::mouse::{Event, Place, PointerShape};
-use super::strip::TabLook;
+use super::strip::{Position, TabLook};
 use crate::render::{Fonts, Theme};
 use crate::state;
 
@@ -88,8 +88,9 @@ const SETTLE: Duration = Duration::from_millis(500);
 const LINES_PER_NOTCH: f64 = 3.0;
 
 /// What the window is asked to be, by the settings: where it is put, whether
-/// it is kept above the others, and how much of it shows. The default is a
-/// window that is none of those.
+/// it is kept above the others, how much of it shows, and which edge its tab
+/// bar is along. The default is a window that is none of the first three,
+/// with its tab bar along the top.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     /// The side of the screen that the window is put against, each time it
@@ -102,6 +103,8 @@ pub struct Options {
     /// How much of the window shows, from 0 to 1. At 1 the window is a
     /// solid one, and as it was before there was such a thing.
     pub opacity: f32,
+    /// The edge of the window that the tab bar is along.
+    pub tab_position: Position,
 }
 
 impl Default for Options {
@@ -110,6 +113,7 @@ impl Default for Options {
             dock: None,
             always_on_top: false,
             opacity: 1.0,
+            tab_position: Position::default(),
         }
     }
 }
@@ -229,6 +233,8 @@ impl View {
         let scale = window.scale_factor();
         let mut frame = Frame::new(fonts, font_px, theme, scale)
             .map_err(|error| format!("cannot draw with the font: {error}"))?;
+        // Before the window is sized for the grid, which the bars are part of.
+        frame.set_tab_position(options.tab_position);
 
         let (width, height) = frame.size_of(grid);
         let docked = options
@@ -504,11 +510,16 @@ impl View {
     }
 
     /// Changes what the window is asked to be besides its size, as far as
-    /// it can be changed while it is there: how much of it shows and
-    /// whether it is above the others at once. Whether it is docked, and
-    /// to which side and with how much of the screen, is looked at the next
-    /// time the window is brought back by [`View::reveal`], which is where
-    /// it is put. The window is not moved now.
+    /// it can be changed while it is there: how much of it shows, whether
+    /// it is above the others, and which edge its tab bar is along, all at
+    /// once. Whether it is docked, and to which side and with how much of
+    /// the screen, is looked at the next time the window is brought back by
+    /// [`View::reveal`], which is where it is put. The window is not moved
+    /// now.
+    ///
+    /// A new place for the tab bar changes the grid of cells that fits the
+    /// window, so the panes are to be given [`View::grid_size`] after this,
+    /// as after the window is resized.
     ///
     /// A window that the user has put above the others or let others cover
     /// with `toggle_always_on_top` is left as it is until the setting
@@ -530,6 +541,11 @@ impl View {
         }
         if options.opacity != before.opacity {
             opacity::change(self.window(), options.opacity);
+        }
+        if options.tab_position != before.tab_position {
+            self.frame.set_tab_position(options.tab_position);
+            // What is under the pointer is something else now.
+            let _ = self.follow_pointer();
         }
         self.keep_opacity();
     }
@@ -745,11 +761,13 @@ impl View {
     }
 
     /// Sets the window's title: the one the system knows it by, which is
-    /// what the taskbar shows. The strip does not show it.
+    /// what the taskbar shows. The strip shows it too where its tab bar is
+    /// not along the top, in the slim bar that has the window buttons.
     pub fn set_title(&mut self, title: &str) {
         if title != self.title {
             self.window().set_title(title);
             self.title = title.to_owned();
+            self.frame.set_window_title(title);
         }
     }
 
@@ -937,7 +955,7 @@ impl View {
         self.pointer.moved(target);
         let frame = &self.frame;
         let dragged = at.and_then(|at| {
-            let across = |tab| frame.across_tab(tab, at.x);
+            let across = |tab| frame.across_tab(tab, at.x, at.y);
             self.pointer.drag(across)
         });
         self.frame.mark_button(self.pointer.marked());

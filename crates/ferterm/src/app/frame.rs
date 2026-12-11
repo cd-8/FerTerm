@@ -1,5 +1,6 @@
 //! The picture of the window, kept from one frame to the next: the strip
-//! along its top and the panes below.
+//! along its top, and wherever else its tab bar is, and the panes beside
+//! it.
 //!
 //! A [`Frame`] knows what the picture shows and paints it, but has no pixels
 //! of its own: it is lent them for the length of a draw, as [`Pixels`], by
@@ -38,7 +39,7 @@ pub use self::patches::Patches;
 use self::shown::{Painter, Scratch, Shown};
 use super::area::Area;
 use super::pane::PaneId;
-use super::strip::{Button, Look, Strip, TabLook};
+use super::strip::{Button, Look, Position, Strip, TabLook};
 pub use crate::render::HighlightKind;
 use crate::render::{Canvas, Fonts, Renderer, Theme};
 
@@ -76,6 +77,12 @@ pub struct PaneView<'a> {
     /// along the sides of a pane that `broadcast` sets apart, which here
     /// is all four.
     pub zoomed: bool,
+    /// The colours the pane is drawn in where they are not the window's: its
+    /// cells, the blank space of its area and the cursor and the highlights
+    /// over them. The strip, the lines between the panes and the space round
+    /// the grid stay in the colours of the window. `None` draws the pane in
+    /// those.
+    pub theme: Option<&'a Theme>,
     /// How the cursor of the pane's shell is drawn besides what the shell
     /// asks for. Only the pane that the keyboard is in has it set: the
     /// cursor of every other pane is an outline.
@@ -172,10 +179,12 @@ pub struct Pixels<'a> {
 /// they are drawn in: everything of the picture but its pixels, which are
 /// lent to each draw.
 ///
-/// The strip is along the top. The grid of cells is below it, with a little
-/// space around it that is the theme's background, as is whatever is left
-/// over at the right and at the bottom where no further cell fits. The panes
-/// share the grid: each has an area of it.
+/// The strip is along the top, and its tab bar is there too, or along the
+/// bottom, or down the left or the right side: see [`Position`]. The grid of
+/// cells is between the parts of the strip, with a little space around it
+/// that is the theme's background, as is whatever is left over at the right
+/// and at the bottom where no further cell fits. The panes share the grid:
+/// each has an area of it.
 ///
 /// The setters do nothing when given what the frame already has.
 pub struct Frame {
@@ -316,12 +325,29 @@ impl Frame {
         self.strip.set_close_buttons(shown);
     }
 
-    /// How far across the tab at `index` the pixel column `x` is, as a part
-    /// of its width from 0 at its left edge to 1 at its right one, or `None`
-    /// for a tab that is not there or has no width. `x` may be outside the
-    /// tab.
-    pub fn across_tab(&self, index: usize, x: f64) -> Option<f64> {
-        self.strip.across_tab(index, x)
+    /// Says which edge of the window the tab bar is along. The grid of
+    /// cells changes with that, and so does [`Frame::grid_size`]. The next
+    /// draw paints all of the picture.
+    pub fn set_tab_position(&mut self, position: Position) {
+        if position != self.strip.position() {
+            self.strip.set_position(position);
+            self.lay_out();
+        }
+    }
+
+    /// Tells the strip the title of the window, which it shows in the slim
+    /// bar along the top where the tab bar is not along the top.
+    pub fn set_window_title(&mut self, title: &str) {
+        self.strip.set_window_title(title);
+    }
+
+    /// How far along the tab at `index` the pixel at (x, y) is, as a part
+    /// of its length from 0 at its first edge to 1 at its last one: left to
+    /// right where the tabs are in a bar, top to bottom where they are in a
+    /// list. `None` for a tab that is not there or has no length. The pixel
+    /// may be outside the tab.
+    pub fn across_tab(&self, index: usize, x: f64, y: f64) -> Option<f64> {
+        self.strip.across_tab(index, x, y)
     }
 
     /// Says which button of the strip the pointer has hold of and how, or
@@ -465,18 +491,14 @@ impl Frame {
         let all = self.stale || !current;
         self.painted.start(width, height);
 
-        let strip_height = self.layout.strip_height().min(height);
         if all || self.strip.is_stale() {
-            // On a canvas that ends where the strip does, so that whatever
-            // the strip draws, nothing of it lands on the panes.
-            let mut canvas = Canvas::new(memory, width, strip_height);
+            // The strip paints its own parts of the picture and no other,
+            // which is all that it notes as painted.
+            let mut canvas = Canvas::new(memory, width, height);
             self.strip.draw(&mut canvas);
-            self.painted.add(Rect {
-                left: 0,
-                top: 0,
-                width,
-                height: strip_height,
-            });
+            for region in self.strip.regions().into_iter().flatten() {
+                self.painted.add(region);
+            }
         }
 
         let theme = self.renderer.theme();
@@ -491,13 +513,7 @@ impl Frame {
             painted: &mut self.painted,
         };
         if all {
-            let below = Rect {
-                left: 0,
-                top: strip_height as i32,
-                width,
-                height: height - strip_height,
-            };
-            painter.fill(below, background);
+            painter.fill(layout.body(), background);
             // Nothing of any pane or line is in the pixels now.
             self.panes.clear();
             self.separators.clear();
@@ -590,9 +606,10 @@ impl Frame {
     /// the picture, the scale or the size of a cell has changed. Nothing
     /// that was painted can be kept then.
     fn lay_out(&mut self) {
-        self.strip.set_width(self.width);
+        self.strip.set_size(self.width, self.height);
         let (strip, cell) = (self.strip.metrics(), self.renderer.cell_size());
-        self.layout = Layout::new(self.width, self.height, self.scale, strip, cell);
+        let layout = Layout::new(self.width, self.height, self.scale, strip, cell);
+        self.layout = layout.along(self.strip.position());
         self.stale = true;
     }
 
@@ -637,6 +654,7 @@ pub(super) mod tests {
     use ferterm_core::Cell;
     use std::ops::{Deref, DerefMut, Range};
 
+    mod positions;
     mod restyle;
     mod scenes;
 
@@ -787,6 +805,7 @@ pub(super) mod tests {
             focused: true,
             broadcast: false,
             zoomed: false,
+            theme: None,
             cursor: CursorLook::default(),
             flash: false,
         }

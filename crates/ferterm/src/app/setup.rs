@@ -31,6 +31,7 @@ use ferterm_core::Size;
 
 use super::args::Args;
 use super::remember::{Restored, Start};
+use super::strip::Position as TabBar;
 use super::window::{Options as WindowOptions, Side};
 use crate::config::{self, Binding, Colors, Dock, Scheme, Settings, Warning};
 use crate::hotkey::Hotkey;
@@ -621,7 +622,7 @@ impl Setup {
             keys: old.keys != new.keys,
             hint_alphabet: old.hint_alphabet != new.hint_alphabet,
             recordings: old.recordings_dir != new.recordings_dir,
-            window: old.window != new.window,
+            window: old.window != new.window || old.tabs.position != new.tabs.position,
             hotkey: old.window.global_hotkey != new.window.global_hotkey,
             shell: old.shell != new.shell || old.profiles != new.profiles,
             scrollback: old.scrollback != new.scrollback,
@@ -675,7 +676,8 @@ impl Setup {
     }
 
     /// What the window is asked to be besides its size: docked to an edge
-    /// of the screen or not, above the others, and how much of it shows.
+    /// of the screen or not, above the others, how much of it shows, and
+    /// which edge its tab bar is along.
     pub fn window_options(&self) -> WindowOptions {
         let window = &self.settings.window;
         let side = match window.dock {
@@ -689,6 +691,7 @@ impl Setup {
             dock: side.map(|side| (side, window.dock_size)),
             always_on_top: window.always_on_top,
             opacity: window.opacity,
+            tab_position: tab_bar(self.settings.tabs.position),
         }
     }
 
@@ -1002,6 +1005,7 @@ fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<P
             .collect(),
         tab_color: wanted.tab_color,
         color_scheme: wanted.color_scheme.clone(),
+        dynamic_title: wanted.dynamic_title.unwrap_or(true),
         on_exit: wanted.on_exit.map_or(on_exit, self::on_exit),
         login_script: wanted
             .login_script
@@ -1076,6 +1080,17 @@ fn frame_said_twice(wanted: &config::Profile) -> Option<String> {
     })
 }
 
+/// The edge of the window that the settings put the tab bar along, as the
+/// strip has it.
+fn tab_bar(position: config::TabPosition) -> TabBar {
+    match position {
+        config::TabPosition::Top => TabBar::Top,
+        config::TabPosition::Bottom => TabBar::Bottom,
+        config::TabPosition::Left => TabBar::Left,
+        config::TabPosition::Right => TabBar::Right,
+    }
+}
+
 /// What the settings say becomes of a pane, as the profiles say it.
 fn on_exit(exit: config::OnExit) -> profiles::OnExit {
     match exit {
@@ -1115,6 +1130,16 @@ fn warning(key: &str, message: String) -> Warning {
 /// a scheme of its own: a profile that names one is drawn in this.
 pub fn scheme_theme(scheme: &'static Scheme) -> Theme {
     colors_theme(&Colors::of(scheme))
+}
+
+/// The colours that a pane started from `profile` is drawn in, where they
+/// are not the window's: those of the colour scheme the profile names.
+/// `None` for a profile that names none, and for one that names a scheme
+/// there is none of, which reading the config file has said: its panes are
+/// drawn in the window's colours.
+pub fn profile_theme(profile: &Profile) -> Option<Theme> {
+    let scheme = config::schemes::find(profile.color_scheme.as_deref()?)?;
+    Some(scheme_theme(scheme))
 }
 
 /// The settings' colours as the theme that everything is drawn in.
@@ -1367,6 +1392,35 @@ mod tests {
             from_text("none", "[window]\ndock = \"none\"\n").window_options(),
             WindowOptions::default()
         );
+    }
+
+    #[test]
+    fn the_tab_bar_is_along_the_edge_the_file_names_and_along_the_top_without_one() {
+        assert_eq!(without_a_file().window_options().tab_position, TabBar::Top);
+        for (name, position) in [
+            ("top", TabBar::Top),
+            ("bottom", TabBar::Bottom),
+            ("left", TabBar::Left),
+            ("right", TabBar::Right),
+        ] {
+            let text = format!("[tabs]\nposition = \"{name}\"\n");
+            let setup = from_text("tab-position", &text);
+            assert_eq!(setup.window_options().tab_position, position, "{name}");
+            assert_eq!(setup.problems(), [] as [&str; 0]);
+        }
+        // The rest of what the window is asked to be is not touched by it.
+        let setup = from_text("tab-position-only", "[tabs]\nposition = \"left\"\n");
+        let options = WindowOptions {
+            tab_position: TabBar::Left,
+            ..WindowOptions::default()
+        };
+        assert_eq!(setup.window_options(), options);
+        // A word that is not an edge is not one, and the tab bar stays where
+        // it is by default.
+        let setup = from_text("tab-position-wrong", "[tabs]\nposition = \"middle\"\n");
+        assert_eq!(setup.window_options().tab_position, TabBar::Top);
+        let problems = setup.problems();
+        assert!(problems.iter().any(|line| line.contains("tabs.position")));
     }
 
     #[test]
@@ -1832,6 +1886,14 @@ mod tests {
                     ..none
                 },
             ),
+            (
+                "[tabs]\nposition = \"bottom\"",
+                Changes {
+                    window: true,
+                    ..none
+                },
+            ),
+            ("[tabs]\nshow_index = false", none),
             (
                 "[window]\nglobal_hotkey = \"ctrl+`\"",
                 Changes {
@@ -2887,7 +2949,7 @@ args = ["-l", "-c", "a b"]
 directory = "C:\\src"
 env = { A = "1" }
 tab_color = "#112233"
-color_scheme = "Night"
+color_scheme = "Night Owl"
 on_exit = "keep"
 
 [[profiles]]
@@ -2918,7 +2980,7 @@ args = ["-v"]
         assert_eq!(dev.directory, Some(PathBuf::from("C:\\src")));
         assert_eq!(dev.env, [("A".into(), "1".into())]);
         assert_eq!(dev.tab_color, Some([0x11, 0x22, 0x33]));
-        assert_eq!(dev.color_scheme.as_deref(), Some("Night"));
+        assert_eq!(dev.color_scheme.as_deref(), Some("Night Owl"));
         assert_eq!(dev.on_exit, profiles::OnExit::Keep);
 
         let server = named(&mut setup, "Server").unwrap();
@@ -3001,6 +3063,51 @@ args = ["-v"]
         let text = format!("[[profiles]]\nname = \"P\"\n{body}");
         let mut setup = with_profiles(name, &text, Args::default());
         (named(&mut setup, "P"), told(&setup))
+    }
+
+    #[test]
+    fn a_profile_that_names_a_scheme_is_drawn_in_its_colours_and_one_that_does_not_in_the_windows()
+    {
+        let (profile, said) = read_one(
+            "scheme",
+            "program = \"p.exe\"\ncolor_scheme = \"dracula\"\n",
+        );
+        assert_eq!(said, [] as [&str; 0]);
+        let dracula = schemes::find("Dracula").unwrap();
+        assert_eq!(
+            profile_theme(&profile.unwrap()),
+            Some(scheme_theme(dracula))
+        );
+
+        let (profile, said) = read_one("no-scheme", "program = \"p.exe\"\n");
+        assert_eq!(said, [] as [&str; 0]);
+        assert_eq!(profile_theme(&profile.unwrap()), None);
+
+        // A scheme there is none of is said so when the file is read, and
+        // its profile is drawn in the colours of the window.
+        let (profile, said) = read_one(
+            "odd-scheme",
+            "program = \"p.exe\"\ncolor_scheme = \"Dracul\"\n",
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("unknown colour scheme \"Dracul\""),
+            "{said:?}"
+        );
+        let profile = profile.unwrap();
+        assert_eq!(profile.color_scheme, None);
+        assert_eq!(profile_theme(&profile), None);
+    }
+
+    #[test]
+    fn a_profile_that_says_dynamic_title_false_keeps_the_name_it_has() {
+        let (profile, said) = read_one("fixed", "program = \"p.exe\"\ndynamic_title = false\n");
+        assert_eq!(said, [] as [&str; 0]);
+        assert!(!profile.unwrap().dynamic_title);
+        let (profile, _) = read_one("dynamic", "program = \"p.exe\"\n");
+        assert!(profile.unwrap().dynamic_title);
+        let (profile, _) = read_one("on", "program = \"p.exe\"\ndynamic_title = true\n");
+        assert!(profile.unwrap().dynamic_title);
     }
 
     #[test]

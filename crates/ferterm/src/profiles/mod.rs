@@ -43,6 +43,9 @@
 //! - `catalog`: the profiles there are to choose from, the shells that are
 //!   found among them only once they are asked for, and the serial ports
 //!   that are there whenever the list is.
+//! - `title`: whether a title is only the name of the program that a profile
+//!   runs, which is what a console reports before the program sets one of
+//!   its own.
 //!
 //! This file is the profile itself. Nothing here starts a process or knows
 //! of a terminal: `app` makes of a profile what it runs.
@@ -54,6 +57,7 @@ mod quick;
 mod serial;
 mod ssh;
 mod telnet;
+mod title;
 #[cfg(windows)]
 mod windows;
 
@@ -98,6 +102,9 @@ pub struct Profile {
     /// The name of the colour scheme its panes are drawn in, for the
     /// window to use. Whether there is such a scheme is its business.
     pub color_scheme: Option<String>,
+    /// Whether the tab of its pane shows the title that the program sets.
+    /// If not, the tab keeps the name of the profile, whatever is set.
+    pub dynamic_title: bool,
     /// What becomes of its pane when the program has ended.
     pub on_exit: OnExit,
     /// What it sends, in answer to what its program prints, once it has
@@ -203,6 +210,7 @@ impl Profile {
             env: Vec::new(),
             tab_color: None,
             color_scheme: None,
+            dynamic_title: true,
             on_exit: OnExit::default(),
             login_script: Vec::new(),
         }

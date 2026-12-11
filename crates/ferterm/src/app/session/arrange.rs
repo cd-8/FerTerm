@@ -21,6 +21,7 @@
 
 use super::super::modal::Choosing;
 use super::super::pane::PaneId;
+use super::super::setup;
 use super::Session;
 use crate::profiles::Profile;
 
@@ -58,6 +59,9 @@ impl Session {
         };
         match pane.switch_to(profile) {
             Ok(()) => {
+                // Drawn in the colour scheme that the new profile names, and
+                // in the window's colours if it names none.
+                pane.set_theme(setup::profile_theme(profile));
                 self.enter_insert();
                 self.terminal_changed();
                 self.titles_stale = true;

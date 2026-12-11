@@ -240,17 +240,18 @@ impl Pointer {
     }
 
     /// The pointer, with the left button down on a tab, may have dragged it.
-    /// `across` tells how far across a tab the pointer is, from 0 at its
-    /// left edge to 1 at its right, or `None` for a tab it is not on.
-    /// Returns the move to make of the tab if it has been dragged past the
-    /// middle of another one.
+    /// `across` tells how far along a tab the pointer is, from 0 at its
+    /// first edge to 1 at its last, or `None` for a tab it is not on: left
+    /// to right where the tabs are in a bar, top to bottom where they are in
+    /// a list. Returns the move to make of the tab if it has been dragged
+    /// past the middle of another one.
     ///
-    /// A tab dragged to the right is moved to the place of the tab that the
-    /// pointer comes to the right half of, and one dragged to the left to
-    /// that of the one it comes to the left half of. The tab then lies under
-    /// the pointer, and moves again when the pointer comes to the middle of
-    /// the next. It is the same tab that is held, so letting go of it
-    /// selects it where it is.
+    /// A tab dragged to the right, or down, is moved to the place of the tab
+    /// that the pointer comes to the second half of, and one dragged to the
+    /// left, or up, to that of the one it comes to the first half of. The
+    /// tab then lies under the pointer, and moves again when the pointer
+    /// comes to the middle of the next. It is the same tab that is held, so
+    /// letting go of it selects it where it is.
     ///
     /// Call this after [`Pointer::moved`], which says which tab the pointer
     /// is on.
@@ -355,6 +356,7 @@ fn is_double_click(then: Instant, there: (f64, f64), now: Instant, place: (f64, 
 #[cfg(test)]
 mod tests {
     use super::super::super::pane::PaneId;
+    use super::super::super::strip::{Contents, Metrics, Places, Position};
     use super::*;
 
     const MINIMIZE: Option<Target> = Some(Target::Strip(Part::Button(Button::Minimize)));
@@ -951,6 +953,46 @@ mod tests {
 
         // Let go of, it selects the tab where it is now.
         assert_eq!(pointer.released(), Some(Action::SelectTab(1)));
+    }
+
+    #[test]
+    fn a_tab_in_a_list_is_dragged_down_and_up_by_the_same_rule_along_the_list() {
+        for position in [Position::Left, Position::Right] {
+            let contents = Contents {
+                tabs: 4,
+                close_buttons: true,
+            };
+            let places = Places::in_window(position, Metrics::new(1.0), (1000, 600), contents);
+            // The tabs are 38 pixels tall from 30, and the pointer is
+            // somewhere across the list.
+            let across = |x: f64, y: f64| move |tab| places.across(tab, x, y);
+            let (mut pointer, now) = pointer_over(tab(1));
+            pointer.pressed(now, HERE);
+            pointer.moved(tab(2));
+            // Tab 2 is from 106 to 144, and its middle is at 125.
+            assert_eq!(pointer.drag(across(900.0, 110.0)), None);
+            assert_eq!(
+                pointer.drag(across(10.0, 125.0)),
+                Some(Action::MoveTab(1, 2)),
+                "{position:?}"
+            );
+            // Along the list is the way that counts: how far across it the
+            // pointer is does not.
+            pointer.moved(tab(3));
+            assert_eq!(pointer.drag(across(0.0, 150.0)), None);
+            assert_eq!(
+                pointer.drag(across(999.0, 163.0)),
+                Some(Action::MoveTab(2, 3))
+            );
+            // And back up, from the first half of the tab above.
+            pointer.moved(tab(2));
+            assert_eq!(pointer.drag(across(100.0, 140.0)), None);
+            assert_eq!(
+                pointer.drag(across(100.0, 125.0)),
+                Some(Action::MoveTab(3, 2))
+            );
+            assert_eq!(pointer.released(), Some(Action::SelectTab(2)));
+        }
     }
 
     #[test]

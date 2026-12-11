@@ -16,6 +16,7 @@ use super::modal::{nothing_is_up, patches};
 use super::recording::recording_session_in;
 use super::*;
 use crate::app::mouse::{Event, Place};
+use crate::app::setup::profile_theme;
 use crate::profiles::{Catalog, LoginStep, OnExit, Profile};
 use crate::render::Rgb;
 
@@ -593,6 +594,99 @@ fn a_switched_pane_is_the_profile_for_a_split_and_for_a_restart() {
     pump_until(&mut session, &shells, "the second run", |session| {
         times_said(session, 1, "loud-start") == 2
     });
+    close(session);
+}
+
+/// A profile for `cmd.exe` that is drawn in the colour scheme `scheme`.
+fn drawn_in(scheme: &str) -> Profile {
+    Profile {
+        color_scheme: Some(scheme.to_owned()),
+        ..cmd(scheme, &["/d", "/k"])
+    }
+}
+
+#[test]
+fn a_pane_switched_to_a_profile_is_drawn_in_the_colour_scheme_of_that_profile() {
+    let (mut session, _shells) = session();
+    let dracula = drawn_in("Dracula");
+    let expected = profile_theme(&dracula);
+    assert!(expected.is_some(), "there is a scheme of that name");
+    assert_eq!(pane(&session).theme(), None);
+
+    session.switch_to(&dracula);
+    assert_eq!(pane(&session).theme(), expected.as_ref());
+    // Another scheme replaces it, and a profile with none has the pane in
+    // the colours of the window again.
+    session.switch_to(&drawn_in("Nord"));
+    assert_ne!(pane(&session).theme(), expected.as_ref());
+    assert!(pane(&session).theme().is_some());
+    session.switch_to(&cmd("Plain", &["/d", "/k"]));
+    assert_eq!(pane(&session).theme(), None);
+
+    // A profile that cannot be started changes none of it.
+    session.switch_to(&dracula);
+    let broken = Profile {
+        color_scheme: Some("Nord".to_owned()),
+        ..Profile::program("ferterm-no-such-program.exe", Vec::new())
+    };
+    session.switch_to(&broken);
+    assert_eq!(pane(&session).theme(), expected.as_ref());
+    close(session);
+}
+
+#[test]
+fn the_other_panes_keep_their_colours_when_one_is_switched() {
+    let (mut session, _shells) = session();
+    session.execute(Command::Split(Right));
+    let dracula = drawn_in("Dracula");
+    pane_of(&mut session, 0).set_theme(profile_theme(&dracula));
+    session.switch_to(&drawn_in("Nord"));
+    assert_eq!(pane_of(&mut session, 0).theme(), profile_theme(&dracula).as_ref());
+    assert_eq!(pane_of(&mut session, 1).theme(), profile_theme(&drawn_in("Nord")).as_ref());
+    close(session);
+}
+
+#[test]
+fn every_pane_keeps_the_colours_it_is_drawn_in_when_a_tab_is_exploded_and_combined() {
+    let (mut session, _shells) = session();
+    session.execute(Command::Split(Right));
+    session.execute(Command::Split(Down));
+    let (dracula, nord) = (drawn_in("Dracula"), drawn_in("Nord"));
+    pane_of(&mut session, 0).set_theme(profile_theme(&dracula));
+    pane_of(&mut session, 2).set_theme(profile_theme(&nord));
+    let themes = |session: &mut Session| -> Vec<bool> {
+        (0..3).map(|n| pane_of(session, n).theme().is_some()).collect()
+    };
+    for step in [Command::ExplodeTab, Command::CombineTabs] {
+        session.execute(step);
+        assert_eq!(themes(&mut session), [true, false, true]);
+        assert_eq!(pane_of(&mut session, 0).theme(), profile_theme(&dracula).as_ref());
+        assert_eq!(pane_of(&mut session, 2).theme(), profile_theme(&nord).as_ref());
+    }
+    assert_eq!(tab_count(&mut session), 1);
+    close(session);
+}
+
+#[test]
+fn the_tab_of_a_switched_pane_is_called_after_the_new_profile_as_any_pane_of_it_is() {
+    let (mut session, shells) = session();
+    session.switch_to(&cmd("Loud", &["/d", "/k", "echo", "loud-start"]));
+    wait_for_line(&mut session, &shells, "loud-start");
+    // The console reports the program first, and that is no name for a tab.
+    print(&mut session, "\x1b]0;C:\\Windows\\System32\\cmd.exe\x07");
+    assert_eq!(session.tab_titles()[0], "Loud");
+    print(&mut session, "\x1b]0;building\x07");
+    assert_eq!(session.tab_titles()[0], "building");
+
+    // A profile that keeps its name in the tab does so whatever is set.
+    let fixed = Profile {
+        dynamic_title: false,
+        ..cmd("Fixed", &["/d", "/k"])
+    };
+    session.switch_to(&fixed);
+    assert_eq!(session.tab_titles()[0], "Fixed");
+    print(&mut session, "\x1b]0;and on\x07");
+    assert_eq!(session.tab_titles()[0], "Fixed");
     close(session);
 }
 

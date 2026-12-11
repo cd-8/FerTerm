@@ -103,7 +103,7 @@ fn draw(strip: &mut Strip, width: u32) -> Drawing {
     let metrics = strip.metrics();
     let height = metrics.height + BELOW;
     let mut pixels = vec![MARK; (width * height) as usize];
-    strip.set_width(width);
+    strip.set_size(width, height);
     strip.draw(&mut Canvas::new(&mut pixels, width, height));
     Drawing {
         pixels,
@@ -698,7 +698,7 @@ fn the_place_of_the_pin_is_a_place_on_its_tab_and_not_a_button_that_closes_it() 
         pinned: true,
         ..TabLook::titled("one")
     };
-    strip.set_width(1000);
+    strip.set_size(1000, strip.metrics().height + BELOW);
     strip.set_tabs([pinned, TabLook::titled("two")], 0);
     // Where the button to close the first tab and the second would be.
     assert_eq!(strip.part_at(180, 10), Some(Part::Button(Button::Tab(0))));
@@ -858,16 +858,20 @@ fn the_strip_says_where_a_tab_is_across() {
         return;
     };
     let mut strip = strip;
-    strip.set_width(1000);
-    assert_eq!(strip.across_tab(1, 200.0), Some(0.0));
-    assert_eq!(strip.across_tab(1, 300.0), Some(0.5));
-    assert_eq!(strip.across_tab(1, 400.0), Some(1.0));
-    assert_eq!(strip.across_tab(1, 100.0), Some(-0.5));
-    assert_eq!(strip.across_tab(3, 100.0), None);
+    let height = strip.metrics().height;
+    strip.set_size(1000, height);
+    // Along the strip only: where it is down it does not say.
+    for y in [0.0, 19.0, 500.0] {
+        assert_eq!(strip.across_tab(1, 200.0, y), Some(0.0));
+        assert_eq!(strip.across_tab(1, 300.0, y), Some(0.5));
+        assert_eq!(strip.across_tab(1, 400.0, y), Some(1.0));
+        assert_eq!(strip.across_tab(1, 100.0, y), Some(-0.5));
+        assert_eq!(strip.across_tab(3, 100.0, y), None);
+    }
     // Tabs that have no width have no middle.
     let mut crowded = strip_with(["a"; 700], 0).unwrap();
-    crowded.set_width(1000);
-    assert_eq!(crowded.across_tab(5, 0.0), None);
+    crowded.set_size(1000, height);
+    assert_eq!(crowded.across_tab(5, 0.0, 19.0), None);
 }
 
 #[test]
@@ -899,7 +903,7 @@ fn the_strip_has_to_be_drawn_again_only_when_something_it_shows_changed() {
 
     // Told what it shows already, it is not stale.
     strip.set_tabs(looks(), 1);
-    strip.set_width(1000);
+    strip.set_size(1000, 38 + BELOW);
     strip.set_close_buttons(true);
     strip.set_maximized(false);
     strip.mark(None);
@@ -976,7 +980,8 @@ fn the_strip_has_to_be_drawn_again_only_when_something_it_shows_changed() {
             "the pointer",
             Box::new(|s| s.mark(Some((Button::NewTab, Look::Hover)))),
         ),
-        ("the width", Box::new(|s| s.set_width(900))),
+        ("the width", Box::new(|s| s.set_size(900, 38 + BELOW))),
+        ("the height", Box::new(|s| s.set_size(1000, 400))),
         ("maximising", Box::new(|s| s.set_maximized(true))),
         ("the scale", Box::new(|s| s.set_scale(1.5).unwrap())),
     ];
@@ -1023,7 +1028,7 @@ fn a_strip_of_any_width_and_scale_draws_without_leaving_its_pixels() {
         for width in [0u32, 1, 30, 138, 176, 300, 332, 500, 1000, 3000] {
             let width = (f64::from(width) * scale) as u32;
             if width == 0 {
-                strip.set_width(0);
+                strip.set_size(0, 0);
                 strip.draw(&mut Canvas::new(&mut [], 0, 0));
                 continue;
             }
@@ -1033,3 +1038,5 @@ fn a_strip_of_any_width_and_scale_draws_without_leaving_its_pixels() {
         }
     }
 }
+
+mod positions;

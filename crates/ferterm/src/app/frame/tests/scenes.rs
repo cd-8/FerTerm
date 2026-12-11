@@ -36,6 +36,7 @@ struct Tile {
     focused: bool,
     broadcast: bool,
     zoomed: bool,
+    theme: Option<Theme>,
     look: CursorLook,
     flash: bool,
 }
@@ -54,6 +55,7 @@ impl Tile {
             focused: false,
             broadcast: false,
             zoomed: false,
+            theme: None,
             look: CursorLook::default(),
             flash: false,
         }
@@ -67,6 +69,7 @@ impl Tile {
             focused: self.focused,
             broadcast: self.broadcast,
             zoomed: self.zoomed,
+            theme: self.theme.as_ref(),
             cursor: self.look,
             flash: self.flash,
         }
@@ -81,6 +84,7 @@ impl Tile {
             focused: self.focused,
             broadcast: self.broadcast,
             zoomed: self.zoomed,
+            theme: self.theme.as_ref(),
             cursor: self.look,
             flash: self.flash,
         };
@@ -213,6 +217,7 @@ fn alone_cells(tile: &mut Tile) -> Vec<u32> {
         focused: tile.focused,
         broadcast: tile.broadcast,
         zoomed: tile.zoomed,
+        theme: tile.theme.as_ref(),
         cursor: tile.look,
         flash: tile.flash,
     };
@@ -1520,6 +1525,201 @@ fn a_pane_that_is_set_apart_and_moves_takes_its_line_round_the_grid_with_it() {
     let left_only = set_apart(&frame, &[DOWN], &[LEFT, RIGHT], &[LEFT]);
     assert_eq!(count(&around(&frame, &[LEFT, RIGHT]), accent()), left_only);
     assert!(none(&area(&frame, 380..381, 35..211), accent()));
+}
+
+// A pane that has colours of its own: those of the colour scheme that the
+// profile it was started from names.
+
+/// Colours that differ from the default's in all that a pane shows.
+fn own_theme() -> Theme {
+    Theme {
+        foreground: Rgb(0x11, 0xAA, 0x33),
+        background: Rgb(0x20, 0x10, 0x40),
+        cursor: Rgb(0xEE, 0x22, 0x88),
+        selection: Rgb(0xDD, 0xCC, 0x00),
+        ..Theme::default()
+    }
+}
+
+#[test]
+fn a_pane_with_colours_of_its_own_is_drawn_in_them_and_the_others_are_not() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let window = Theme::default();
+    let [mut themed, mut plain, ..] = quarters();
+    themed.theme = Some(own_theme());
+    // Full of text, and so of the colour of text, up to the last cell.
+    themed.fill();
+    plain.fill();
+    // A terminal smaller than its area leaves the rest of the area blank,
+    // in the colours of the pane.
+    let mut small = Tile::new(3, QUARTERS[2]);
+    small.theme = Some(own_theme());
+    small.terminal = Terminal::new(Size::new(10, 2));
+    let mut tiles = [themed, plain, small];
+    draw_tiles(&mut frame, &mut tiles);
+
+    assert!(all(
+        &cells_of(&frame, QUARTERS[0]),
+        pixel(own_theme().foreground)
+    ));
+    assert!(all(
+        &cells_of(&frame, QUARTERS[1]),
+        pixel(window.foreground)
+    ));
+    let rest = [Area::new(10, 5, 10, 2), Area::new(0, 7, 20, 2)];
+    for part in rest {
+        assert!(all(&cells_of(&frame, part), pixel(own_theme().background)));
+    }
+    // The space between the panes and round the grid is the window's.
+    let panes = [QUARTERS[0], QUARTERS[1], QUARTERS[2]];
+    assert!(all(&around(&frame, &panes), background()));
+    // And the strip.
+    let edge = area(&frame, 0..1, 0..frame.layout.strip_height());
+    assert!(all(&edge, pixel(window.strip)));
+    // The renderer has the window's colours back.
+    assert_eq!(*frame.renderer.theme(), window);
+}
+
+#[test]
+fn the_cursor_and_the_highlights_of_a_pane_are_in_its_colours_too() {
+    let Some(fonts) = usual_fonts() else { return };
+    let size = QUARTERS[0].size();
+    let mut tile = Tile::new(1, Area::of(size));
+    tile.focused = true;
+    tile.print("\x1b[?25h\x1b[1;1Hone \x1b[31mred\x1b[0m \x1b[7minverse\x1b[0m\r\nsecond row");
+    tile.overlay.highlights = vec![run(1, 0..=5, HighlightKind::Selection)];
+    tile.overlay.cursor = Some((2, 1));
+    let framed = |theme| {
+        let mut frame = frame_in(fonts.clone(), theme);
+        let (width, height) = frame.size_of(size);
+        frame.resize(width + 5, height + 3);
+        frame
+    };
+
+    // As the pane looks in a window that has the colours, pixel for pixel.
+    let mut made = framed(own_theme());
+    draw_tiles(&mut made, std::slice::from_mut(&mut tile));
+    let wanted = cells_of(&made, Area::of(size));
+    assert!(count(&wanted, pixel(own_theme().cursor)) > 0);
+
+    let mut frame = framed(Theme::default());
+    tile.theme = Some(own_theme());
+    draw_tiles(&mut frame, std::slice::from_mut(&mut tile));
+    assert!(cells_of(&frame, Area::of(size)) == wanted);
+}
+
+#[test]
+fn the_flash_and_the_shape_of_the_cursor_of_a_pane_are_in_its_colours_too() {
+    let Some(fonts) = usual_fonts() else { return };
+    let size = QUARTERS[0].size();
+    let mut tile = Tile::new(1, Area::of(size));
+    tile.focused = true;
+    tile.print("\x1b[?25h\x1b[1;1Hsome text\r\nsecond row");
+    tile.look = CursorLook {
+        shape: Some(CursorShape::Underline),
+        hidden: false,
+    };
+    tile.flash = true;
+    let framed = |theme| {
+        let mut frame = frame_in(fonts.clone(), theme);
+        let (width, height) = frame.size_of(size);
+        frame.resize(width + 5, height + 3);
+        frame
+    };
+
+    // As the pane looks in a window that has the colours, pixel for pixel.
+    let mut made = framed(own_theme());
+    draw_tiles(&mut made, std::slice::from_mut(&mut tile));
+    let wanted = cells_of(&made, Area::of(size));
+    assert!(count(&wanted, pixel(own_theme().cursor)) > 0);
+    // The background is moved toward the colour of the window's text only.
+    let mut window = framed(Theme::default());
+    draw_tiles(&mut window, std::slice::from_mut(&mut tile));
+    assert!(cells_of(&window, Area::of(size)) != wanted);
+
+    let mut frame = framed(Theme::default());
+    tile.theme = Some(own_theme());
+    draw_tiles(&mut frame, std::slice::from_mut(&mut tile));
+    assert!(cells_of(&frame, Area::of(size)) == wanted);
+}
+
+#[test]
+fn colours_that_a_pane_gains_or_loses_repaint_it_whole_and_the_others_not_at_all() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    for tile in &mut tiles {
+        tile.print("some\r\ntext");
+    }
+    draw_tiles(&mut frame, &mut tiles);
+    assert!(!tiles_are_stale(&frame, &tiles));
+
+    // The same colours again are nothing to draw.
+    tiles[1].theme = Some(own_theme());
+    assert!(tiles_are_stale(&frame, &tiles));
+    draw_tiles(&mut frame, &mut tiles);
+    assert!(!tiles_are_stale(&frame, &tiles));
+    mark_everything(&mut frame);
+    draw_tiles(&mut frame, &mut tiles);
+    assert!(all(&frame.pixels, MARK));
+
+    // Other colours repaint every row of that pane and nothing else.
+    tiles[1].theme = Some(Theme {
+        foreground: Rgb(1, 2, 3),
+        ..own_theme()
+    });
+    assert!(tiles_are_stale(&frame, &tiles));
+    draw_tiles(&mut frame, &mut tiles);
+    assert!(none(&cells_of(&frame, QUARTERS[1]), MARK));
+    for other in [0, 2, 3] {
+        assert!(all(&cells_of(&frame, QUARTERS[other]), MARK), "{other}");
+    }
+    assert!(all(&strip(&frame), MARK));
+
+    // And none at all is the colours of the window, as for a pane that never
+    // had any.
+    tiles[1].theme = None;
+    assert!(tiles_are_stale(&frame, &tiles));
+    draw_tiles(&mut frame, &mut tiles);
+    assert!(all(&cells_of(&frame, QUARTERS[0]), MARK));
+    let plain = cells_of(&frame, QUARTERS[1]);
+    assert!(count(&plain, pixel(own_theme().background)) == 0);
+    assert!(count(&plain, background()) > 0);
+    assert_eq!(*frame.renderer.theme(), Theme::default());
+}
+
+#[test]
+fn a_new_theme_for_the_window_leaves_the_colours_of_a_pane_that_has_its_own() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let [mut themed, mut plain, ..] = quarters();
+    themed.theme = Some(own_theme());
+    themed.fill();
+    plain.fill();
+    let window = Theme {
+        foreground: Rgb(0xF0, 0xE0, 0xD0),
+        background: Rgb(0x30, 0x60, 0x90),
+        ..Theme::default()
+    };
+    let mut tiles = [themed, plain];
+    draw_tiles(&mut frame, &mut tiles);
+    frame.set_theme(window.clone()).unwrap();
+    draw_tiles(&mut frame, &mut tiles);
+
+    let own = own_theme().foreground;
+    assert!(all(&cells_of(&frame, QUARTERS[0]), pixel(own)));
+    assert!(all(
+        &cells_of(&frame, QUARTERS[1]),
+        pixel(window.foreground)
+    ));
+    assert!(all(
+        &around(&frame, &QUARTERS[..2]),
+        pixel(window.background)
+    ));
 }
 
 #[test]

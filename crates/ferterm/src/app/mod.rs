@@ -358,7 +358,8 @@ impl Starter {
         }
     }
 
-    /// Starts what `profile` says in a new pane.
+    /// Starts what `profile` says in a new pane, which is drawn in the colour
+    /// scheme that the profile names.
     fn launch(
         &self,
         id: PaneId,
@@ -367,10 +368,13 @@ impl Starter {
         wake: impl Fn(PaneId) + Send + Sync + 'static,
     ) -> Result<Pane, String> {
         let started = Pane::launch(id, profile, size, self.scrollback, wake);
-        started.map_err(|error| {
+        let mut pane = started.map_err(|error| {
             let program = profile.run.starts();
             format!("cannot start {}: {error}", program.to_string_lossy())
-        })
+        })?;
+        // Drawn in the colour scheme that the profile names, if it does.
+        pane.set_theme(setup::profile_theme(profile));
+        Ok(pane)
     }
 }
 
@@ -958,6 +962,8 @@ impl Ui {
         if changes.window {
             self.view.set_options(setup.window_options());
             self.hide_on_focus_loss = setup.hide_on_focus_loss();
+            // The tab bar may have moved, and the grid with it.
+            self.fit_panes();
         }
         if changes.hotkey {
             // The old one goes first, since the new one may be the same key
@@ -1226,6 +1232,38 @@ mod tests {
         });
         pane.send_text("echo later\r");
         pump_until(&mut pane, &wakes, "the answer", |pane| shows(pane, "later"));
+        close(pane);
+    }
+
+    #[test]
+    fn a_pane_is_drawn_in_the_scheme_that_the_profile_it_is_started_from_names() {
+        let (mut starter, _) = starter(shell("cmd.exe", &["/d", "/k", "echo themed"]));
+        let dracula = setup::scheme_theme(crate::config::schemes::find("Dracula").unwrap());
+        let named = |scheme: &str| Profile {
+            color_scheme: Some(scheme.to_owned()),
+            ..starter.profile.clone()
+        };
+
+        // However the name is written.
+        for scheme in ["Dracula", "dracula"] {
+            let profile = named(scheme);
+            let pane = starter.pane(PaneId(7), GRID, Source::Profile(&profile));
+            let pane = pane.unwrap();
+            assert_eq!(pane.theme(), Some(&dracula), "{scheme}");
+            close(pane);
+        }
+        // A profile that names none, and one that names a scheme there is
+        // none of, are drawn in the colours of the window.
+        for profile in [starter.profile.clone(), named("Dracul")] {
+            let pane = starter.pane(PaneId(8), GRID, Source::Profile(&profile));
+            let pane = pane.unwrap();
+            assert_eq!(pane.theme(), None);
+            close(pane);
+        }
+        // The profile that new tabs open with has a scheme like the others.
+        starter.profile = named("Dracula");
+        let pane = starter.pane(PaneId(9), GRID, Source::Shell).unwrap();
+        assert_eq!(pane.theme(), Some(&dracula));
         close(pane);
     }
 

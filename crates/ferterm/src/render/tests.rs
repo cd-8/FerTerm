@@ -1508,3 +1508,64 @@ fn an_empty_run_draws_nothing() {
     let screen = Screen::showing(&mut renderer, 2, 2, 0, 0, &[]);
     assert!(screen.pixels.iter().all(|&pixel| pixel == UNTOUCHED));
 }
+
+#[test]
+fn a_theme_swapped_in_is_what_cells_are_drawn_in_until_it_is_swapped_back() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let usual = renderer.theme().clone();
+    let mut other = Theme {
+        foreground: RED,
+        background: BLUE,
+        ..Theme::default()
+    };
+    let blank = [Cell::default()];
+    let cell = cells_at(&renderer, 1, 1, 1);
+
+    renderer.swap_theme(&mut other);
+    assert_eq!(renderer.theme().background, BLUE);
+    // What was the renderer's is what the swap leaves to put back.
+    assert_eq!(other, usual);
+    let screen = Screen::showing(&mut renderer, 3, 3, 1, 1, &blank);
+    assert!(screen.colors(cell).iter().all(|&pixel| pixel == BLUE));
+
+    renderer.swap_theme(&mut other);
+    assert_eq!(*renderer.theme(), usual);
+    let screen = Screen::showing(&mut renderer, 3, 3, 1, 1, &blank);
+    let background = usual.background;
+    assert!(screen.colors(cell).iter().all(|&pixel| pixel == background));
+}
+
+#[test]
+fn a_letter_is_drawn_in_the_colours_of_the_theme_that_was_swapped_in_from_the_same_glyphs() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let ink = |renderer: &mut Renderer| {
+        let screen = Screen::showing(renderer, 3, 3, 1, 1, &[letter('M')]);
+        screen.colors(cell)
+    };
+    let before = ink(&mut renderer);
+    let (foreground, background) = (renderer.theme().foreground, renderer.theme().background);
+    let mut other = Theme {
+        foreground: GREEN,
+        background: BLUE,
+        ..Theme::default()
+    };
+    renderer.swap_theme(&mut other);
+    let after = ink(&mut renderer);
+    // The same glyph over the same cells: where the ink is full in one, it is
+    // in the other, in its own colour.
+    assert_eq!(before.len(), after.len());
+    for (was, now) in before.iter().zip(&after) {
+        if *was == foreground {
+            assert_eq!(*now, GREEN);
+        }
+        if *was == background {
+            assert_eq!(*now, BLUE);
+        }
+    }
+    assert!(after.contains(&GREEN) && after.contains(&BLUE));
+}

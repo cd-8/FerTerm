@@ -120,6 +120,7 @@ directory = 'D:\Casts'
 [tabs]
 show_index = false
 close_button = false
+position = "left"
 
 [mouse]
 copy_on_select = false
@@ -216,6 +217,7 @@ fn every_key_is_applied() {
         tabs: Tabs {
             show_index: false,
             close_button: false,
+            position: crate::config::TabPosition::Left,
         },
         mouse: Mouse {
             copy_on_select: false,
@@ -350,6 +352,30 @@ fn the_bell_the_cursor_and_the_paste_are_set_by_their_words_and_switches() {
         "line 2: cursor.shape: expected one of \"block\", \"beam\" or \"underline\", found \
          \"bar\"; the default is used"
     );
+}
+
+#[test]
+fn the_tab_bar_is_put_along_the_edge_that_is_named() {
+    use crate::config::TabPosition;
+    assert_eq!(settings("").tabs.position, TabPosition::Top);
+    for (word, position) in [
+        ("top", TabPosition::Top),
+        ("bottom", TabPosition::Bottom),
+        ("left", TabPosition::Left),
+        ("right", TabPosition::Right),
+    ] {
+        let read = settings(&format!("[tabs]\nposition = \"{word}\"\n"));
+        assert_eq!(read.tabs.position, position, "{word}");
+        // The other tab settings are what they were.
+        assert!(read.tabs.show_index && read.tabs.close_button);
+    }
+    // Neither another word nor a case of the right ones is an edge.
+    for written in ["\"middle\"", "\"Bottom\"", "\"\""] {
+        let said = refused(&format!("[tabs]\nposition = {written}\n"));
+        assert!(said.contains("tabs.position"), "{said}");
+        assert!(said.contains("one of \"top\", \"bottom\", \"left\" or \"right\""));
+    }
+    assert!(refused("[tabs]\nposition = 1\n").contains("tabs.position"));
 }
 
 #[test]
