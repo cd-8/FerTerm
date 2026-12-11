@@ -7,7 +7,7 @@ use super::*;
 const ALWAYS_ON_TOP: Command = Command::ToggleAlwaysOnTop;
 const FULLSCREEN: Command = Command::ToggleFullscreen;
 const NEW_WINDOW: Command = Command::NewWindow;
-const OPEN_SETTINGS: Command = Command::OpenSettings;
+const OPEN_CONFIG_FILE: Command = Command::OpenConfigFile;
 
 #[test]
 fn a_session_that_has_been_asked_nothing_asks_nothing_of_the_window() {
@@ -26,7 +26,7 @@ fn each_command_for_the_window_is_a_request_of_its_own() {
         (ALWAYS_ON_TOP, WindowRequest::ToggleAlwaysOnTop),
         (FULLSCREEN, WindowRequest::ToggleFullscreen),
         (NEW_WINDOW, WindowRequest::NewWindow),
-        (OPEN_SETTINGS, WindowRequest::OpenSettings),
+        (OPEN_CONFIG_FILE, WindowRequest::OpenSettings),
     ] {
         session.execute(command);
         assert_eq!(session.take_window_requests(), [request], "{command:?}");
@@ -78,12 +78,6 @@ fn the_keys_for_the_window_ask_for_it_in_every_mode() {
         assert_eq!(
             session.take_window_requests(),
             [WindowRequest::NewWindow],
-            "{mode:?}"
-        );
-        press(&mut session, "ctrl+,");
-        assert_eq!(
-            session.take_window_requests(),
-            [WindowRequest::OpenSettings],
             "{mode:?}"
         );
     }

@@ -6,8 +6,13 @@
 //! be changed with certainty it is left alone and the user is told, to do
 //! it by hand.
 //!
-//! The one change there is so far is the colour scheme, which is chosen
-//! from a list while the program runs: [`set_color_scheme`].
+//! The changes there are:
+//!
+//! - the colour scheme, which is chosen from a list while the program runs:
+//!   [`set_color_scheme`];
+//! - any one key, which the settings page sets or takes out, as the user
+//!   changes a setting or puts it back to its default: `values`;
+//! - the profiles, which are tables of their own: `profiles`.
 
 use super::document::{self, Entry, Table, Value};
 use super::read::on_a_big_stack;
@@ -16,6 +21,11 @@ use super::read::on_a_big_stack;
 mod profiles;
 
 pub use profiles::{profile_problems, put_profile, take_profile};
+
+// Any one key set to a value, or taken out.
+mod values;
+
+pub use values::{Literal, remove_value, set_value};
 
 /// The text of a config file with its colour scheme set to `name`, and
 /// everything else in it as it was, character for character.

@@ -31,6 +31,7 @@ use ferterm_core::Size;
 
 use super::args::Args;
 use super::remember::{Restored, Start};
+use super::settings_page::SettingChange;
 use super::strip::Position as TabBar;
 use super::window::{Options as WindowOptions, Side};
 use crate::config::{self, Binding, Colors, Dock, Scheme, Settings, Warning};
@@ -864,6 +865,37 @@ impl Setup {
             return Err(NO_FILE_FOR_PROFILES.to_owned());
         };
         config::delete_profile(file, name)
+    }
+
+    /// Puts the setting that the page of settings asked for in the config
+    /// file, or takes it out, as [`config::write_setting`] does: the rest of
+    /// the file stays as it is. A file that is not there is made.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if there is no place for a config
+    /// file or the file cannot be changed: it cannot be read or written, or
+    /// it is not TOML that can be changed with certainty. Nothing is
+    /// written then.
+    pub fn write_setting(&self, change: &SettingChange) -> Result<(), String> {
+        let Some(file) = self.file() else {
+            return Err(
+                "this platform has no place for a config file: start the program \
+                 with --config and a file to have one"
+                    .to_owned(),
+            );
+        };
+        config::write_setting(file, &change.table, &change.key, change.to.as_ref())
+    }
+
+    /// The config file as the page of settings shows it: where it is, and
+    /// what it holds now, or `None` if it is not there, or why it cannot be
+    /// read.
+    pub fn settings_file(&self) -> (Option<String>, Result<Option<String>, String>) {
+        let Some(file) = self.file() else {
+            return (None, Ok(None));
+        };
+        (Some(file.display().to_string()), config::read_text(file))
     }
 
     /// The fonts all text is drawn in: those of the file the settings name.
@@ -1769,6 +1801,89 @@ mod tests {
         let written = fs::read_to_string(&place).unwrap();
         assert_eq!(written.trim(), "[colors]\nscheme = \"Zenburn\"");
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    fn change(table: &str, key: &str, to: Option<config::Literal>) -> SettingChange {
+        SettingChange {
+            table: table.to_owned(),
+            key: key.to_owned(),
+            to,
+        }
+    }
+
+    #[test]
+    fn a_setting_of_the_page_is_written_into_the_file_and_taken_out_again() {
+        let file = TempFile::holding("page-setting", "# mine\n[font]\nsize = 15\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let setup = Setup::read(args, no_default);
+        let size = Some(config::Literal::Integer(18));
+        setup.write_setting(&change("font", "size", size)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file.0).unwrap(),
+            "# mine\n[font]\nsize = 18\n"
+        );
+        setup.write_setting(&change("font", "size", None)).unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), "# mine\n[font]\n");
+    }
+
+    #[test]
+    fn a_setting_of_the_page_makes_the_file_and_its_folder_when_there_is_none() {
+        let file = TempFile::missing("page-setting-made");
+        let folder = file.0.with_extension("");
+        let place = folder.join("ferterm").join("config.toml");
+        let setup = Setup::read(Args::default(), || Some(place.clone()));
+        let flag = Some(config::Literal::Flag(true));
+        setup
+            .write_setting(&change("window", "always_on_top", flag))
+            .unwrap();
+        let written = fs::read_to_string(&place).unwrap();
+        assert_eq!(written.trim(), "[window]\nalways_on_top = true");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_setting_of_the_page_is_refused_where_there_is_no_file_and_where_the_file_is_not_toml() {
+        let said = without_a_file()
+            .write_setting(&change("font", "size", None))
+            .unwrap_err();
+        assert!(said.contains("no place for a config file"), "{said}");
+
+        let file = TempFile::holding("page-setting-broken", "[font\nsize = 1\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let setup = Setup::read(args, no_default);
+        let size = Some(config::Literal::Integer(2));
+        assert!(setup.write_setting(&change("font", "size", size)).is_err());
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), "[font\nsize = 1\n");
+    }
+
+    #[test]
+    fn the_page_is_given_the_place_and_the_text_of_the_file() {
+        let (place, text) = without_a_file().settings_file();
+        assert_eq!((place, text), (None, Ok(None)));
+
+        let file = TempFile::holding("page-file", "[font]\nsize = 15\n");
+        let args = Args {
+            config: Some(file.0.clone()),
+            ..Args::default()
+        };
+        let (place, text) = Setup::read(args, no_default).settings_file();
+        assert_eq!(place, Some(file.0.display().to_string()));
+        assert_eq!(text, Ok(Some("[font]\nsize = 15\n".to_owned())));
+
+        let missing = TempFile::missing("page-file-missing");
+        let args = Args {
+            config: Some(missing.0.clone()),
+            ..Args::default()
+        };
+        let (place, text) = Setup::read(args, no_default).settings_file();
+        assert_eq!(place, Some(missing.0.display().to_string()));
+        assert_eq!(text, Ok(None));
     }
 
     #[test]

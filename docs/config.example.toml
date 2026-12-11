@@ -663,7 +663,7 @@ scheme = "Tabby Default"
 #   toggle_notify_on_activity toggle_notify_when_done
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
-#   command_palette choose_color_scheme open_settings
+#   command_palette choose_color_scheme open_settings open_config_file
 #   quit
 #
 # command_palette lists them all, each with what it does and the keys it has
@@ -1004,11 +1004,31 @@ scheme = "Tabby Default"
 # the file as it is; Escape puts the window back as it was. It has no keys: it
 # is found with command_palette.
 #
-# open_settings opens this file in your editor, and makes it from this
+# open_settings shows the settings in a tab of their own, or the tab that
+# shows them. It is on ctrl+, in every mode. They are in sections: the
+# tables of this file, in the order they are in here with the colours first,
+# then the key bindings in force, and the profiles. Each setting is shown
+# with what it does in the words of this file, what it is now and what it is
+# without a setting here. It is changed where it is shown, and the change is
+# written into this file, leaving the rest of it as it is, and applied as a
+# saved file is. Space or enter changes a flag, left and right (or h and l)
+# go through the words of a choice, enter types a number, a colour or a text
+# on a line, which enter applies once it is something the setting takes and
+# escape leaves as it was, and delete or backspace takes the setting out of
+# this file, which puts it back to its default. The colour schemes are
+# listed under scheme in [colors], and the window is shown in each as the
+# selection moves over it; enter keeps one. Up and down (or k and j), page
+# up, page down, home and end move over the rows, tab (or ctrl+j and ctrl+k)
+# goes between the sections and the rows, / searches every setting by its
+# name and by what it says, escape leaves a line or the search, and q closes
+# the tab. The mouse clicks a section, a row, or the value of a flag or a
+# choice, and its wheel scrolls. The bindings and the profiles are changed in
+# this file, or, for the profiles, with the commands that the page lists.
+#
+# open_config_file opens this file in your editor, and makes it from this
 # example first, with its folder, if there is none. The editor is the
 # program that the system has set up for files called .toml, and Notepad
-# where there is none. It is on ctrl+, in every mode. FerTerm reads the
-# file again each time it is saved. The colours, the font, the window and
+# where there is none. FerTerm reads the file again each time it is saved. The colours, the font, the window and
 # the key bindings are applied at once; the shell and the scrollback are
 # what the panes opened from then on start with. A file that is not valid
 # TOML is not applied at all, and the window says so until it is put right.

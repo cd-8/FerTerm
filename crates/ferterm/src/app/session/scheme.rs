@@ -24,6 +24,7 @@ impl Session {
     /// with this one selected.
     pub fn set_color_scheme(&mut self, scheme: &'static Scheme) {
         self.scheme = scheme;
+        self.refresh_page();
     }
 
     /// The colour scheme that the window is to be shown in now: the one
@@ -34,7 +35,9 @@ impl Session {
     /// to follow the selection and to put the window back.
     pub fn color_scheme(&self) -> &'static Scheme {
         let preview = self.modal.as_ref().and_then(|modal| modal.preview());
-        preview.unwrap_or(self.scheme)
+        preview
+            .or_else(|| self.page_preview())
+            .unwrap_or(self.scheme)
     }
 
     /// The scheme that the user chose from the list since the last call,
@@ -58,5 +61,6 @@ impl Session {
     pub(super) fn keep_scheme(&mut self, scheme: &'static Scheme) {
         self.scheme = scheme;
         self.kept_scheme = Some(scheme);
+        self.refresh_page();
     }
 }

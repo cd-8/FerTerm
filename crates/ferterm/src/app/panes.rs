@@ -48,6 +48,8 @@ pub enum Source<'a> {
     Profile(&'a Profile),
     /// The recording in this file, played from its start.
     Recording(&'a Path),
+    /// The page of settings, which nothing feeds: FerTerm writes it itself.
+    Page,
 }
 
 /// Makes a new pane. It is given the id the pane is to have, how many cells
@@ -382,6 +384,7 @@ pub(super) mod tests {
                     })
                 }
                 Source::Recording(file) => Ok(Pane::replay(id, file, size, SCROLLBACK, wake)),
+                Source::Page => Ok(Pane::page(id, size)),
             }
         };
         let shells = Shells {

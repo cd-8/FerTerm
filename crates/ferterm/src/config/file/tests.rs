@@ -429,3 +429,86 @@ fn the_problems_of_a_profile_are_those_of_reading_it_from_a_file() {
     assert!(problems[0].contains("has no `host`"), "{problems:?}");
     assert!(profile_problems(&program(" ", "x"))[0].contains("no `name`"));
 }
+
+// --- Writing any one setting ---
+
+#[test]
+fn a_setting_is_put_in_a_file_that_is_not_there_and_makes_it() {
+    let folder = TempFolder::new();
+    write_setting(
+        &folder.file(),
+        "font",
+        "size",
+        Some(&edit::Literal::Integer(18)),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.file()).unwrap(),
+        "[font]\nsize = 18\n"
+    );
+    assert_eq!(load(&folder.file()).0.font.size, 18.0);
+}
+
+#[test]
+fn a_setting_is_put_in_and_taken_out_leaving_the_rest_of_the_file_as_it_is() {
+    let folder = TempFolder::new();
+    let text = "# mine\n[font]\nsize = 15 # nice\n\n[window]\ncolumns = 100\n";
+    let file = folder.made(text.as_bytes());
+    write_setting(&file, "font", "size", Some(&edit::Literal::Integer(18))).unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "# mine\n[font]\nsize = 18 # nice\n\n[window]\ncolumns = 100\n"
+    );
+    write_setting(&file, "window", "columns", None).unwrap();
+    let left = fs::read_to_string(&file).unwrap();
+    assert!(!left.contains("columns"), "{left}");
+    assert!(
+        left.starts_with("# mine\n[font]\nsize = 18 # nice\n"),
+        "{left}"
+    );
+}
+
+#[test]
+fn taking_out_a_setting_that_is_not_in_a_file_that_is_not_there_makes_nothing() {
+    let folder = TempFolder::new();
+    write_setting(&folder.file(), "font", "size", None).unwrap();
+    assert!(!folder.file().exists());
+}
+
+#[test]
+fn a_setting_is_not_written_into_a_file_that_cannot_be_changed_with_certainty() {
+    let folder = TempFolder::new();
+    let broken = folder.made(b"[font\nsize = 1\n");
+    let error = write_setting(&broken, "font", "size", Some(&edit::Literal::Integer(2)));
+    assert!(error.unwrap_err().contains("not valid TOML"));
+    assert_eq!(fs::read(&broken).unwrap(), b"[font\nsize = 1\n");
+}
+
+#[test]
+fn a_setting_that_is_in_the_file_as_it_is_asked_for_leaves_the_file_alone() {
+    let folder = TempFolder::new();
+    let file = folder.made(b"[font]\nsize = 18\n");
+    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    write_setting(&file, "font", "size", Some(&edit::Literal::Integer(18))).unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), before);
+}
+
+// --- Reading the text ---
+
+#[test]
+fn the_text_of_a_file_is_read_as_it_is_and_a_file_that_is_not_there_has_none() {
+    let folder = TempFolder::new();
+    assert_eq!(read_text(&folder.file()), Ok(None));
+    let file = folder.made(b"[font]\r\nsize = 18\r\n");
+    assert_eq!(
+        read_text(&file),
+        Ok(Some("[font]\r\nsize = 18\r\n".to_owned()))
+    );
+}
+
+#[test]
+fn a_file_that_is_not_text_cannot_be_read_as_it_and_says_why() {
+    let folder = TempFolder::new();
+    let file = folder.made(&[0xFF, 0xFE, b'[', 0]);
+    assert!(read_text(&file).unwrap_err().contains("not UTF-8"));
+}
