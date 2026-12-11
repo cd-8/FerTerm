@@ -286,7 +286,11 @@ fn what_is_typed_lists_the_commands_it_is_found_in_and_sets_apart_where() {
     let overlay = shown(&mut choosing, &terminal);
     assert_eq!(
         rows(&overlay)[1..],
-        [row("increase_font_size", "ctrl+=", "Make the text bigger")]
+        [row(
+            "increase_font_size",
+            "ctrl+=, ctrl++",
+            "Make the text bigger"
+        )]
     );
     let description = 1 + NAME + 2 + KEYS + 2;
     let at: Vec<usize> = (description + 14..description + 20).collect();
@@ -1236,6 +1240,7 @@ fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
         Command::MoveTabLeft,
         Command::MoveTabRight,
         Command::DuplicateTab,
+        Command::CopyCurrentPath,
         Command::Split(Direction::Right),
         Command::Split(Direction::Down),
         Command::Split(Direction::Left),

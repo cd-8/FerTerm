@@ -339,11 +339,12 @@ bright_white = "#F2F2F2"    # 15
 #   move_line_start move_line_end move_top move_bottom
 #   scroll_line_up scroll_line_down
 #   scroll_half_page_up scroll_half_page_down
-#   scroll_page_up scroll_page_down
+#   scroll_page_up scroll_page_down scroll_to_top scroll_to_bottom
 #   yank copy paste
 #   search_forward search_backward search_next search_previous
 #   hint_copy hint_open
 #   toggle_recording play_recording
+#   select_all copy_current_path save_output clear_scrollback
 #   split_left split_down split_up split_right
 #   focus_pane_left focus_pane_down focus_pane_up focus_pane_right
 #   focus_next_pane focus_previous_pane toggle_pane_zoom
@@ -488,13 +489,13 @@ bright_white = "#F2F2F2"    # 15
 # with every pane in them. The one shown stays shown. They have no keys.
 #
 # tab_menu lists what can be done to the tab that is shown: rename it,
-# colour it, move it left or right, duplicate it, split its pane on any
-# side, close it, close the other tabs, those to the right of it or those to
-# the left of it. Choosing an entry runs its command, as in
-# command_palette. It has no key, and a click with the right button on a
-# tab opens it, after showing that tab. A click with the middle button on a
-# tab closes it, and so does a click on the cross that is on the tab under
-# the pointer.
+# colour it, move it left or right, duplicate it, copy the directory of its
+# pane (copy_current_path), split its pane on any side, close it, close the
+# other tabs, those to the right of it or those to the left of it. Choosing
+# an entry runs its command, as in command_palette. It has no key, and a
+# click with the right button on a tab opens it, after showing that tab. A
+# click with the middle button on a tab closes it, and so does a click on
+# the cross that is on the tab under the pointer.
 #
 # choose_profile lists the profiles there are, to choose one by typing and
 # open a tab with it, as a command is chosen from command_palette: those of
@@ -550,6 +551,62 @@ bright_white = "#F2F2F2"    # 15
 # that many tenths of the way, + and - (or ] and [) double the speed and
 # halve it, and q closes the pane. In normal mode the pane is like any
 # other: its text can be scrolled through, searched and copied.
+#
+# scroll_to_top and scroll_to_bottom scroll the view of the pane the
+# keyboard is in to the oldest line it holds, and back down to the live
+# screen. In normal mode the cursor goes along, to the first line held or
+# to the last, as it does when a page scrolled goes on to the end (g g and
+# G move the cursor to the oldest line and the newest one with text, and
+# the view follows it). In insert mode they, and the scroll commands that
+# move less, work on the view alone: they are on the keys that Windows
+# Terminal and Tabby have for them, shift+pageup and shift+pagedown for
+# scroll_page_up and scroll_page_down, ctrl+shift+up and ctrl+shift+down
+# for scroll_line_up and scroll_line_down, and ctrl+shift+home and
+# ctrl+shift+end for scroll_to_top and scroll_to_bottom. The shell does not
+# get those six chords; with the Shift or the Control left off the keys are
+# the shell's. Typing, or pasting, returns the view to the live screen.
+#
+# select_all selects every line the pane holds, scrollback and screen, from
+# the oldest to the newest one with anything on it, as a selection by
+# lines does in visual mode, with the view at the end of it. It is on
+# ctrl+shift+a in every mode. From insert mode it enters normal mode, for
+# the selection belongs to it: y copies it and goes on in normal mode, copy
+# copies it and stays in visual mode, and i goes back to the shell. copy is
+# on ctrl+shift+c in insert mode, and in visual mode too, so that the keys
+# that select all and copy it are the same wherever they are pressed.
+#
+# copy_current_path puts the directory that the pane is in on the clipboard
+# and says which in a notice, as Tabby's "Copy current path" does. That is
+# the directory its shell says it is in (a shell that writes OSC 7 or
+# OSC 9;9 in its prompt does), and else the one the pane was started in
+# if its profile has a directory. If there is none, a notice says so. It
+# has no key: the palette has it, and so does the menu of a tab.
+#
+# save_output writes all the text of the pane to a file, as Tabby's "Export
+# to file" does: scrollback and screen as a pane copies them, a line that
+# wrapped being one line, with the blanks after the end of a line and the
+# blank rows below the last text left out, and one line break at the end,
+# which is \r\n on Windows. A line over the bottom of the pane asks for the
+# file, and starts with one made up in the user's Documents folder (the one
+# Windows says, which may be on OneDrive): ferterm-, what the pane is
+# called, and the moment in UTC, as in ferterm-bash-2026-12-11T14-03-22Z.txt.
+# Enter writes it, Escape leaves, ctrl+u empties the line, and what is typed
+# that is not a whole path is a file in the Documents folder. A notice
+# says where the text went. A file that is there is never written over: the
+# line is asked again as it was typed, with a notice, for another name. So it
+# is when the file cannot be made, and the notice says why; no folder is made
+# for it. It has no key: the palette has it.
+#
+# clear_scrollback forgets the lines of the pane that have scrolled off its
+# screen, and returns its view to the live screen. The screen stays as it
+# is, and so does the shell, which is not told. In normal mode a cursor or
+# a selection that was on lines that went moves to the oldest one left. It
+# has no key: the palette has it. A shell that writes the escape sequence
+# for it (ESC [ 3 J) does the same.
+#
+# increase_font_size is on ctrl+= and on ctrl++, which is Ctrl and Shift
+# with the key of the equals sign on a keyboard that types a plus there, as
+# Tabby has it.
 
 # Insert mode: keys go to the shell, except the few that are bound.
 [keys.insert]

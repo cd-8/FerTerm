@@ -107,4 +107,7 @@ pub enum Outcome {
     /// Take the modal down and then give the tab on show this colour, or
     /// none.
     TabColor(Option<Rgb>),
+    /// Take the modal down and then write the text of the focused pane to
+    /// the file at this path, as the user typed it.
+    SaveOutput(String),
 }

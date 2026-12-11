@@ -146,3 +146,23 @@ fn any_question_can_be_asked_with_its_own_answer() {
         Outcome::Tell("abab".to_owned())
     );
 }
+
+#[test]
+fn the_line_that_asks_for_a_file_starts_with_the_path_and_answers_with_what_is_left_of_it() {
+    let mut line = Asking::output_path(r"C:\Users\ada\Documents\ferterm-bash.txt");
+    assert_eq!(
+        shown(&mut line).as_deref(),
+        Some(r"save output to: C:\Users\ada\Documents\ferterm-bash.txt")
+    );
+    // The end of the path is edited by backspace, and all of it by ctrl+u.
+    for _ in 0..3 {
+        line.key(Key::Backspace, NO_MODS);
+    }
+    type_keys(&mut line, "log");
+    assert_eq!(
+        line.key(Key::Enter, NO_MODS),
+        Outcome::SaveOutput(r"C:\Users\ada\Documents\ferterm-bash.log".to_owned())
+    );
+    let mut again = Asking::output_path("a.txt");
+    assert_eq!(again.key(Key::Escape, NO_MODS), Outcome::Leave);
+}
