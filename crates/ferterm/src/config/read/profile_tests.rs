@@ -70,6 +70,7 @@ on_exit = "reconnect"
     let expected = Profile {
         place: Place(Some(2)),
         name: "Ubuntu".to_owned(),
+        group: None,
         kind: Kind::Program,
         program: Some(r"C:\Windows\System32\wsl.exe".to_owned()),
         args: vec!["-d".to_owned(), "Ubuntu".to_owned()],
