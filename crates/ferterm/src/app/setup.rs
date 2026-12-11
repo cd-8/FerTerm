@@ -847,6 +847,7 @@ fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<P
             .collect(),
         tab_color: wanted.tab_color,
         color_scheme: wanted.color_scheme.clone(),
+        dynamic_title: wanted.dynamic_title.unwrap_or(true),
         on_exit: wanted.on_exit.map_or(on_exit, self::on_exit),
     })
 }

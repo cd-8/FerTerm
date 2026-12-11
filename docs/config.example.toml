@@ -192,6 +192,17 @@ on_exit = "auto"
 # The name of the colour scheme that the panes of this profile are drawn
 # in: a string. Without it, the colours of [colors].
 # color_scheme = "Solarized"
+# Whether the tab of this profile shows the title that the program in its
+# pane sets, as a shell does for the folder it is in or a program for what
+# it is busy with: true or false. A console reports the path of the program
+# as the first title, which says less than the name of the profile does, so
+# the tab is called after the profile for as long as the title is only that
+# path or the name of the program (and the arguments it was started with),
+# and after the title once it is more than that. With false the tab is called
+# after the profile whatever the program sets, as with the disableDynamicTitle
+# of Tabby. Without this key it is true. A name given to the tab with
+# rename_tab stands over both.
+# dynamic_title = false
 # What becomes of the pane when its program has ended: one of "close",
 # "keep", "auto" or "reconnect". "close" closes the pane. "keep" leaves the
 # pane with what it showed and a line that says that the program ended, and

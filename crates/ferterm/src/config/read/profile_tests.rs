@@ -64,6 +64,7 @@ directory = '\\wsl$\Ubuntu\home\me'
 env = { TERM = "xterm-256color", EDITOR = "nvim" }
 tab_color = "#E95420"
 color_scheme = "Solarized"
+dynamic_title = false
 on_exit = "reconnect"
 "##;
     let expected = Profile {
@@ -79,6 +80,7 @@ on_exit = "reconnect"
         ],
         tab_color: Some([0xE9, 0x54, 0x20]),
         color_scheme: Some("Solarized".to_owned()),
+        dynamic_title: Some(false),
         on_exit: Some(OnExit::Reconnect),
         ssh: Connection::default(),
         serial: Serial::default(),

@@ -461,7 +461,13 @@ impl Pane {
 
     /// Adds to `title` what a tab is to call the pane.
     ///
-    /// For a shell that is the title it has set, or the program's name.
+    /// For a shell that is the title it has set, or the name of the profile
+    /// it was started from, which is what it is called until it sets one.
+    /// The name stands as well for a title that is only the program's own
+    /// path, which is what the console reports first, and for every title
+    /// where the profile says that its tab keeps its name
+    /// (`Profile::dynamic_title`). A pane started from no profile, or from
+    /// one that has no name, is called [`UNTITLED`] in place of the name.
     /// While the pane is being recorded it follows [`RECORDING`] and the
     /// size of the recording so far, which changes only as the recording
     /// grows: asking again when the pane was pumped is often enough.
@@ -472,11 +478,18 @@ impl Pane {
     pub fn title(&self, title: &mut String) {
         match &self.kind {
             Kind::Live(live) => {
-                let named = self.profile.as_ref().map(|profile| profile.name.as_str());
-                live.title(
-                    title,
-                    named.filter(|name| !name.is_empty()).unwrap_or(UNTITLED),
-                );
+                let profile = self.profile.as_ref();
+                let named = profile.map(|profile| profile.name.as_str());
+                let named = named.filter(|name| !name.is_empty());
+                // With no name to show in its place, a title is better than
+                // none.
+                let shown = |set: &str| {
+                    profile.is_none_or(|profile| {
+                        (profile.dynamic_title || named.is_none())
+                            && !profile.is_titled_by_its_program(set)
+                    })
+                };
+                live.title(title, named.unwrap_or(UNTITLED), shown);
             }
             Kind::Replay(replay) => replay.title(title),
         }

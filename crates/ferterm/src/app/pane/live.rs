@@ -446,15 +446,19 @@ impl Live {
     }
 
     /// Adds to `title` what a tab is to call the pane: the title that the
-    /// shell has set, or `unset` where it has set none. While a recording
-    /// is being made, that follows the mark of one and the size of its file
-    /// so far.
-    pub fn title(&self, title: &mut String, unset: &str) {
+    /// shell has set, or `unset` where it has set none, or none that `shown`
+    /// says is to be shown. While a recording is being made, that follows
+    /// the mark of one and the size of its file so far.
+    pub fn title(&self, title: &mut String, unset: &str, shown: impl FnOnce(&str) -> bool) {
         if let Some(bytes) = self.tap.bytes() {
             let _ = write!(title, "{RECORDING} {} ", Bytes(bytes));
         }
         let set = self.terminal.title();
-        title.push_str(if set.is_empty() { unset } else { set });
+        title.push_str(if set.is_empty() || !shown(set) {
+            unset
+        } else {
+            set
+        });
     }
 
     /// True while what the terminal is fed is being recorded.
