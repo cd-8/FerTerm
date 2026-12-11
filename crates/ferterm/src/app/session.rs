@@ -104,7 +104,7 @@ use std::time::{Duration, Instant};
 use ferterm_core::{Key, Mods, ProgressState, Size, Terminal};
 
 use super::area::Area;
-use super::frame::{Overlay, PaneView, Patches};
+use super::frame::{CursorLook, Overlay, PaneView, Patches};
 use super::modal::{self, Choosing, Hinting, Modal};
 use super::normal::{Direction, Normal, Scroll, Selection};
 use super::pane::{Pane, PaneId, UNTITLED};
@@ -689,6 +689,8 @@ impl Session {
                 // focused one is, and the zoomed pane is the focused one.
                 broadcast: active && broadcasting && pane.takes_text(),
                 zoomed: active && zoomed && has_focus,
+                cursor: CursorLook::default(),
+                flash: false,
             };
             (view, pane.terminal_mut())
         });
