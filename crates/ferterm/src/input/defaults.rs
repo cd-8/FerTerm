@@ -80,6 +80,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (ANY,    "ctrl+shift+t",     "choose_profile"),
     (ANY,    "ctrl+shift+e",     "choose_profile"),
     (ANY,    "ctrl+shift+d",     "duplicate_tab"),
+    // The tab that was closed is brought back on the chord of undo, with
+    // the Shift that the chords of tabs have.
+    (ANY,    "ctrl+shift+z",     "reopen_closed_tab"),
     // A pane is closed on the same letter, with the Shift of the chords
     // that make one.
     (ANY,    "ctrl+shift+w",     "close_pane"),
@@ -333,12 +336,14 @@ mod tests {
         ("alt+0", Command::GoToTab(10)),
     ];
 
-    /// The chords that choose a profile for a tab, and open a tab like the
-    /// one in front, in every mode as well.
+    /// The chords that choose a profile for a tab, open a tab like the one
+    /// in front, and open again the tab that was closed, in every mode as
+    /// well.
     const PROFILES: &[(&str, Command)] = &[
         ("ctrl+shift+t", Command::ChooseProfile),
         ("ctrl+shift+e", Command::ChooseProfile),
         ("ctrl+shift+d", Command::DuplicateTab),
+        ("ctrl+shift+z", Command::ReopenClosedTab),
     ];
 
     /// The chords of the window, in every mode as well.
@@ -569,7 +574,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 49);
+        assert_eq!(taken.len(), 50);
 
         let named = [
             Key::Enter,
@@ -610,7 +615,7 @@ mod tests {
         // (the letters, the brackets, `=`, `-`, the digits) and once where it
         // is kept (space and Enter, F11 which Shift does not change, and the
         // Tab and page keys of the tabs).
-        assert_eq!(commands, 42 * 2 + 3 + 4);
+        assert_eq!(commands, 43 * 2 + 3 + 4);
     }
 
     #[test]

@@ -207,6 +207,12 @@ pub enum Command {
     /// Start the program of the focused pane again in that pane, with
     /// what the pane shows kept above it.
     RestartPane,
+    /// Open again the tab that was closed last, where it was: with its
+    /// name and colour, its panes as they were divided, and in each what
+    /// ran in it, in the directory it was in. What the panes showed is
+    /// gone. The last ten tabs that were closed are kept, each coming back
+    /// in turn; nothing happens when there are none.
+    ReopenClosedTab,
 
     IncreaseFontSize,
     DecreaseFontSize,
@@ -351,6 +357,7 @@ command_names! {
     "choose_profile"        => ChooseProfile,
     "duplicate_tab"         => DuplicateTab,
     "restart_pane"          => RestartPane,
+    "reopen_closed_tab"     => ReopenClosedTab,
 
     "increase_font_size"    => IncreaseFontSize,
     "decrease_font_size"    => DecreaseFontSize,
@@ -480,6 +487,7 @@ impl Command {
             ChooseProfile => "Open a tab with a profile chosen from a list",
             DuplicateTab => "Open a tab like this one",
             RestartPane => "Start the pane's program again, keeping its text",
+            ReopenClosedTab => "Open the tab that was closed last again",
 
             IncreaseFontSize => "Make the text bigger",
             DecreaseFontSize => "Make the text smaller",
@@ -655,6 +663,7 @@ mod tests {
                 "choose_profile",
                 "duplicate_tab",
                 "restart_pane",
+                "reopen_closed_tab",
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size",

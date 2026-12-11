@@ -123,6 +123,32 @@ impl TabNote {
         }
     }
 
+    /// The tab without the panes that cannot be started again, which are
+    /// those that have no start: a split that loses one side is its other
+    /// side. `None` if no pane is left.
+    ///
+    /// The focus goes to the first pane left if its own is gone, and a zoom
+    /// that is gone, or is of the only pane left, is none.
+    pub fn pruned(self) -> Option<TabNote> {
+        let shape = prune(&self.tab.shape, &self.starts)?;
+        let panes = shape.panes();
+        let focused = if panes.contains(&self.tab.focused) {
+            self.tab.focused
+        } else {
+            panes[0]
+        };
+        let zoomed = self.tab.zoomed.filter(|zoomed| panes.len() > 1 && panes.contains(zoomed));
+        Some(TabNote {
+            tab: TabShape {
+                shape,
+                focused,
+                zoomed,
+                ..self.tab
+            },
+            starts: self.starts,
+        })
+    }
+
     /// The tab as the file holds it, or `None` if there is nothing of it to
     /// hold: no pane of it can be started again, or there are more panes or
     /// splits than the file can be read back with.
@@ -181,6 +207,27 @@ impl TabNote {
                 (one, other) => one.or(other),
             },
         }
+    }
+}
+
+/// `shape` of the panes that have a start.
+fn prune(shape: &Shape, starts: &HashMap<PaneId, Start>) -> Option<Shape> {
+    match shape {
+        Shape::Pane(pane) => starts.contains_key(pane).then_some(Shape::Pane(*pane)),
+        Shape::Split {
+            axis,
+            share,
+            first,
+            second,
+        } => match (prune(first, starts), prune(second, starts)) {
+            (Some(first), Some(second)) => Some(Shape::Split {
+                axis: *axis,
+                share: *share,
+                first: Box::new(first),
+                second: Box::new(second),
+            }),
+            (one, other) => one.or(other),
+        },
     }
 }
 

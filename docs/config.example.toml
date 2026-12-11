@@ -424,7 +424,7 @@ scheme = "Tabby Default"
 #   go_to_tab_6 go_to_tab_7 go_to_tab_8 go_to_tab_9 go_to_tab_10
 #   toggle_last_tab close_other_tabs
 #   close_tabs_to_the_right close_tabs_to_the_left tab_menu
-#   choose_profile duplicate_tab restart_pane
+#   choose_profile duplicate_tab restart_pane reopen_closed_tab
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
 #   command_palette choose_color_scheme open_settings
@@ -584,6 +584,17 @@ scheme = "Tabby Default"
 # above it, and so does its scrollback. It has no keys: the palette has it.
 # A pane whose program has ended and is kept (see on_exit below) is started
 # again by Enter, or by any key for an ssh profile, as it says.
+#
+# reopen_closed_tab opens again the tab that was closed last, in the place
+# it had in the row, and shows it. It comes back with its name and colour,
+# its panes divided as they were, the one that had the keyboard and the one
+# that was zoomed, and in each pane what ran there, in the directory it was
+# in: a profile, or a connection made from the list of choose_profile, is
+# started again. The panes are new, and what they showed is gone. The last
+# ten tabs that were closed are kept, each coming back in turn, until
+# FerTerm is closed, and a tab that went with the shell that ended is one of
+# them. It is on ctrl+shift+z in every mode, and does nothing when no tab
+# has been closed.
 #
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the
