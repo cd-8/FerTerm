@@ -71,10 +71,7 @@ impl Catalog {
         let mut found = self.shells().to_vec();
         found.extend(self.ports());
         for profile in found {
-            if !all[..own]
-                .iter()
-                .any(|own| same(&own.name, &profile.name))
-            {
+            if !all[..own].iter().any(|own| same(&own.name, &profile.name)) {
                 all.push(profile);
             }
         }
@@ -255,7 +252,13 @@ mod tests {
         let mut catalog = Catalog::new(own, Some(shells), OnExit::Auto).with_ports(ports);
         assert_eq!(
             names(&catalog.list()),
-            ["Work", "Command Prompt", "Git Bash", "Serial COM3", "Serial COM4"]
+            [
+                "Work",
+                "Command Prompt",
+                "Git Bash",
+                "Serial COM3",
+                "Serial COM4"
+            ]
         );
         let port = catalog.find("serial com4").unwrap();
         assert_eq!(port.describe(), "serial COM4 115200 8N1");
@@ -305,6 +308,9 @@ mod tests {
         let mut catalog = Catalog::new(Vec::new(), None, OnExit::Reconnect).with_ports(ports);
         assert_eq!(catalog.list()[0].on_exit, OnExit::Reconnect);
         let typed = catalog.connect(Run::Serial(Serial::on("COM7")));
-        assert_eq!((typed.on_exit, typed.name.as_str()), (OnExit::Reconnect, "COM7"));
+        assert_eq!(
+            (typed.on_exit, typed.name.as_str()),
+            (OnExit::Reconnect, "COM7")
+        );
     }
 }

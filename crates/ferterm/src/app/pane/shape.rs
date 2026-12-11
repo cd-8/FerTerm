@@ -287,7 +287,10 @@ mod tests {
     #[test]
     fn text_is_echoed_as_it_is_and_in_any_language() {
         assert_eq!(echo(b"AT+CSQ"), b"AT+CSQ");
-        assert_eq!(echo("na\u{ef}ve \u{4e16}".as_bytes()), "na\u{ef}ve \u{4e16}".as_bytes());
+        assert_eq!(
+            echo("na\u{ef}ve \u{4e16}".as_bytes()),
+            "na\u{ef}ve \u{4e16}".as_bytes()
+        );
         assert_eq!(echo(b"a\tb"), b"a\tb");
         assert_eq!(echo(b""), b"");
     }
@@ -354,7 +357,10 @@ mod tests {
     #[test]
     fn a_device_that_ends_its_lines_with_cr_has_them_ended_with_cr_lf() {
         let serial = serial(|serial| serial.output_newline = ReceivedNewline::CrToCrLf);
-        assert_eq!(shaped(Output::serial(&serial), &[b"a\rb\r\nc"]), b"a\r\nb\r\nc");
+        assert_eq!(
+            shaped(Output::serial(&serial), &[b"a\rb\r\nc"]),
+            b"a\r\nb\r\nc"
+        );
     }
 
     #[test]
@@ -362,7 +368,10 @@ mod tests {
         let serial = serial(|serial| serial.output_newline = ReceivedNewline::CrToCrLf);
         let output = Output::serial(&serial);
         // A `CR LF` that is cut between the two is still one new line.
-        assert_eq!(shaped(output.clone(), &[b"a\r", b"\nb\r", b"c"]), b"a\r\nb\r\nc");
+        assert_eq!(
+            shaped(output.clone(), &[b"a\r", b"\nb\r", b"c"]),
+            b"a\r\nb\r\nc"
+        );
         assert_eq!(shaped(output, &[b"a\r\nb\rc"]), b"a\r\nb\r\nc");
     }
 
@@ -402,7 +411,11 @@ mod tests {
         let text = b"one\ntwo\nthree\n";
         for buf_len in [1, 2, 5, 100] {
             let reader = Shaped::new(Cursor::new(text.to_vec()), Output::serial(&serial));
-            assert_eq!(read_all(reader, buf_len), b"one\r\ntwo\r\nthree\r\n", "{buf_len}");
+            assert_eq!(
+                read_all(reader, buf_len),
+                b"one\r\ntwo\r\nthree\r\n",
+                "{buf_len}"
+            );
         }
     }
 
@@ -442,7 +455,9 @@ mod tests {
                 Err(io::Error::new(io::ErrorKind::BrokenPipe, "unplugged"))
             }
         }
-        let error = Shaped::new(Gone, Output::Hex).read(&mut [0; 8]).unwrap_err();
+        let error = Shaped::new(Gone, Output::Hex)
+            .read(&mut [0; 8])
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 }

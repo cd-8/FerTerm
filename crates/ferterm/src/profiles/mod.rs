@@ -434,8 +434,14 @@ mod tests {
 
     #[test]
     fn a_telnet_connection_and_a_serial_port_are_described_by_where_they_go() {
-        assert_eq!(Profile::running(telnet()).describe(), "telnet example.org:2323");
-        assert_eq!(Profile::running(serial()).describe(), "serial COM3 115200 8N1");
+        assert_eq!(
+            Profile::running(telnet()).describe(),
+            "telnet example.org:2323"
+        );
+        assert_eq!(
+            Profile::running(serial()).describe(),
+            "serial COM3 115200 8N1"
+        );
     }
 
     #[test]

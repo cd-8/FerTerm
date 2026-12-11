@@ -26,10 +26,10 @@
 //! of a COM port, which no host is called in practice: a host that is, is
 //! asked for with `ssh://`.
 
+use super::Run;
 use super::serial::Serial;
 use super::ssh::Ssh;
 use super::telnet::Telnet;
-use super::Run;
 use crate::serial::{Settings, parse_baud};
 
 /// What `ssh://` starts an address with.
@@ -438,7 +438,15 @@ mod tests {
     fn a_com_port_that_is_none_is_what_it_is_otherwise() {
         // No number, a number of zero, one that is too long, and a speed that
         // is none. The last is a host and a port, which it cannot be.
-        for text in ["COM", "COM0", "COM00", "COM12345", "COM3:", "COM3:0", "COM3:fast"] {
+        for text in [
+            "COM",
+            "COM0",
+            "COM00",
+            "COM12345",
+            "COM3:",
+            "COM3:0",
+            "COM3:fast",
+        ] {
             assert_eq!(serial_of(text), None, "{text:?}");
         }
         assert_eq!(told("COM3:fast"), None);

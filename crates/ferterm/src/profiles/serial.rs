@@ -58,12 +58,7 @@ impl Serial {
     /// control after it where there is some.
     pub fn line(&self) -> String {
         let settings = &self.settings;
-        let mut line = format!(
-            "{} {} {}",
-            settings.port,
-            settings.baud,
-            settings.frame()
-        );
+        let mut line = format!("{} {} {}", settings.port, settings.baud, settings.frame());
         if settings.flow_control != FlowControl::None {
             line.push(' ');
             line.push_str(&settings.flow_control.to_string());

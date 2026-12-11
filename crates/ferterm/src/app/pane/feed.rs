@@ -214,7 +214,13 @@ impl Connection {
     ///
     /// The feed is sent to `made` before the pane is told that it is, so that
     /// a pane that has read of the connection finds the feed.
-    pub fn run(self, size: Size, made: Sender<Feed>, queue: SyncSender<Vec<u8>>, notify: &dyn Fn()) {
+    pub fn run(
+        self,
+        size: Size,
+        made: Sender<Feed>,
+        queue: SyncSender<Vec<u8>>,
+        notify: &dyn Fn(),
+    ) {
         let Connection {
             opened,
             failure,

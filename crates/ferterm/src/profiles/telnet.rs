@@ -94,11 +94,13 @@ mod tests {
 
     #[test]
     fn what_cannot_be_a_host_or_a_port_is_said_why() {
-        let check = |host: &str, port| Telnet {
-            host: host.to_owned(),
-            port,
-        }
-        .check();
+        let check = |host: &str, port| {
+            Telnet {
+                host: host.to_owned(),
+                port,
+            }
+            .check()
+        };
         assert_eq!(check("", 23), Err("the host is empty".to_owned()));
         assert!(check("-v", 23).unwrap_err().contains("hyphen"));
         assert!(check("a b", 23).unwrap_err().contains("blank"));

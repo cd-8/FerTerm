@@ -195,7 +195,12 @@ impl Live {
             // How the output ended is no news for a shell.
             let _ = forward(reader, queue, notify);
         })?;
-        Ok(Live::with(terminal, Feed::Pty(pty), reading, Typing::default()))
+        Ok(Live::with(
+            terminal,
+            Feed::Pty(pty),
+            reading,
+            Typing::default(),
+        ))
     }
 
     /// A pane that is fed by `feed`, and whose output is read by the thread
