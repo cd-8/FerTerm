@@ -29,6 +29,10 @@
 //!   else is chosen from one, and which of its entries is selected.
 //! - `recordings`: the folder recordings are kept in, what a new one is
 //!   called there and which ones it holds.
+//! - `remember`: what the window keeps of its tabs, for the next run and for
+//!   the tabs that were closed: what each pane was started with, the
+//!   description of the tabs for the file, and when the file is to be
+//!   written.
 //! - `modal`: hint mode, the command palette and the list of recordings as
 //!   the session has them: the keys each takes while it is up, what a pick
 //!   does, and what is shown of each over a pane.
@@ -117,6 +121,9 @@ mod palette;
 mod pane;
 mod panes;
 mod recordings;
+// The session wires this next.
+#[allow(dead_code)]
+mod remember;
 mod session;
 mod setup;
 mod strip;
