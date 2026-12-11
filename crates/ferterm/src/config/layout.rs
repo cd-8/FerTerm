@@ -10,7 +10,9 @@ use std::path::PathBuf;
 
 use super::profile::{OnExit, PROFILE};
 use super::schemes::Scheme;
-use super::settings::{BellMode, Colors, CursorStyle, Dock, Font, Rgb, Settings, Window};
+use super::settings::{
+    BellMode, Colors, CursorStyle, Dock, Font, Rgb, RightClick, Settings, Window,
+};
 use crate::command::Mode;
 
 /// The keys of one table, in the order the example file lists them.
@@ -137,6 +139,7 @@ pub(super) const ROOT: Keys = &[
     ("hints", Takes::Table(HINTS)),
     ("recordings", Takes::Table(RECORDINGS)),
     ("tabs", Takes::Table(TABS)),
+    ("mouse", Takes::Table(MOUSE)),
     ("colors", Takes::Table(COLORS)),
     (KEY_BINDINGS, Takes::Table(MODES)),
 ];
@@ -296,6 +299,27 @@ const TABS: Keys = &[
     (
         "close_button",
         Takes::Flag(|settings, shown| settings.tabs.close_button = shown),
+    ),
+];
+
+const MOUSE: Keys = &[
+    (
+        "copy_on_select",
+        Takes::Flag(|settings, copy| settings.mouse.copy_on_select = copy),
+    ),
+    (
+        "right_click",
+        Takes::Choice(&RightClick::NAMES, |settings, choice| {
+            settings.mouse.right_click = RightClick::ALL[choice];
+        }),
+    ),
+    (
+        "middle_click_paste",
+        Takes::Flag(|settings, paste| settings.mouse.middle_click_paste = paste),
+    ),
+    (
+        "word_separators",
+        Takes::Text(|settings, separators| settings.mouse.word_separators = separators),
     ),
 ];
 
@@ -467,6 +491,11 @@ pub(super) mod tests {
                 "tabs",
                 "tabs.show_index",
                 "tabs.close_button",
+                "mouse",
+                "mouse.copy_on_select",
+                "mouse.right_click",
+                "mouse.middle_click_paste",
+                "mouse.word_separators",
                 "colors",
                 "colors.scheme",
                 "colors.foreground",
@@ -649,6 +678,11 @@ pub(super) mod tests {
         );
         assert_eq!(expected("cursor.blink"), "true or false");
         assert_eq!(expected("tabs.show_index"), "true or false");
+        assert_eq!(
+            expected("mouse.right_click"),
+            "one of \"clipboard\", \"paste\" or \"off\""
+        );
+        assert_eq!(expected("mouse.word_separators"), "a string");
         assert_eq!(expected("shell.profile"), "a string");
         assert_eq!(expected("shell.detect"), "true or false");
         assert_eq!(
@@ -716,6 +750,25 @@ pub(super) mod tests {
             set(&mut settings, index);
             assert_eq!(settings.cursor.shape, CursorStyle::SHAPES[index], "{word}");
         }
+    }
+
+    #[test]
+    fn every_right_click_is_set_by_its_own_name() {
+        let all = every_key(ROOT);
+        let (_, takes) = all
+            .iter()
+            .find(|(path, _)| path.join(".") == "mouse.right_click")
+            .unwrap();
+        let Takes::Choice(words, set) = takes else {
+            panic!("`mouse.right_click` is not a choice");
+        };
+        assert_eq!(*words, RightClick::NAMES);
+        let mut settings = Settings::default();
+        for (index, word) in words.iter().enumerate() {
+            set(&mut settings, index);
+            assert_eq!(settings.mouse.right_click, RightClick::ALL[index], "{word}");
+        }
+        assert_eq!(RightClick::ALL[0], RightClick::default());
     }
 
     /// The limits are of numbers that the settings can hold.

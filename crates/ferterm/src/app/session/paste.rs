@@ -40,14 +40,16 @@ impl Session {
 
     /// Sends `text` to the shell of the focused pane as a paste, and to the
     /// others of a tab that broadcasts, each as its terminal asks for pastes
-    /// to be, and enters insert mode, where the user sees it arrive and can
-    /// go on typing.
+    /// to be, drops what the mouse marked, and enters insert mode, where the
+    /// user sees it arrive and can go on typing.
     pub(super) fn send_paste(&mut self, text: &str) {
         if let Some((pane, _)) = self.focus() {
             pane.paste(text);
             let id = pane.id();
             self.broadcast(id, |pane| pane.paste(text));
         }
+        // What the mouse marked is not what the paste was meant for any more.
+        self.drop_marked();
         self.enter_insert();
     }
 
