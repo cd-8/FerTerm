@@ -872,3 +872,117 @@ fn the_group_of_a_profile_goes_both_ways() {
     wanted.group = Some("Lab".to_owned());
     assert_eq!(made(&wanted).group.as_deref(), Some("Lab"));
 }
+
+// What the file says of the profile.
+
+#[test]
+fn what_the_reader_would_warn_of_is_said_in_the_form_which_stays_open() {
+    // A program that is not given.
+    let mut form = opened(&bare(Kind::Program));
+    fill(&mut form, "Program", "");
+    let rows = refused(&mut form);
+    assert!(rows.contains("program"), "{rows}");
+    // A host that is not given.
+    let mut form = opened(&bare(Kind::Ssh));
+    fill(&mut form, "Host", "");
+    assert!(refused(&mut form).contains("host"));
+    let mut form = opened(&bare(Kind::Telnet));
+    fill(&mut form, "Host", "  ");
+    assert!(refused(&mut form).contains("host"));
+    // A port that is not given.
+    let mut form = opened(&bare(Kind::Serial));
+    fill(&mut form, "Port", "");
+    assert!(refused(&mut form).contains("port"));
+    // The first of what is wrong is what is said, and putting it right lets
+    // the form go through.
+    fill(&mut form, "Port", "COM2");
+    assert_eq!(comes_to(&mut form).serial.port, "COM2");
+}
+
+#[test]
+fn what_is_wrong_is_said_with_the_form_as_it_was_typed_and_not_as_the_profile_it_was_opened_on() {
+    let mut form = opened(&ssh());
+    fill(&mut form, "Host", "");
+    fill(&mut form, "User", "somebody");
+    assert!(refused(&mut form).contains("host"));
+    fill(&mut form, "Host", "back.example.com");
+    let saved = comes_to(&mut form);
+    assert_eq!(saved.ssh.host, "back.example.com");
+    assert_eq!(saved.ssh.user.as_deref(), Some("somebody"));
+}
+
+#[test]
+fn a_profile_that_the_form_makes_of_any_type_from_any_other_is_one_the_file_can_have_written() {
+    use crate::config::edit::put_profile;
+
+    let sources = [local(), ssh(), telnet(), serial()];
+    for source in sources {
+        for target in ["Local", "SSH", "Telnet", "Serial"] {
+            let mut form = opened(&source);
+            choose(&mut form, "Type", "type", target);
+            // What the kind needs and the old kind did not have.
+            match target {
+                "Local" => fill(&mut form, "Program", "cmd.exe"),
+                "SSH" | "Telnet" => fill(&mut form, "Host", "host.example.com"),
+                _ => fill(&mut form, "Port", "COM9"),
+            }
+            let made = comes_to(&mut form);
+            // The reader would warn of no key of it, which is what a key of
+            // another kind is left in it for: the file is not written then.
+            let written = put_profile("", None, &made)
+                .unwrap_or_else(|said| panic!("{} to {target}: {said}", source.name));
+            assert!(written.contains("[[profiles]]"), "{written}");
+            assert!(config::profile_problems(&made).is_empty(), "{target}");
+        }
+    }
+}
+
+#[test]
+fn the_keys_of_a_kind_that_the_type_was_changed_from_are_not_left_in_the_profile() {
+    let mut form = opened(&ssh());
+    choose(&mut form, "Type", "type", "Local");
+    fill(&mut form, "Program", "cmd.exe");
+    let made = comes_to(&mut form);
+    assert_eq!(made.ssh, config::Profile::default().ssh);
+    assert_eq!(made.serial, config::Serial::default());
+    assert_eq!(made.args, Vec::<String>::new());
+
+    let mut form = opened(&local());
+    choose(&mut form, "Type", "type", "SSH");
+    fill(&mut form, "Host", "h");
+    let made = comes_to(&mut form);
+    assert_eq!(made.program, None);
+    assert!(made.args.is_empty());
+
+    let mut form = opened(&ssh());
+    choose(&mut form, "Type", "type", "Serial");
+    fill(&mut form, "Port", "COM1");
+    let made = comes_to(&mut form);
+    assert_eq!(made.ssh, config::Profile::default().ssh);
+    assert!(made.args.is_empty());
+    assert_eq!(made.directory, None);
+    assert!(made.env.is_empty());
+}
+
+#[test]
+fn a_frame_that_a_table_gives_in_its_parts_is_the_frame_of_the_form() {
+    let mut profile = bare(Kind::Serial);
+    profile.serial.data_bits = Some("7".to_owned());
+    profile.serial.parity = Some("E".to_owned());
+    profile.serial.stop_bits = Some("2".to_owned());
+    let mut form = opened(&profile);
+    assert!(said(&mut form).contains("7E2"));
+    let made = comes_to(&mut form);
+    assert_eq!(made.serial.frame.as_deref(), Some("7E2"));
+    assert_eq!(made.serial.data_bits, None);
+    assert_eq!(made.serial.parity, None);
+    assert_eq!(made.serial.stop_bits, None);
+    // Only some of the parts given, and the others as most devices have them.
+    let mut profile = bare(Kind::Serial);
+    profile.serial.parity = Some("O".to_owned());
+    assert_eq!(comes_to(&mut opened(&profile)).serial.frame.as_deref(), Some("8O1"));
+    // The usual one is no text.
+    let mut profile = bare(Kind::Serial);
+    profile.serial.data_bits = Some("8".to_owned());
+    assert_eq!(comes_to(&mut opened(&profile)).serial.frame, None);
+}

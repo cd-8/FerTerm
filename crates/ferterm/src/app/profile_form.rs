@@ -258,7 +258,7 @@ fn fields_of(profile: &config::Profile) -> Vec<Field> {
         Field::text(BAUD, "Baud", &number(serial.baud))
             .hint("115200")
             .when(is_serial),
-        Field::text(FRAME, "Frame", &text(&serial.frame))
+        Field::text(FRAME, "Frame", &frame_text(serial))
             .hint(USUAL_FRAME)
             .when(is_serial),
         Field::choice(FLOW, "Flow control", FLOWS, place(FLOWS, &serial.flow_control)).when(is_serial),
@@ -295,6 +295,31 @@ fn place(words: &[&str], word: &Option<String>) -> usize {
             words.iter().position(|each| each.eq_ignore_ascii_case(word))
         })
         .unwrap_or(0)
+}
+
+/// The text of the Frame field for `serial`: the frame it gives, or else the
+/// one that the data bits, the parity and the stop bits it gives make
+/// together, which a form has no fields of its own for. What is not given is
+/// what most devices have, and the usual frame is no text at all.
+fn frame_text(serial: &config::Serial) -> String {
+    if let Some(frame) = &serial.frame {
+        return frame.clone();
+    }
+    let usual = Settings::new(String::new());
+    let mut settings = usual.clone();
+    if let Some(bits) = serial.data_bits.as_deref().and_then(|bits| bits.parse().ok()) {
+        settings.data_bits = bits;
+    }
+    if let Some(parity) = serial.parity.as_deref().and_then(|parity| parity.parse().ok()) {
+        settings.parity = parity;
+    }
+    if let Some(bits) = serial.stop_bits.as_deref().and_then(|bits| bits.parse().ok()) {
+        settings.stop_bits = bits;
+    }
+    match settings.frame() == usual.frame() {
+        true => String::new(),
+        false => settings.frame().to_string(),
+    }
 }
 
 /// The place of what a profile does on exit among [`EXITS`].
