@@ -113,7 +113,8 @@ pub fn translate<'a>(
     Some(Input::Key(key, mods))
 }
 
-fn mods_from(modifiers: ModifiersState) -> Mods {
+/// The modifier keys that winit says are held, as the core names them.
+pub fn mods_from(modifiers: ModifiersState) -> Mods {
     let pairs = [
         (ModifiersState::SHIFT, Mods::SHIFT),
         (ModifiersState::CONTROL, Mods::CTRL),

@@ -31,6 +31,8 @@ impl Scroll {
             ScrollAmount::HalfPage => (rows / 2).max(1),
             // One line stays in view, to read on from.
             ScrollAmount::Page => (rows - 1).max(1),
+            // More than any terminal holds: the view stops at its end.
+            ScrollAmount::All => i32::MAX,
         };
         match self {
             Scroll::Up => lines,
@@ -182,6 +184,24 @@ mod tests {
             assert_eq!(Scroll::Up.lines(amount, 1), 1);
             assert_eq!(Scroll::Down.lines(amount, 1), -1);
         }
+    }
+
+    #[test]
+    fn scrolling_by_all_goes_as_far_as_the_view_can() {
+        assert_eq!(Scroll::Up.lines(ScrollAmount::All, 24), i32::MAX);
+        assert_eq!(Scroll::Down.lines(ScrollAmount::All, 24), -i32::MAX);
+        // Lines 0 to 99 on 24 rows: the view stops at the oldest line, and
+        // at the live screen.
+        let mut terminal = numbered(10, 24, 100);
+        let view = View::of(&terminal);
+        assert_eq!(view.lines(), 76..100);
+        let (top, moved) = view.scrolled(Scroll::Up.lines(ScrollAmount::All, 24));
+        assert_eq!((top.lines(), moved), (0..24, 76));
+        terminal.scroll_viewport(Scroll::Up.lines(ScrollAmount::All, 24));
+        assert_eq!(terminal.viewport_top(), 0);
+        let (bottom, moved) =
+            View::of(&terminal).scrolled(Scroll::Down.lines(ScrollAmount::All, 24));
+        assert_eq!((bottom.lines(), moved), (76..100, -76));
     }
 
     #[test]

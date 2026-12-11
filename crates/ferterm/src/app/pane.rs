@@ -458,6 +458,20 @@ impl Pane {
         self.send(text.as_bytes());
     }
 
+    /// Sends `bytes` to the shell as a report to a program that asked for it:
+    /// of what the mouse did, or of the window having the keyboard or not.
+    /// Unlike typed text it leaves the viewport where it is, as it is not
+    /// typed. Nothing is sent to a recording that is played, nor when the
+    /// shell has ended.
+    pub fn send_report(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() || !self.takes_text() {
+            return;
+        }
+        if let Kind::Live(live) = &mut self.kind {
+            live.write(bytes);
+        }
+    }
+
     /// Whether what is typed at the pane is text, as it is for a shell, and
     /// not keys, as it is for the player of a recording. An input method
     /// has something to compose only where it is text.
@@ -498,6 +512,15 @@ impl Pane {
             self.scrolled_back = false;
             self.changed = true;
         }
+    }
+
+    /// Forgets the lines that have scrolled off the screen, which stays as
+    /// it is, and returns the viewport to the live screen
+    /// (`Terminal::clear_scrollback`).
+    pub fn clear_scrollback(&mut self) {
+        self.terminal_mut().clear_scrollback();
+        self.scrolled_back = false;
+        self.changed = true;
     }
 
     /// Says how many cells the pane has. The terminal and the shell of a

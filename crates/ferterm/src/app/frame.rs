@@ -383,6 +383,18 @@ impl Frame {
         self.layout.target_at(x, y, self.maximized, strip, panes)
     }
 
+    /// The cell of the grid that the pixel at (x, y) of the picture is in,
+    /// as (column, row), which is a cell below 0 or past the last for a
+    /// pixel that is beyond the grid: see [`Layout::cell_at`].
+    pub fn cell_at(&self, x: f64, y: f64) -> (i32, i32) {
+        self.layout.cell_at(x, y)
+    }
+
+    /// The width and height in pixels of one cell.
+    pub fn cell_size(&self) -> (u32, u32) {
+        self.layout.cell_size()
+    }
+
     /// Brings the picture in `pixels` up to date with the strip as it has
     /// been set, with `panes`, those of the tab that is shown, each with its
     /// terminal, whose damage is taken, and with the `separators` between
