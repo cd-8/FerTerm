@@ -74,9 +74,8 @@ const LONGEST_TITLE: usize = 40;
 
 impl Session {
     /// Forgets the scrollback of the focused pane, and returns its view to
-    /// the live screen. In normal mode what was on the lines that went is
-    /// gone from the cursor and the selection, which stand for the oldest
-    /// line left.
+    /// the live screen. In normal mode the cursor goes to the oldest line
+    /// left, and a selection is let go.
     pub(super) fn clear_scrollback(&mut self) {
         if let Some((pane, _)) = self.focus() {
             pane.clear_scrollback();

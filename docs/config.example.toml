@@ -644,9 +644,9 @@ scheme = "Tabby Default"
 #
 # clear_scrollback forgets the lines of the pane that have scrolled off its
 # screen, and returns its view to the live screen. The screen stays as it
-# is, and so does the shell, which is not told. In normal mode a cursor or
-# a selection that was on lines that went moves to the oldest one left. It
-# has no key: the palette has it. A shell that writes the escape sequence
+# is, and so does the shell, which is not told. In normal mode the cursor
+# goes to the oldest line left, and a selection is let go.
+# It has no key: the palette has it. A shell that writes the escape sequence
 # for it (ESC [ 3 J) does the same.
 #
 # increase_font_size is on ctrl+= and on ctrl++, which is Ctrl and Shift
