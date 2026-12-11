@@ -115,6 +115,13 @@ pub enum Outcome {
     /// by Telnet or to a serial port, with the profile that connections made
     /// of what is typed have.
     Connect(Run),
+    /// Take the modal down and then run this profile in the focused pane, in
+    /// place of the program that is there.
+    Switch(Box<Profile>),
+    /// Take the modal down and then run the connection that this is, with the
+    /// profile that connections made of what is typed have, in the focused
+    /// pane, in place of the program that is there.
+    SwitchConnect(Run),
     /// Take the modal down and then give the tab on show this name, or the
     /// title of its shell again if the name is empty.
     RenameTab(String),

@@ -99,6 +99,7 @@ const COMMAND_SIGN: &str = ":";
 const RECORDING_SIGN: &str = "play: ";
 const SCHEME_SIGN: &str = "scheme: ";
 const PROFILE_SIGN: &str = "profile: ";
+const SWITCH_SIGN: &str = "switch to: ";
 const COLOR_SIGN: &str = "colour: ";
 const TAB_SIGN: &str = "tab: ";
 
@@ -137,10 +138,23 @@ const NO_TAB_THING: &str = "nothing to do to a tab is called that or does that";
 const CONNECTING_SSH: &str = "Open a tab that runs ssh";
 const CONNECTING_TELNET: &str = "Open a tab with a Telnet connection";
 const CONNECTING_SERIAL: &str = "Open a tab on the serial port";
+const SWITCHING_SSH: &str = "Run ssh in this pane";
+const SWITCHING_TELNET: &str = "Make a Telnet connection in this pane";
+const SWITCHING_SERIAL: &str = "Open the serial port in this pane";
 
 /// The fewest cells the names take in a list that has an entry to connect:
 /// "Connect to" and a place to connect to, of a usual length.
 const CONNECT_NAME: u16 = 30;
+
+/// What sets one list of profiles apart from another: what stands before
+/// what is typed, what choosing a profile comes to, and how a place that is
+/// typed is offered and chosen.
+struct Ways {
+    sign: &'static str,
+    pick: fn(Box<Profile>) -> Outcome,
+    lead: Lead,
+    led: fn(&str) -> Option<Outcome>,
+}
 
 /// What sets apart the characters that what is typed was found at.
 const FOUND: Attrs = Attrs::BOLD.union(Attrs::UNDERLINE);
@@ -231,25 +245,48 @@ impl Choosing {
     /// a tab opened with it. What is typed that is a place to connect to is
     /// listed first, as a connection to open a tab with.
     pub fn profiles(profiles: &[Profile], terminal: &Terminal) -> Choosing {
+        let ways = Ways {
+            sign: PROFILE_SIGN,
+            pick: Outcome::Launch,
+            lead: connecting,
+            led: connect,
+        };
+        Choosing::listing(profiles, ways, terminal)
+    }
+
+    /// Opens the same list as [`Choosing::profiles`] over `terminal`, to
+    /// choose what the pane it is over runs: choosing a profile, or a place
+    /// that is typed, has it run in that pane, in place of what is there.
+    pub fn switching(profiles: &[Profile], terminal: &Terminal) -> Choosing {
+        let ways = Ways {
+            sign: SWITCH_SIGN,
+            pick: Outcome::Switch,
+            lead: connecting_here,
+            led: connect_here,
+        };
+        Choosing::listing(profiles, ways, terminal)
+    }
+
+    /// A list of `profiles` that goes `ways`.
+    fn listing(profiles: &[Profile], ways: Ways, terminal: &Terminal) -> Choosing {
         let listed = profiles.iter().map(|profile| {
             let entry = Entry {
                 name: profile.name.clone().into(),
                 description: profile.describe().into(),
                 keys: Vec::new(),
             };
-            (entry, Outcome::Launch(Box::new(profile.clone())))
+            (entry, (ways.pick)(Box::new(profile.clone())))
         });
         let (entries, picks): (Vec<_>, Vec<_>) = listed.unzip();
-        let lead: Lead = connecting;
         let mut choosing = Choosing::made(
-            PROFILE_SIGN,
+            ways.sign,
             NO_PROFILE,
             entries,
             picks,
-            Some(lead),
+            Some(ways.lead),
             terminal,
         );
-        choosing.led = Some(connect);
+        choosing.led = Some(ways.led);
         choosing.name_width = choosing.name_width.max(CONNECT_NAME);
         choosing
     }
@@ -456,14 +493,28 @@ fn fit_keys(mut entry: Entry) -> Entry {
 /// than a word is one only where nothing is listed for it: it is as likely
 /// to be the start of a profile's name.
 fn connecting(typed: &str, listed: usize) -> Option<Entry> {
+    connection_entry(typed, listed, [CONNECTING_SSH, CONNECTING_TELNET, CONNECTING_SERIAL])
+}
+
+/// What [`connecting`] makes of what is typed, for a list that chooses what a
+/// pane runs: the entry says what it does to the pane, and not to a tab.
+fn connecting_here(typed: &str, listed: usize) -> Option<Entry> {
+    let said = [SWITCHING_SSH, SWITCHING_TELNET, SWITCHING_SERIAL];
+    connection_entry(typed, listed, said)
+}
+
+/// The entry of what is typed, if it is a place to connect to, with what is
+/// said beside it for an SSH connection, a Telnet connection and a serial
+/// port, in this order.
+fn connection_entry(typed: &str, listed: usize, said: [&'static str; 3]) -> Option<Entry> {
     let quick = quick_connect(typed)?;
     if quick.bare && listed > 0 {
         return None;
     }
     let description = match quick.run {
-        Run::Ssh(_) => CONNECTING_SSH,
-        Run::Telnet(_) => CONNECTING_TELNET,
-        Run::Serial(_) => CONNECTING_SERIAL,
+        Run::Ssh(_) => said[0],
+        Run::Telnet(_) => said[1],
+        Run::Serial(_) => said[2],
         Run::Program { .. } => return None,
     };
     Some(Entry {
@@ -476,6 +527,11 @@ fn connecting(typed: &str, listed: usize) -> Option<Entry> {
 /// What choosing the entry of [`connecting`] comes to.
 fn connect(typed: &str) -> Option<Outcome> {
     Some(Outcome::Connect(quick_connect(typed)?.run))
+}
+
+/// What choosing the entry of [`connecting_here`] comes to.
+fn connect_here(typed: &str) -> Option<Outcome> {
+    Some(Outcome::SwitchConnect(quick_connect(typed)?.run))
 }
 
 /// How many rows of the list a palette over `terminal` has on show: all

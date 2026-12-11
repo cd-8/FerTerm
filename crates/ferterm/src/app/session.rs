@@ -91,6 +91,7 @@
 //! for it: how a recording of it ended. It is shown over the pane with the
 //! focus, whichever pane it is about.
 
+mod arrange;
 mod profiles;
 mod recording;
 mod scheme;
@@ -204,6 +205,9 @@ pub struct Session {
     window_requests: Vec<WindowRequest>,
     /// The user asked to quit.
     quit: bool,
+    /// What is typed goes to every pane of every tab, and not only to those
+    /// of the tab that is set to broadcast: see [`Command::ToggleBroadcastAll`].
+    broadcast_all: bool,
 }
 
 impl Session {
@@ -253,6 +257,7 @@ impl Session {
             kept_scheme: None,
             window_requests: Vec::new(),
             quit: false,
+            broadcast_all: false,
         };
         session.lay_out();
         Ok(session)
@@ -339,24 +344,27 @@ impl Session {
     }
 
     /// Whether what is typed in insert mode goes to every pane with a shell
-    /// in the tab on show: the tab is set to broadcast, and the pane the
+    /// in the tab on show, and in every other tab when they all broadcast:
+    /// the tab is set to broadcast, or all of them are, and the pane the
     /// keyboard is in has a shell to type in. Typing at a recording that
     /// is played is not typing, and so is not sent to the shells.
     pub fn is_broadcasting(&self) -> bool {
         let focused = self.tabs.focused().and_then(|pane| self.panes.get(pane));
-        self.tabs.is_broadcasting() && focused.is_some_and(Pane::takes_text)
+        let on = self.tabs.is_broadcasting() || self.broadcast_all;
+        on && focused.is_some_and(Pane::takes_text)
     }
 
-    /// Does `send` to every pane of the tab on show but `from`, one that
-    /// has a shell, if the tab broadcasts and `from` is the pane that
-    /// what is typed went to first. Each pane encodes what it is sent as its
-    /// own terminal asks. A pane that plays a recording is left out: it is
-    /// no shell to type in, and its keys are its player's.
+    /// Does `send` to every pane with a shell of the tab on show, or of
+    /// every tab while they all broadcast, but `from`, if what is typed is
+    /// broadcast and `from` is the pane that it went to first. Each pane
+    /// encodes what it is sent as its own terminal asks. A pane that plays
+    /// a recording is left out: it is no shell to type in, and its keys are
+    /// its player's.
     fn broadcast(&mut self, from: PaneId, send: impl Fn(&mut Pane)) {
         if !self.is_broadcasting() {
             return;
         }
-        for id in self.tabs.active_panes() {
+        for id in self.broadcast_targets() {
             if let Some(pane) = self.panes.get_mut(id)
                 && id != from
                 && pane.takes_text()
@@ -477,6 +485,11 @@ impl Session {
             Command::ChooseProfile => self.choose_profile(),
             Command::DuplicateTab => self.duplicate_tab(),
             Command::RestartPane => self.restart_pane(),
+            Command::TogglePinTab => self.titles_stale |= self.tabs.toggle_pin_tab(),
+            Command::ExplodeTab => self.change(|tabs, _| tabs.explode_tab()),
+            Command::CombineTabs => self.change(|tabs, _| tabs.combine_tabs()),
+            Command::SwitchProfile => self.choose_switch_profile(),
+            Command::ToggleBroadcastAll => self.broadcast_all = !self.broadcast_all,
 
             Command::IncreaseFontSize => self.set_font_px(self.font_px + FONT_PX_STEP),
             Command::DecreaseFontSize => self.set_font_px(self.font_px - FONT_PX_STEP),
@@ -1072,6 +1085,15 @@ impl Session {
                 self.modal = None;
                 let profile = self.catalog.connect(run);
                 self.launch(&profile);
+            }
+            modal::Outcome::Switch(profile) => {
+                self.modal = None;
+                self.switch_to(&profile);
+            }
+            modal::Outcome::SwitchConnect(run) => {
+                self.modal = None;
+                let profile = self.catalog.connect(run);
+                self.switch_to(&profile);
             }
             modal::Outcome::RenameTab(name) => {
                 self.modal = None;

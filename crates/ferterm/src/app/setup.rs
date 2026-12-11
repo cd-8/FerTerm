@@ -35,7 +35,7 @@ use crate::config::{self, Binding, Colors, Dock, Scheme, Settings, Warning};
 use crate::hotkey::Hotkey;
 use crate::input::{KeyPress, Keymap};
 use crate::open;
-use crate::profiles::{self, Catalog, Detect, Profile, Run, Ssh, Telnet};
+use crate::profiles::{self, Catalog, Detect, LoginStep, Profile, Run, Ssh, Telnet};
 use crate::pty::Shell;
 use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
 
@@ -848,6 +848,15 @@ fn profile_from(wanted: &config::Profile, on_exit: profiles::OnExit) -> Result<P
         tab_color: wanted.tab_color,
         color_scheme: wanted.color_scheme.clone(),
         on_exit: wanted.on_exit.map_or(on_exit, self::on_exit),
+        login_script: wanted
+            .login_script
+            .iter()
+            .map(|step| LoginStep {
+                expect: step.expect.clone(),
+                send: step.send.clone(),
+                optional: step.optional,
+            })
+            .collect(),
     })
 }
 

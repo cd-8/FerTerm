@@ -207,6 +207,22 @@ pub enum Command {
     /// Start the program of the focused pane again in that pane, with
     /// what the pane shows kept above it.
     RestartPane,
+    /// Pin the current tab to the start of the row, where the commands that
+    /// close other tabs leave it, or let it go if it is pinned.
+    TogglePinTab,
+    /// Put every pane of the current tab in a tab of its own, in its place.
+    /// No shell is started or ended.
+    ExplodeTab,
+    /// Bring the panes of every other tab into the current tab, each tab as
+    /// a split to the right of what is there. No shell is started or ended.
+    CombineTabs,
+    /// List the profiles there are, as `choose_profile` does, and run the
+    /// one chosen in the focused pane, in the directory that pane is in, in
+    /// place of what it runs, with what the pane shows kept above it.
+    SwitchProfile,
+    /// Send what is typed to every pane of every tab, or to the focused
+    /// pane only.
+    ToggleBroadcastAll,
 
     IncreaseFontSize,
     DecreaseFontSize,
@@ -351,6 +367,11 @@ command_names! {
     "choose_profile"        => ChooseProfile,
     "duplicate_tab"         => DuplicateTab,
     "restart_pane"          => RestartPane,
+    "toggle_pin_tab"        => TogglePinTab,
+    "explode_tab"           => ExplodeTab,
+    "combine_tabs"          => CombineTabs,
+    "switch_profile"        => SwitchProfile,
+    "toggle_broadcast_all"  => ToggleBroadcastAll,
 
     "increase_font_size"    => IncreaseFontSize,
     "decrease_font_size"    => DecreaseFontSize,
@@ -480,6 +501,11 @@ impl Command {
             ChooseProfile => "Open a tab with a profile chosen from a list",
             DuplicateTab => "Open a tab like this one",
             RestartPane => "Start the pane's program again, keeping its text",
+            TogglePinTab => "Pin the tab to the start of the row, or let it go",
+            ExplodeTab => "Put each pane of the tab in a tab of its own",
+            CombineTabs => "Bring the panes of every tab into this one",
+            SwitchProfile => "Run a profile chosen from a list in this pane",
+            ToggleBroadcastAll => "Type in every pane of every tab at once, or in one",
 
             IncreaseFontSize => "Make the text bigger",
             DecreaseFontSize => "Make the text smaller",
@@ -655,6 +681,11 @@ mod tests {
                 "choose_profile",
                 "duplicate_tab",
                 "restart_pane",
+                "toggle_pin_tab",
+                "explode_tab",
+                "combine_tabs",
+                "switch_profile",
+                "toggle_broadcast_all",
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size",

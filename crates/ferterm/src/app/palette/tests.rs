@@ -177,6 +177,7 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
     (
         "e",
         &[
+            "explode_tab",
             "enter_insert",
             "enter_normal",
             "enter_visual",
@@ -310,8 +311,8 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
-    // `tab` is a word of twenty-four names. Its letters are also, in their
-    // order, in what twelve other commands do: as a word in the first six of
+    // `tab` is a word of twenty-seven names. Its letters are also, in their
+    // order, in what thirteen other commands do: as a word in the first seven of
     // them, the one with the shorter name first, and further and further
     // apart in the rest, down to the `t` of `List`, the `a` of `command`
     // and the `b` of `by`.
@@ -332,12 +333,15 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "go_to_tab_7",
             "go_to_tab_8",
             "go_to_tab_9",
+            "explode_tab",
             "previous_tab",
             "go_to_tab_10",
+            "combine_tabs",
             "set_tab_color",
             "move_tab_left",
             "duplicate_tab",
             "move_tab_right",
+            "toggle_pin_tab",
             "toggle_last_tab",
             "close_other_tabs",
             "close_tabs_to_the_left",
@@ -348,6 +352,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "choose_profile",
             "toggle_pane_zoom",
             "toggle_broadcast",
+            "toggle_broadcast_all",
             "split_up",
             "focus_pane_up",
             "split_down",

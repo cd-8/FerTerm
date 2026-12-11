@@ -169,7 +169,8 @@ impl Pane {
     ) -> io::Result<Pane> {
         let wake = waking(id, wake);
         let start = Start::of(profile, profile.directory.as_deref());
-        let live = Live::start(start, size, scrollback, thread_name(id), &wake)?;
+        let mut live = Live::start(start, size, scrollback, thread_name(id), &wake)?;
+        live.set_script(&profile.login_script);
         let mut pane = Pane::of(id, Kind::Live(Box::new(live)), wake);
         pane.directory.clone_from(&profile.directory);
         pane.profile = Some(profile.clone());
@@ -269,6 +270,45 @@ impl Pane {
                 let program = profile.run.starts();
                 format!("cannot start {}: {error}", program.to_string_lossy())
             })?;
+        // A login script begins again at its first step.
+        live.set_script(&profile.login_script);
+        self.kept = false;
+        self.settled = false;
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Ends the program of the pane, if it is still there, and starts
+    /// `profile` in its place, in the same pane: what the profile runs, in
+    /// the directory the pane is in now, or in the profile's own where the
+    /// pane's is not known. The screen and the scrollback stay, as for
+    /// [`Pane::restart`], and so does a recording that is being made. From
+    /// here on this is the profile of the pane, which a split, a duplicate
+    /// and a restart start, and its login script begins at its first step.
+    ///
+    /// The colour of the tab that the profile has is not applied: that is for
+    /// a tab that is opened with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if the pane plays a recording, or the
+    /// program cannot be started. The pane is as it was then, with the
+    /// program that it had.
+    pub fn switch_to(&mut self, profile: &Profile) -> Result<(), String> {
+        let directory = self.working_directory();
+        let directory = directory.or_else(|| profile.directory.clone());
+        let Kind::Live(live) = &mut self.kind else {
+            return Err("this pane plays a recording, which has no program to change".to_owned());
+        };
+        let start = Start::of(profile, directory.as_deref());
+        live.restart(start, thread_name(self.id), &self.wake)
+            .map_err(|error| {
+                let program = profile.run.starts();
+                format!("cannot start {}: {error}", program.to_string_lossy())
+            })?;
+        live.set_script(&profile.login_script);
+        self.profile = Some(profile.clone());
+        self.directory = directory;
         self.kept = false;
         self.settled = false;
         self.changed = true;

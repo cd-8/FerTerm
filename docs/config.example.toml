@@ -258,6 +258,22 @@ on_exit = "auto"
 # host = "192.168.1.1"
 # port = 23
 # tab_color = "#2E7D32"
+# What to type for the program as it asks, to log in with: an array of tables
+# with `expect` and `send` strings, and `optional`, true or false, which is
+# false without it. When the program is started FerTerm watches what it
+# prints for the first `expect`, sends its `send` (a "\r" is Enter), and then
+# waits for the next `expect`. A step that is optional is skipped if the text
+# of a step after it comes first, as in a banner that is there on some days.
+# The text is matched as it is read on the screen: without colours and the
+# other escape sequences, and when it arrives in pieces. An `expect` that is
+# empty matches whatever the program prints next. The script ends after its
+# last step and after 30 seconds without a step done; and when the pane is
+# started again it begins again. It is for the typed part of a login, and not
+# for a secret: this is plain text in a plain file, so a password written
+# here is there for anyone who can read the file to see. Log in to a host
+# with an SSH key and the OpenSSH agent, and let a program that wants a
+# password ask for it and be typed to.
+# login_script = [{ expect = "Press any key", send = "\r", optional = true }, { expect = "login:", send = "admin\r" }]
 #
 # [[profiles]]
 # name = "Console cable"
@@ -470,6 +486,8 @@ scheme = "Tabby Default"
 #   toggle_last_tab close_other_tabs
 #   close_tabs_to_the_right close_tabs_to_the_left tab_menu
 #   choose_profile duplicate_tab restart_pane
+#   toggle_pin_tab explode_tab combine_tabs switch_profile
+#   toggle_broadcast_all
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
 #   command_palette choose_color_scheme open_settings
@@ -558,6 +576,20 @@ scheme = "Tabby Default"
 # with one pane. It is not the same as the focus: moving the keyboard to
 # another pane leaves it on.
 #
+# toggle_broadcast_all does the same for every tab: what is typed goes to
+# every pane that has a shell in every tab, or back to the one the keyboard
+# is in. It is on ctrl+alt+shift+i in every mode, which is where Tabby has
+# it; where AltGr and I type a character on your keyboard, that character is
+# typed and the chord does nothing, and the palette has the command all the
+# same. It is a switch of the window and not of a tab: it stays on while
+# another tab is shown, and the panes of the tab shown that take what is typed
+# are set apart as for toggle_broadcast, and so are those of a tab opened later.
+# Everything else is as written for toggle_broadcast: what reaches a pane
+# is what its terminal asks for, the commands are not sent, and a pane that
+# plays a recording takes nothing. It is not changed by toggle_broadcast,
+# and it does not change it: both can be on, and then the panes of every
+# tab are typed in.
+#
 # new_tab opens a tab with a shell in it, and close_tab closes the tab that
 # is shown, with every pane in it. They are on ctrl+t and ctrl+w in every
 # mode, so in insert mode these two keys do not reach the shell either,
@@ -601,9 +633,9 @@ scheme = "Tabby Default"
 # with every pane in them. The one shown stays shown. They have no keys.
 #
 # tab_menu lists what can be done to the tab that is shown: rename it,
-# colour it, move it left or right, duplicate it, split its pane on any
-# side, close it, close the other tabs, those to the right of it or those to
-# the left of it. Choosing an entry runs its command, as in
+# colour it, move it left or right, pin it or let it go, duplicate it, split
+# its pane on any side, close it, close the other tabs, those to the right of
+# it or those to the left of it. Choosing an entry runs its command, as in
 # command_palette. It has no key, and a click with the right button on a
 # tab opens it, after showing that tab. A click with the middle button on a
 # tab closes it, and so does a click on the cross that is on the tab under
@@ -634,6 +666,57 @@ scheme = "Tabby Default"
 # again by Enter, or by any key for a profile that is a connection or a
 # port, as it says. A Telnet connection is made again, and a serial port is
 # opened again, in the same pane.
+#
+# switch_profile lists the profiles as choose_profile does, and runs the one
+# that is chosen, or the place that is typed, in the pane the keyboard is in:
+# the program that is there is ended and the profile's is started in its
+# place, in the directory the pane is in. What the pane shows stays above
+# it, and so does its scrollback, as for restart_pane, and from then on the
+# pane is a pane of that profile: a split or a duplicate of it starts that
+# profile, and restart_pane starts it again. The colour that the profile
+# gives a tab is not applied, as no tab is opened. If the program cannot be
+# started a notice says why and the pane is as it was. A pane that plays a
+# recording has no program to change. It is on ctrl+alt+t in every mode,
+# which is where Tabby has it: where AltGr and t type a character on your
+# keyboard, that character is typed and the chord does nothing, and the
+# palette has the command all the same.
+#
+# toggle_pin_tab pins the tab that is shown, and takes its pin off if it is
+# pinned. A pinned tab moves to the start of the row, behind the tabs that
+# were pinned before it, and has a small pin where other tabs have a cross.
+# A click on the pin shows the tab and does not close it. The pinned tabs
+# are left alone by close_other_tabs, close_tabs_to_the_right and
+# close_tabs_to_the_left, and the tabs that are not pinned stay behind them:
+# move_tab_left, move_tab_right and dragging a tab keep a pinned tab among
+# the pinned ones and any other behind them, and a new tab opens behind
+# them if the one shown is pinned. close_tab, a click with the middle button
+# and "Close tab" of tab_menu close a pinned tab as they close any other.
+# It has no key: tab_menu and the palette have it.
+#
+# explode_tab puts every pane of the tab that is shown in a tab of its own,
+# in the place of that tab, in the order the panes are listed in: from the
+# one at the top left, a side of a split above or on the left before the
+# other. The tab of the pane the keyboard is in is the tab that was there,
+# with its name, and is the one shown; the others have its colour and its
+# pin and no name. Nothing is closed and no shell is started: every pane
+# goes on running where it was, and keeps what it shows. A tab of one pane is
+# left as it is.
+#
+# combine_tabs does the other thing: it brings every pane of every other tab
+# into the tab that is shown, each of those tabs as one more split to the
+# right of what is there, in the order of the row, with panes side by side
+# as wide as each other. Each tab's panes stay as they were arranged in it.
+# The other tabs are gone, and the tab that is shown keeps its name, its
+# colour, its pin and the pane the keyboard is in; it is not zoomed any
+# more, and the broadcast of the tabs that were joined is dropped. No shell
+# is started or ended. With one tab there is nothing to combine.
+#
+# explode_tab and combine_tabs have no keys: Tabby has them on ctrl+shift+.
+# and ctrl+shift+,, and which keys those are depends on the layout, as the
+# characters that Shift gives them do. On a US keyboard they are "ctrl+>"
+# and "ctrl+<", which can be bound to the two in [keys.insert] and
+# [keys.normal] below; on a layout where < and > have keys of their own, the
+# keys are those written the way the notation above says.
 #
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the

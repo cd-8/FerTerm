@@ -110,12 +110,25 @@ pub struct Profile {
     /// What becomes of its pane when the program has ended. `None` is what
     /// `[shell]` says.
     pub on_exit: Option<OnExit>,
+    /// What to send in answer to what the program prints, once it has
+    /// started, step by step. Plain text, as the file has it.
+    pub login_script: Vec<LoginStep>,
     /// What a connection needs. Not used by a program profile. Of a Telnet
     /// connection, which is only a host and a port, they are the `host` and
     /// the `port`.
     pub ssh: Connection,
     /// What a serial port needs. Not used by any other kind.
     pub serial: Serial,
+}
+
+/// One step of a login script, as the file writes it: what to wait for in
+/// what the program prints, and what to send when it comes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoginStep {
+    pub expect: String,
+    pub send: String,
+    /// Whether the step may never come.
+    pub optional: bool,
 }
 
 /// The keys of a connection.
@@ -185,6 +198,21 @@ impl Settings {
         }
         let last = self.profiles.len() - 1;
         &mut self.profiles[last]
+    }
+}
+
+impl Settings {
+    /// The step of a login script that is being read: the last step of the
+    /// profile that is being read. The reader adds a step to the script
+    /// before it reads the keys of its table, so the last is the one; if
+    /// there is none it starts one, rather than fail.
+    pub(super) fn step(&mut self) -> &mut LoginStep {
+        let steps = &mut self.row().login_script;
+        if steps.is_empty() {
+            steps.push(LoginStep::default());
+        }
+        let last = steps.len() - 1;
+        &mut steps[last]
     }
 }
 
@@ -281,6 +309,7 @@ pub(super) const PROFILE: Keys = &[
             s.row().on_exit = Some(OnExit::ALL[word]);
         }),
     ),
+    ("login_script", Takes::Steps(STEP)),
     ("host", Takes::Text(|s, host| s.row().ssh.host = host)),
     (
         "port",
@@ -373,6 +402,16 @@ pub(super) const PROFILE: Keys = &[
     ),
 ];
 
+/// The keys of a step of `login_script`. `expect` and `send` are needed.
+pub(super) const STEP: Keys = &[
+    ("expect", Takes::Text(|s, text| s.step().expect = text)),
+    ("send", Takes::Text(|s, text| s.step().send = text)),
+    (
+        "optional",
+        Takes::Flag(|s, optional| s.step().optional = optional),
+    ),
+];
+
 /// What is wrong with a variable of a profile, if anything.
 pub(super) fn env_problem(name: &str, value: &str) -> Option<&'static str> {
     if name.is_empty() {
@@ -439,6 +478,7 @@ mod tests {
                 "tab_color",
                 "color_scheme",
                 "on_exit",
+                "login_script",
                 "host",
                 "port",
                 "user",
@@ -541,6 +581,17 @@ mod tests {
                 Takes::Pairs(set) => set(&mut settings, vec![("A".to_owned(), "b".to_owned())]),
                 Takes::Tint(set) => set(&mut settings, [1, 2, 3]),
                 Takes::Choice(words, set) => set(&mut settings, words.len() - 1),
+                Takes::Steps(keys) => {
+                    // The reader starts a step before it reads its keys.
+                    settings.row().login_script.push(LoginStep::default());
+                    for (_, key) in *keys {
+                        match key {
+                            Takes::Text(set) => set(&mut settings, "x".to_owned()),
+                            Takes::Flag(set) => set(&mut settings, true),
+                            _ => panic!("a step has a key this test has no value for"),
+                        }
+                    }
+                }
                 _ => panic!("`{name}` takes something this test has no value for"),
             }
             let [profile] = &settings.profiles[..] else {
