@@ -56,6 +56,8 @@ mod arrange;
 mod splits;
 
 #[cfg(test)]
+mod regroup_tests;
+#[cfg(test)]
 mod row_tests;
 
 use std::mem;
@@ -103,6 +105,10 @@ struct Tab {
     /// Whether a pane of this tab printed something while another tab was
     /// shown, and the tab has not been shown since.
     activity: bool,
+    /// Whether the user pinned the tab. Pinned tabs are the first of the
+    /// row, in the order they were pinned in, and the commands that close
+    /// other tabs leave them be.
+    pinned: bool,
 }
 
 impl Tab {
@@ -114,6 +120,7 @@ impl Tab {
             name: None,
             color: None,
             activity: false,
+            pinned: false,
         }
     }
 }
@@ -141,6 +148,8 @@ pub struct Mark<'a> {
     /// A pane of the tab printed something since it was last shown. Never
     /// true of the active tab.
     pub activity: bool,
+    /// The user pinned the tab ([`Tabs::pin_tab`]).
+    pub pinned: bool,
 }
 
 /// What an operation on a [`Tabs`] changed, for its owner to follow up on.
@@ -340,7 +349,8 @@ impl Tabs {
 
     /// Opens a tab that holds the one pane `pane`, right after the active
     /// tab, and makes it the active one. In an empty model it is the only
-    /// tab.
+    /// tab. It goes behind the pinned tabs if the active one is among them:
+    /// a tab that is not pinned does not go in front of one that is.
     ///
     /// A `pane` that is held already is not added a second time: nothing
     /// changes.
@@ -348,7 +358,11 @@ impl Tabs {
         if self.tab_of(pane).is_some() {
             return Change::NONE;
         }
-        let index = if self.is_empty() { 0 } else { self.active + 1 };
+        let index = if self.is_empty() {
+            0
+        } else {
+            (self.active + 1).max(self.pinned_count())
+        };
         self.tabs.insert(index, Tab::new(pane, self.next_id));
         self.next_id += 1;
         self.show(index);
@@ -398,18 +412,19 @@ impl Tabs {
 
     /// Closes every tab but the active one, with all their panes, which the
     /// change lists as closed in the order of the tabs. The active tab and
-    /// what is on show stay as they are.
+    /// what is on show stay as they are. Pinned tabs are not closed.
     pub fn close_other_tabs(&mut self) -> Change {
         let mut closed = self.close_tabs(0, self.active);
-        closed.extend(self.close_tabs(1, self.tabs.len()));
+        // Pinned tabs before the active one may be left, which moves it.
+        closed.extend(self.close_tabs(self.active + 1, self.tabs.len()));
         Change {
             closed,
             ..Change::NONE
         }
     }
 
-    /// Closes every tab after the active one, with all their panes. The
-    /// active tab and what is on show stay as they are.
+    /// Closes every tab after the active one, with all their panes, but the
+    /// pinned ones. The active tab and what is on show stay as they are.
     pub fn close_tabs_to_the_right(&mut self) -> Change {
         let closed = self.close_tabs(self.active + 1, self.tabs.len());
         Change {
@@ -418,9 +433,9 @@ impl Tabs {
         }
     }
 
-    /// Closes every tab before the active one, with all their panes. The
-    /// active tab and what is on show stay as they are, and it is the first
-    /// tab now.
+    /// Closes every tab before the active one, with all their panes, but
+    /// the pinned ones. The active tab and what is on show stay as they
+    /// are, and it is the first tab now unless a pinned one is left.
     pub fn close_tabs_to_the_left(&mut self) -> Change {
         let closed = self.close_tabs(0, self.active);
         Change {
@@ -458,13 +473,60 @@ impl Tabs {
         }
     }
 
+    /// Pins the tab at `index`, or takes its pin off with `false`. A tab
+    /// that is pinned goes to the end of the pinned tabs at the start of the
+    /// row, behind those that were pinned before it, and one that is not
+    /// pinned any more goes to the start of the others, right behind the
+    /// pinned ones. The tab that is active is still the active one. Returns
+    /// whether the tab changed, which is not if there is no such tab or it
+    /// was as asked already.
+    ///
+    /// Pinned tabs are left alone by [`Tabs::close_other_tabs`] and by the
+    /// two that close the tabs on one side of the active one. Closing the
+    /// tab itself ([`Tabs::close_tab_at`], [`Tabs::close_tab`]) closes it,
+    /// pinned or not.
+    pub fn pin_tab(&mut self, index: usize, pinned: bool) -> bool {
+        match self.tabs.get_mut(index) {
+            Some(tab) if tab.pinned != pinned => tab.pinned = pinned,
+            _ => return false,
+        }
+        // With the flag set, the count is of the tabs that are pinned now:
+        // the last place among them if this is one, and the first place
+        // behind them if it is not.
+        let count = self.pinned_count();
+        let to = if pinned { count - 1 } else { count };
+        self.move_tab(index, to);
+        true
+    }
+
+    /// Pins the active tab if it is not pinned, and takes its pin off if it
+    /// is: see [`Tabs::pin_tab`]. Returns whether anything changed, which
+    /// is not in an empty model.
+    pub fn toggle_pin_tab(&mut self) -> bool {
+        let pinned = self.tabs.get(self.active).is_some_and(|tab| tab.pinned);
+        self.pin_tab(self.active, !pinned)
+    }
+
     /// Moves the tab at `from` to `to`, and the tabs between them by one
     /// place the other way. The tab that is active is still the active one,
     /// wherever it has gone. Returns whether anything moved, which is not
     /// if either place has no tab or they are the same.
+    ///
+    /// A pinned tab stays among the pinned ones, and any other tab behind
+    /// them: a `to` on the other side of that line is taken as the nearest
+    /// place on the tab's own side of it.
     pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
         let count = self.tabs.len();
-        if from == to || from >= count || to >= count {
+        if from >= count || to >= count {
+            return false;
+        }
+        let pinned = self.pinned_count();
+        let to = if self.tabs[from].pinned {
+            to.min(pinned - 1)
+        } else {
+            to.max(pinned)
+        };
+        if from == to {
             return false;
         }
         let tab = self.tabs.remove(from);
@@ -591,6 +653,7 @@ impl Tabs {
             name: tab.name.as_deref(),
             color: tab.color,
             activity: tab.activity,
+            pinned: tab.pinned,
         })
     }
 
@@ -613,19 +676,36 @@ impl Tabs {
     }
 
     /// Takes the tabs from index `from` up to but not including `to` out of
-    /// the row, and returns the panes that went with them. None of them may
-    /// be the active tab, which stays the active one.
+    /// the row, except the pinned ones, and returns the panes that went
+    /// with them. None of them may be the active tab, which stays the
+    /// active one.
     fn close_tabs(&mut self, from: usize, to: usize) -> Vec<PaneId> {
         let to = to.min(self.tabs.len());
-        let from = from.min(to);
-        let gone: Vec<Tab> = self.tabs.drain(from..to).collect();
-        if from < self.active {
-            self.active -= gone.len();
-        }
-        if gone.iter().any(|tab| Some(tab.id) == self.last) {
+        let (mut gone, mut before_active) = (Vec::new(), 0);
+        let (mut index, active, last) = (0, self.active, self.last);
+        let mut last_is_gone = false;
+        self.tabs.retain(|tab| {
+            let doomed = (from..to).contains(&index) && !tab.pinned;
+            if doomed {
+                gone.extend(tab.splits.panes());
+                before_active += usize::from(index < active);
+                last_is_gone |= Some(tab.id) == last;
+            }
+            index += 1;
+            !doomed
+        });
+        self.active -= before_active;
+        if last_is_gone {
             self.last = None;
         }
-        gone.iter().flat_map(|tab| tab.splits.panes()).collect()
+        gone
+    }
+
+    /// How many tabs are pinned, which are the first of the row, except
+    /// while a tab that has just been pinned or unpinned is on its way to
+    /// its place.
+    fn pinned_count(&self) -> usize {
+        self.tabs.iter().filter(|tab| tab.pinned).count()
     }
 
     /// Takes the tab at `index` out of the row. The active tab stays the

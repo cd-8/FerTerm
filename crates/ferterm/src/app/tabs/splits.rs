@@ -222,6 +222,32 @@ impl Splits {
         Some(heir)
     }
 
+    /// Puts all the panes of `other`, as they are arranged there, to the
+    /// right of all of these, with a line down between the two. Each side
+    /// gets as much of the width as it has panes side by side, as
+    /// [`Splits::equalize`] counts them, so that tabs joined one after the
+    /// other end up as wide as each other, whatever each was before. Nothing
+    /// inside either is moved or resized.
+    ///
+    /// The zoom, if there is one, ends: the panes of `other` are on show
+    /// too. Broadcasting is as these had it, and `other`'s is dropped.
+    pub fn join_right(&mut self, other: Splits) {
+        let first = u64::from(self.root.slots(Axis::Vertical));
+        let both = first + u64::from(other.root.slots(Axis::Vertical));
+        let share = (first * u64::from(WHOLE) + both / 2) / both;
+        // The leaf stands in for the root for as long as it takes to build
+        // the split that has the root for a side.
+        let stand_in = Node::Pane(self.root.first_pane());
+        let left = mem::replace(&mut self.root, stand_in);
+        self.root = Node::Split(Box::new(Split {
+            axis: Axis::Vertical,
+            share: share as u32,
+            first: left,
+            second: other.root,
+        }));
+        self.zoomed = None;
+    }
+
     /// Whether `pane` is one of them.
     pub fn holds(&self, pane: PaneId) -> bool {
         self.root.holds(pane)
@@ -439,6 +465,14 @@ impl Node {
         match self {
             Node::Pane(held) => *held == pane,
             Node::Split(split) => split.first.holds(pane) || split.second.holds(pane),
+        }
+    }
+
+    /// The pane at the top left: the first that `list` has.
+    fn first_pane(&self) -> PaneId {
+        match self {
+            Node::Pane(pane) => *pane,
+            Node::Split(split) => split.first.first_pane(),
         }
     }
 

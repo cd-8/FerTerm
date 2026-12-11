@@ -1,6 +1,7 @@
 //! What can be done to the panes of the active tab besides dividing and
 //! closing them: zoom one so that it has all the cells, move the lines
-//! between them, read them in turn, and type in all of them at once.
+//! between them, read them in turn, type in all of them at once, and spread
+//! them over tabs of their own or gather the panes of all the tabs in one.
 //!
 //! None of it needs more than the splits of the tab, which is where it is
 //! kept ([`Splits`](super::splits::Splits)); what is added here is that each
@@ -39,9 +40,12 @@
 //! are ([`Tabs::active_panes`]); the panes it reaches, and what is done
 //! with a key that is bound, are for the owner to say.
 
+use std::mem;
+
 use ferterm_core::Size;
 
-use super::{Area, Change, PaneId, Tabs};
+use super::splits::Splits;
+use super::{Area, Change, PaneId, Tab, Tabs};
 use crate::command::Direction;
 
 impl Tabs {
@@ -199,6 +203,75 @@ impl Tabs {
         };
         let on = tab.splits.is_broadcasting();
         tab.splits.set_broadcast(!on)
+    }
+
+    /// Puts every pane of the active tab in a tab of its own, in place of
+    /// that tab: the tabs go in the order that [`Tabs::active_panes`] has the
+    /// panes in, and the tab of the focused pane is the active one, as it was
+    /// the focused pane that was on show. It is also the tab that was
+    /// there: it keeps the name, the colour and the pin, where the others
+    /// have the colour and the pin of it and no name. No pane is added or
+    /// closed, so no shell is started or ended.
+    ///
+    /// The zoom and the broadcasting of the tab end with it. Does nothing
+    /// in a tab of one pane.
+    pub fn explode_tab(&mut self) -> Change {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Change::NONE;
+        };
+        let panes = tab.splits.panes();
+        if panes.len() < 2 {
+            return Change::NONE;
+        }
+        let at = panes.iter().position(|&pane| pane == tab.focused);
+        let at = at.unwrap_or(0);
+        tab.splits = Splits::new(tab.focused);
+        let (color, pinned) = (tab.color, tab.pinned);
+        let mut piece = |&pane: &PaneId| {
+            let mut tab = Tab::new(pane, self.next_id);
+            self.next_id += 1;
+            (tab.color, tab.pinned) = (color, pinned);
+            tab
+        };
+        let before: Vec<Tab> = panes[..at].iter().map(&mut piece).collect();
+        let after: Vec<Tab> = panes[at + 1..].iter().map(&mut piece).collect();
+        let (index, shifted) = (self.active, before.len());
+        self.tabs.splice(index + 1..index + 1, after);
+        self.tabs.splice(index..index, before);
+        self.active += shifted;
+        Change {
+            layout: true,
+            ..Change::NONE
+        }
+    }
+
+    /// Brings every pane of every other tab into the active tab, each tab's
+    /// panes as they were arranged in it, as one more split to the right of
+    /// what is there: the first tab's right after the active tab's panes, the
+    /// second's right after that, in the order of the tabs. The tabs that
+    /// were joined are no more, and the active tab keeps its name, its
+    /// colour, its pin, and the focus. No pane is added or closed, so no
+    /// shell is started or ended.
+    ///
+    /// The zoom of the active tab ends, and the other tabs' broadcasting is
+    /// dropped. Does nothing with one tab only.
+    pub fn combine_tabs(&mut self) -> Change {
+        if self.tabs.len() < 2 {
+            return Change::NONE;
+        }
+        let mut tabs = mem::take(&mut self.tabs);
+        let mut joined = tabs.remove(self.active);
+        joined.splits.unzoom();
+        for other in tabs {
+            joined.splits.join_right(other.splits);
+        }
+        self.tabs = vec![joined];
+        self.active = 0;
+        self.last = None;
+        Change {
+            layout: true,
+            ..Change::NONE
+        }
     }
 
     /// True while what is typed in the active tab goes to every pane in it.
