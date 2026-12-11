@@ -20,6 +20,9 @@ pub enum Icon {
     /// A chevron that points down: what the button that lists the profiles
     /// shows.
     Profiles,
+    /// A drawing pin standing upright: what a pinned tab shows in place of
+    /// the cross that closes it.
+    Pin,
     /// A cog: what the button for the settings shows.
     Settings,
 }
@@ -104,6 +107,25 @@ pub fn draw(
                 fill(start, top + row, end - start, 1);
                 fill(size - end, top + row, end - start, 1);
             }
+        }
+        Icon::Pin => {
+            // A drawing pin standing upright: a cap, a body under it, the
+            // plate that the body sits on, and the needle below that. The
+            // parts are as wide as the stroke, or two pixels more at a time,
+            // so that all of them can be centred on the needle.
+            let side = size - (size - stroke) % 2;
+            let width = |wanted: u32| {
+                let wide = wanted.clamp(stroke, side);
+                wide - (wide - stroke) % 2
+            };
+            let centred = |part: u32| (side - part) / 2;
+            let plate = (side * 5 / 9).min(side - stroke);
+            let cap = ((side + 2) / 5).max(stroke).min(plate);
+            let (cap_width, body_width) = (width(side * 5 / 9), width(side / 3));
+            fill(centred(cap_width), 0, cap_width, cap);
+            fill(centred(body_width), cap, body_width, plate - cap);
+            fill(0, plate, side, stroke);
+            fill(centred(stroke), plate + stroke, stroke, side - plate - stroke);
         }
         Icon::Settings => cog(size, stroke, &mut fill),
     }
@@ -345,6 +367,68 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn the_pin_is_a_cap_over_a_body_on_a_plate_with_a_needle_below() {
+        assert_eq!(
+            icon(Icon::Pin, 10, 1),
+            [
+                "..#####...",
+                "..#####...",
+                "...###....",
+                "...###....",
+                "...###....",
+                "#########.",
+                "....#.....",
+                "....#.....",
+                "....#.....",
+                "..........",
+            ]
+        );
+        assert_eq!(
+            icon(Icon::Pin, 14, 2),
+            [
+                "....######....",
+                "....######....",
+                "....######....",
+                ".....####.....",
+                ".....####.....",
+                ".....####.....",
+                ".....####.....",
+                "##############",
+                "##############",
+                "......##......",
+                "......##......",
+                "......##......",
+                "......##......",
+                "......##......",
+            ]
+        );
+        // It is the same from the left and the right, at every size, and
+        // is one piece: no row of it is empty between its first and last.
+        for (size, stroke) in [
+            (5, 1),
+            (9, 1),
+            (10, 1),
+            (13, 1),
+            (14, 2),
+            (15, 2),
+            (20, 2),
+            (25, 3),
+            (30, 3),
+        ] {
+            let rows = icon(Icon::Pin, size, stroke);
+            let side = size as usize - usize::from(!rows[size as usize - 1].contains('#'));
+            let cut = |row: &String| row[..side].to_owned();
+            let pin: Vec<String> = rows[..side].iter().map(cut).collect();
+            let turned: Vec<String> = pin.iter().map(|row| row.chars().rev().collect()).collect();
+            assert_eq!(pin, turned, "at {size}");
+            assert!(pin.iter().all(|row| row.contains('#')), "at {size}");
+            // The plate reaches both sides, and the needle the bottom.
+            assert!(pin.contains(&"#".repeat(side)), "at {size}");
+        }
+    }
+
     #[test]
     fn the_cog_is_a_ring_with_eight_teeth() {
         assert_eq!(
@@ -430,6 +514,7 @@ mod tests {
             Icon::Close,
             Icon::Plus,
             Icon::Profiles,
+            Icon::Pin,
             Icon::Settings,
         ];
         for size in 1..=40 {
@@ -468,6 +553,7 @@ mod tests {
             Icon::Close,
             Icon::Plus,
             Icon::Profiles,
+            Icon::Pin,
             Icon::Settings,
         ];
         for kind in icons {

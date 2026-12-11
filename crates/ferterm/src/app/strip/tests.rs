@@ -661,6 +661,60 @@ fn the_button_to_close_a_tab_is_where_the_pointer_is() {
 }
 
 #[test]
+fn a_pinned_tab_shows_a_pin_where_the_cross_would_be_and_no_cross() {
+    let Some(mut strip) = strip() else { return };
+    let pinned = |title| TabLook {
+        pinned: true,
+        ..TabLook::titled(title)
+    };
+    strip.set_tabs([TabLook::titled("one"), pinned("two"), pinned("three")], 1);
+    let nowhere = draw(&mut strip, 1000);
+    // 26 pixels square, three from the right of its tab, two from the top.
+    let square = |drawing: &Drawing, tab: u32| drawing.area(tab + 171..tab + 197, 2..28);
+    // The pin is there without the pointer, in the ink of the title, and
+    // the tab that is not pinned has nothing there.
+    assert!(all(&square(&nowhere, 0), BAR));
+    assert!(count(&square(&nowhere, 200), BRIGHT) >= 10);
+    assert!(count(&square(&nowhere, 400), DIMMED) >= 10);
+    // It is the pin of the icon, in the middle of its square, on whole
+    // pixels: a cap of five, a plate of nine and a needle of one.
+    let pin = nowhere.area(400 + 171 + 8..400 + 171 + 18, 2 + 8..2 + 18);
+    assert_eq!(count(&pin, DIMMED), 5 + 5 + 3 + 3 + 3 + 9 + 3);
+
+    // The pointer on the tab makes no cross of it, nor does it go darker
+    // where the button would be: there is none.
+    strip.mark(Some((Button::Tab(1), Look::Hover)));
+    let on_it = draw(&mut strip, 1000);
+    assert_eq!(square(&on_it, 200), square(&nowhere, 200));
+    // The cross is drawn for the tab that is not pinned all the same.
+    strip.mark(Some((Button::Tab(0), Look::Hover)));
+    assert!(count(&square(&draw(&mut strip, 1000), 0), DIMMED) >= 10);
+}
+
+#[test]
+fn the_place_of_the_pin_is_a_place_on_its_tab_and_not_a_button_that_closes_it() {
+    let Some(mut strip) = strip() else { return };
+    let pinned = TabLook {
+        pinned: true,
+        ..TabLook::titled("one")
+    };
+    strip.set_width(1000);
+    strip.set_tabs([pinned, TabLook::titled("two")], 0);
+    // Where the button to close the first tab and the second would be.
+    assert_eq!(strip.part_at(180, 10), Some(Part::Button(Button::Tab(0))));
+    assert_eq!(
+        strip.part_at(380, 10),
+        Some(Part::Button(Button::TabClose(1)))
+    );
+    // A tab that is let go has its button again.
+    strip.set_tabs(["one", "two"].map(TabLook::titled), 0);
+    assert_eq!(
+        strip.part_at(180, 10),
+        Some(Part::Button(Button::TabClose(0)))
+    );
+}
+
+#[test]
 fn a_strip_told_it_has_no_buttons_to_close_tabs_draws_none() {
     let Some(mut strip) = strip_with(["one", "two"], 0) else {
         return;
@@ -884,6 +938,14 @@ fn the_strip_has_to_be_drawn_again_only_when_something_it_shows_changed() {
             Box::new(|s| {
                 let mut tabs = looks();
                 tabs[0].activity = true;
+                s.set_tabs(tabs, 1);
+            }),
+        ),
+        (
+            "a pin",
+            Box::new(|s| {
+                let mut tabs = looks();
+                tabs[1].pinned = true;
                 s.set_tabs(tabs, 1);
             }),
         ),

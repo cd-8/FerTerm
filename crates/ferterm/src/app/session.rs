@@ -907,6 +907,7 @@ impl Session {
             color: mark.color,
             activity: mark.activity,
             progress: progress(pane),
+            pinned: mark.pinned,
         })
     }
 

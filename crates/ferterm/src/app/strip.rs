@@ -120,6 +120,9 @@ pub struct TabLook<'a> {
     pub activity: bool,
     /// How far along something is that the tab is busy with, if it is.
     pub progress: Option<Progress>,
+    /// The tab is pinned: where the cross that closes it would be, it shows
+    /// a pin, which a click on is a click on the tab.
+    pub pinned: bool,
 }
 
 impl<'a> TabLook<'a> {
@@ -131,6 +134,7 @@ impl<'a> TabLook<'a> {
             color: None,
             activity: false,
             progress: None,
+            pinned: false,
         }
     }
 }
@@ -143,6 +147,7 @@ struct Shown {
     color: Option<Rgb>,
     activity: bool,
     progress: Option<Progress>,
+    pinned: bool,
 }
 
 impl Shown {
@@ -153,6 +158,7 @@ impl Shown {
             color: look.color,
             activity: look.activity,
             progress: look.progress,
+            pinned: look.pinned,
         }
     }
 
@@ -163,6 +169,7 @@ impl Shown {
             && self.color == look.color
             && self.activity == look.activity
             && self.progress == look.progress
+            && self.pinned == look.pinned
     }
 
     /// Makes it what `look` says, keeping the memory of its title.
@@ -172,6 +179,7 @@ impl Shown {
         self.color = look.color;
         self.activity = look.activity;
         self.progress = look.progress;
+        self.pinned = look.pinned;
     }
 }
 
@@ -357,7 +365,16 @@ impl Strip {
     /// This is true to the strip as it has been set, whether or not that
     /// has been drawn yet.
     pub fn part_at(&self, x: u32, y: u32) -> Option<Part> {
-        self.places().part_at(x, y)
+        match self.places().part_at(x, y) {
+            // A pinned tab shows its pin where the cross would be: that is a
+            // place on the tab, and nothing there closes it.
+            Some(Part::Button(Button::TabClose(index)))
+                if self.tabs.get(index).is_some_and(|tab| tab.pinned) =>
+            {
+                Some(Part::Button(Button::Tab(index)))
+            }
+            part => part,
+        }
     }
 
     /// How far across the tab at `index` the pixel column `x` is, as a part
@@ -416,8 +433,9 @@ impl Strip {
 
     /// Draws the tab at `index`: what lies behind it, the line along the
     /// top of the active one, the bars of its progress, colour and
-    /// activity, its number and title, and its button to close it where the
-    /// pointer is. A tab with no width is not drawn.
+    /// activity, its number and title, and its pin if it is pinned, or its
+    /// button to close it where the pointer is. A tab with no width is not
+    /// drawn.
     fn draw_tab(
         &mut self,
         canvas: &mut Canvas<'_>,
@@ -504,9 +522,27 @@ impl Strip {
             draw(&shown.title, start, end.saturating_sub(start), ink, false);
         }
 
-        if self.has_pointer(index) {
+        if shown.pinned {
+            self.draw_pin(canvas, places, index, ink);
+        } else if self.has_pointer(index) {
             self.draw_close(canvas, places, index, (behind, ink));
         }
+    }
+
+    /// Draws the pin of the tab at `index`, which is pinned, where the button
+    /// that closes the tab would be, in `ink`, the colour of its title.
+    fn draw_pin(&self, canvas: &mut Canvas<'_>, places: &Places, index: usize, ink: Rgb) {
+        let Some((left, side)) = places.span(Button::TabClose(index)) else {
+            return;
+        };
+        let metrics = self.metrics;
+        let inset = |length: u32| (length.saturating_sub(metrics.icon_size) / 2) as i32;
+        let (x, y) = (
+            left.saturating_add(inset(side)),
+            (metrics.close_top as i32).saturating_add(inset(side)),
+        );
+        let size = metrics.icon_size;
+        icons::draw(canvas, Icon::Pin, x, y, size, metrics.stroke, ink);
     }
 
     /// Draws the button that closes the tab at `index`, if the tab has one.
