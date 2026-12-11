@@ -11,7 +11,7 @@ use crate::app::frame::tests::{
 use crate::command::{Direction, Mode};
 use crate::config::{Scheme, schemes};
 use crate::input::Keymap;
-use crate::profiles::{Profile, Ssh};
+use crate::profiles::{Profile, Run, Ssh};
 use crate::render::Rgb;
 
 const NO_MODS: Mods = Mods::empty();
@@ -1128,7 +1128,7 @@ fn profile_row(name: &str, runs: &str) -> String {
 }
 
 fn connects_to(ssh: Ssh) -> Outcome {
-    Outcome::Connect(ssh)
+    Outcome::Connect(Run::Ssh(ssh))
 }
 
 #[test]
