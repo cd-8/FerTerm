@@ -74,6 +74,9 @@ pub enum ScrollAmount {
     Line,
     HalfPage,
     Page,
+    /// As far as the view goes: to the oldest line held, or back down to the
+    /// live screen.
+    All,
 }
 
 /// What is done with the thing a user picks by its label.
@@ -135,6 +138,17 @@ pub enum Command {
     /// List the recordings there are, to choose one by typing and play it
     /// in a tab of its own.
     PlayRecording,
+
+    /// Select every line the focused pane holds, scrollback and screen, as
+    /// visual mode does by lines, so that copying takes all of it.
+    SelectAll,
+    /// Copy the directory that the focused pane is in to the clipboard.
+    CopyCurrentPath,
+    /// Ask for a file to write the text of the focused pane to, scrollback
+    /// and screen, and write it there.
+    SaveOutput,
+    /// Forget the scrollback of the focused pane, keeping its screen.
+    ClearScrollback,
 
     /// Divide the focused pane and start a shell in the new half, which is
     /// the one on the given side of it.
@@ -298,6 +312,8 @@ command_names! {
     "scroll_half_page_down" => ScrollDown(ScrollAmount::HalfPage),
     "scroll_page_up"        => ScrollUp(ScrollAmount::Page),
     "scroll_page_down"      => ScrollDown(ScrollAmount::Page),
+    "scroll_to_top"         => ScrollUp(ScrollAmount::All),
+    "scroll_to_bottom"      => ScrollDown(ScrollAmount::All),
 
     "yank"                  => Yank,
     "copy"                  => Copy,
@@ -313,6 +329,11 @@ command_names! {
 
     "toggle_recording"      => ToggleRecording,
     "play_recording"        => PlayRecording,
+
+    "select_all"            => SelectAll,
+    "copy_current_path"     => CopyCurrentPath,
+    "save_output"           => SaveOutput,
+    "clear_scrollback"      => ClearScrollback,
 
     "split_left"            => Split(Direction::Left),
     "split_down"            => Split(Direction::Down),
@@ -438,6 +459,8 @@ impl Command {
             ScrollDown(ScrollAmount::HalfPage) => "Scroll half a page towards newer output",
             ScrollUp(ScrollAmount::Page) => "Scroll a page towards older output",
             ScrollDown(ScrollAmount::Page) => "Scroll a page towards newer output",
+            ScrollUp(ScrollAmount::All) => "Scroll up to the start of the scrollback",
+            ScrollDown(ScrollAmount::All) => "Scroll back down to the live screen",
 
             Yank => "Copy the selection and return to normal mode",
             Copy => "Copy the selection to the clipboard",
@@ -453,6 +476,11 @@ impl Command {
 
             ToggleRecording => "Record what the pane shows to a file, or stop",
             PlayRecording => "Play a recording chosen from a list, in a new tab",
+
+            SelectAll => "Select all the text of the pane, scrollback too",
+            CopyCurrentPath => "Copy the directory the pane is in",
+            SaveOutput => "Save the text of the pane to a file",
+            ClearScrollback => "Forget the scrollback, keeping the screen",
 
             Split(Direction::Left) => "Split the pane in two, the new one on the left",
             Split(Direction::Down) => "Split the pane in two, the new one below",
@@ -612,6 +640,8 @@ mod tests {
                 "scroll_half_page_down",
                 "scroll_page_up",
                 "scroll_page_down",
+                "scroll_to_top",
+                "scroll_to_bottom",
                 "yank",
                 "copy",
                 "paste",
@@ -623,6 +653,10 @@ mod tests {
                 "hint_open",
                 "toggle_recording",
                 "play_recording",
+                "select_all",
+                "copy_current_path",
+                "save_output",
+                "clear_scrollback",
                 "split_left",
                 "split_down",
                 "split_up",

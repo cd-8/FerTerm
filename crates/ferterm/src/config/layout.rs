@@ -34,6 +34,17 @@ pub(super) enum Takes {
     Number(RangeInclusive<f32>, fn(&mut Settings, f32)),
     /// A whole number between two limits.
     Count(RangeInclusive<i64>, fn(&mut Settings, i64)),
+    /// A whole number between two limits, or else a string: for a key that
+    /// means two things in tables that are read alike, as the `port` of a
+    /// profile is a number for a connection and the name of a COM port for a
+    /// serial port. The first function takes the number and the second the
+    /// string; which of them the table wants is for the reader to say, once
+    /// it knows the table.
+    CountOrText(
+        RangeInclusive<i64>,
+        fn(&mut Settings, i64),
+        fn(&mut Settings, String),
+    ),
     /// `true` or `false`.
     Flag(fn(&mut Settings, bool)),
     /// One of a few words. The function is given the place of the word
@@ -83,6 +94,11 @@ impl Takes {
             Takes::Count(limits, _) => {
                 format!("a whole number from {} to {}", limits.start(), limits.end())
             }
+            Takes::CountOrText(limits, ..) => format!(
+                "a whole number from {} to {}, or a string",
+                limits.start(),
+                limits.end()
+            ),
             Takes::Flag(_) => "true or false".to_owned(),
             Takes::Choice(words, _) => {
                 let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();

@@ -88,7 +88,7 @@ use super::super::recordings::Found;
 use super::{Modal, Outcome};
 use crate::command::Command;
 use crate::config::{Scheme, schemes};
-use crate::profiles::{Profile, quick_connect};
+use crate::profiles::{Profile, Run, quick_connect};
 
 /// How many rows of the list are on show at most. Enough to choose among
 /// at a glance, and few enough to leave most of a window as it is.
@@ -138,8 +138,11 @@ const NO_PROFILE: &str = "no profile is called that, and it is no place to conne
 const NO_COLOR: &str = "no colour is called that";
 const NO_TAB_THING: &str = "nothing to do to a tab is called that or does that";
 
-/// What is said beside the entry that connects to what was typed.
-const CONNECTING: &str = "Open a tab that runs ssh";
+/// What is said beside the entry that connects to what was typed, for each
+/// kind of connection.
+const CONNECTING_SSH: &str = "Open a tab that runs ssh";
+const CONNECTING_TELNET: &str = "Open a tab with a Telnet connection";
+const CONNECTING_SERIAL: &str = "Open a tab on the serial port";
 
 /// The fewest cells the names take in a list that has an entry to connect:
 /// "Connect to" and a place to connect to, of a usual length.
@@ -466,23 +469,30 @@ fn fit_keys(mut entry: Entry) -> Entry {
 }
 
 /// The entry that offers to connect to what is typed, if that is a place to
-/// connect to. A host that is no more than a word is one only where nothing
-/// is listed for it: it is as likely to be the start of a profile's name.
+/// connect to: by SSH, by Telnet or by a serial port. A host that is no more
+/// than a word is one only where nothing is listed for it: it is as likely
+/// to be the start of a profile's name.
 fn connecting(typed: &str, listed: usize) -> Option<Entry> {
     let quick = quick_connect(typed)?;
     if quick.bare && listed > 0 {
         return None;
     }
+    let description = match quick.run {
+        Run::Ssh(_) => CONNECTING_SSH,
+        Run::Telnet(_) => CONNECTING_TELNET,
+        Run::Serial(_) => CONNECTING_SERIAL,
+        Run::Program { .. } => return None,
+    };
     Some(Entry {
-        name: format!("Connect to {}", quick.ssh.target()).into(),
-        description: CONNECTING.into(),
+        name: format!("Connect to {}", quick.run.target()).into(),
+        description: description.into(),
         keys: Vec::new(),
     })
 }
 
 /// What choosing the entry of [`connecting`] comes to.
 fn connect(typed: &str) -> Option<Outcome> {
-    Some(Outcome::Connect(quick_connect(typed)?.ssh))
+    Some(Outcome::Connect(quick_connect(typed)?.run))
 }
 
 /// How many rows of the list a palette over `terminal` has on show: all

@@ -333,7 +333,16 @@ fn the_profiles_the_example_shows_are_read_without_a_warning() {
         .iter()
         .map(|profile| profile.name.as_str())
         .collect();
-    assert_eq!(names, ["WSL Ubuntu", "Work"]);
+    assert_eq!(
+        names,
+        [
+            "WSL Ubuntu",
+            "Work",
+            "Lab router",
+            "Console cable",
+            "Sensor board"
+        ]
+    );
 
     // Every key is set in one of them: it is a table of the document with
     // that key.

@@ -128,6 +128,7 @@ pub const TAB_MENU: &[(&str, Command)] = &[
     ("Move left", Command::MoveTabLeft),
     ("Move right", Command::MoveTabRight),
     ("Duplicate tab", Command::DuplicateTab),
+    ("Copy current path", Command::CopyCurrentPath),
     ("Notify on activity", Command::ToggleNotifyOnActivity),
     ("Notify when done", Command::ToggleNotifyWhenDone),
     ("Split right", Command::Split(Direction::Right)),

@@ -52,19 +52,22 @@ use std::cmp::Ordering;
 
 #[cfg(windows)]
 mod windows;
-// The app wires these next, and names them from here.
+#[cfg(windows)]
+pub use windows::Serial;
+#[cfg(all(windows, test))]
+pub(crate) use windows::tests::pipe;
+// Named in the signature of `Serial::open`, and by nothing else of the app,
+// which boxes it.
 #[cfg(windows)]
 #[allow(unused_imports)]
-pub use windows::{Serial, SerialReader};
+pub use windows::SerialReader;
 
 #[cfg(not(windows))]
 compile_error!(
     "ferterm::serial is only implemented for Windows so far; this platform has no serial backend yet"
 );
 
-#[allow(unused_imports)]
 pub use hex::hex_dump;
-#[allow(unused_imports)]
 pub use newline::{NewlineConverter, ReceivedNewline, TypedNewline};
 #[allow(unused_imports)]
 pub use settings::{

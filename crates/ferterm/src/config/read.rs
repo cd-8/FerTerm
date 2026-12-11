@@ -6,7 +6,7 @@ use std::thread;
 
 use super::document::{self, Entry, Item, Lines, Table, Value};
 use super::layout::{self, Keys, Takes};
-use super::profile::{self, Connection, Kind, Place, Profile};
+use super::profile::{self, Connection, Kind, Place, Profile, Serial};
 use super::schemes;
 use super::settings::{Binding, Rgb, Settings};
 use super::warning::{Warning, key_path, quoted};
@@ -191,6 +191,14 @@ impl<'a> Reader<'a> {
             (Takes::Count(limits, set), Value::Integer(count)) if limits.contains(count) => {
                 set(&mut self.settings, *count);
             }
+            (Takes::CountOrText(limits, set, _), Value::Integer(count))
+                if limits.contains(count) =>
+            {
+                set(&mut self.settings, *count);
+            }
+            (Takes::CountOrText(_, _, set), Value::Text(text)) => {
+                set(&mut self.settings, text.clone());
+            }
             (Takes::Flag(set), Value::Bool(flag)) => set(&mut self.settings, *flag),
             (Takes::Choice(words, set), Value::Text(word)) => {
                 let place = words.iter().position(|choice| choice == word);
@@ -264,9 +272,11 @@ impl<'a> Reader<'a> {
             self.warn(at, ignored("another profile has the name, ignoring case"));
             return None;
         }
+        self.check_port(&mut profile, table);
         match profile.kind {
             Kind::Program if profile.program.is_none() => {
-                let problem = "it has no `program`, and is not `type = \"ssh\"`";
+                let problem = "it has no `program`, and is not `type = \"ssh\"`, `\"telnet\"` or \
+                               `\"serial\"`";
                 self.warn(at, ignored(problem));
                 return None;
             }
@@ -274,31 +284,82 @@ impl<'a> Reader<'a> {
                 self.warn(at, ignored("it is `type = \"ssh\"` and has no `host`"));
                 return None;
             }
+            Kind::Telnet if profile.ssh.host.is_empty() => {
+                self.warn(at, ignored("it is `type = \"telnet\"` and has no `host`"));
+                return None;
+            }
+            Kind::Serial if profile.serial.port.is_empty() => {
+                self.warn(at, ignored("it is `type = \"serial\"` and has no `port`"));
+                return None;
+            }
             _ => {}
         }
-        let (strange, keep): (&[&str], _) = match profile.kind {
-            Kind::Program => (profile::SSH_ONLY, "`type = \"ssh\"`"),
-            Kind::Ssh => (
-                profile::PROGRAM_ONLY,
-                "a profile that is not `type = \"ssh\"`",
-            ),
-        };
-        for entry in table
-            .0
-            .iter()
-            .filter(|entry| strange.contains(&entry.key.as_str()))
-        {
-            self.path.push(&entry.key);
-            let message = format!("only {keep} has this; it is ignored");
-            self.warn(entry.key_at, message);
-            self.path.pop();
+        // The keys of the kinds that this one is not, which are of no use.
+        for entry in &table.0 {
+            let Some(kinds) = profile::kinds_with(&entry.key) else {
+                continue;
+            };
+            if !kinds.contains(&profile.kind) {
+                self.path.push(&entry.key);
+                let message = format!("only {} has this; it is ignored", profile::only(kinds));
+                self.warn(entry.key_at, message);
+                self.path.pop();
+            }
         }
         match profile.kind {
             Kind::Program => profile.ssh = Connection::default(),
             Kind::Ssh => profile.program = None,
+            Kind::Telnet => {
+                profile.program = None;
+                profile.ssh = Connection {
+                    host: profile.ssh.host,
+                    port: profile.ssh.port,
+                    ..Connection::default()
+                };
+            }
+            Kind::Serial => {
+                profile.program = None;
+                profile.ssh = Connection::default();
+            }
+        }
+        if profile.kind != Kind::Serial {
+            profile.serial = Serial::default();
+        }
+        if matches!(profile.kind, Kind::Telnet | Kind::Serial) {
+            profile.args = Vec::new();
+            profile.directory = None;
+            profile.env = Vec::new();
         }
         self.keep_usable_variables(&mut profile, table);
         Some(profile)
+    }
+
+    /// Warns where the `port` of `profile` is of the wrong kind for the
+    /// profile: the key takes a number or a string, since it is the port of
+    /// a connection or the name of a serial port, and which is wanted is
+    /// known only now. What was read of the other kind is dropped.
+    fn check_port(&mut self, profile: &mut Profile, table: &'a Table) {
+        let Some(entry) = table.0.iter().find(|entry| entry.key == "port") else {
+            return;
+        };
+        let wanted = match profile.kind {
+            Kind::Serial => (profile.ssh.port.take().is_some())
+                .then_some("expected the name of a serial port as a string, such as \"COM3\""),
+            Kind::Ssh | Kind::Telnet => (!profile.serial.port.is_empty()).then(|| {
+                profile.serial.port.clear();
+                "expected a whole number from 1 to 65535"
+            }),
+            Kind::Program => None,
+        };
+        if let Some(wanted) = wanted {
+            self.path.push("port");
+            let message = format!(
+                "{wanted}, found {}; the default is used",
+                self.quote(&entry.item)
+            );
+            self.warn(entry.item.at.start, message);
+            self.path.pop();
+        }
     }
 
     /// Drops the variables of `profile` that could not be passed on to a

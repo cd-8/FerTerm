@@ -37,10 +37,33 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (INSERT, "ctrl+shift+r",     "toggle_recording"),
 
     (ANY,    "ctrl+=",           "increase_font_size"),
+    // Tabby's other key for it: the equals sign with Shift is the plus on
+    // most keyboards, and `ctrl++` is also the key on those that have a
+    // plus of their own.
+    (ANY,    "ctrl++",           "increase_font_size"),
     (ANY,    "ctrl+-",           "decrease_font_size"),
     (ANY,    "ctrl+0",           "reset_font_size"),
     // The way to every other command, so it is the same keys everywhere.
     (ANY,    "ctrl+shift+p",     "command_palette"),
+
+    // The view moved through what has scrolled off, without leaving insert
+    // mode, on the keys that Windows Terminal and Tabby have for it: by a
+    // page, by a line and to either end. Typing brings the view back to the
+    // live screen. Normal mode has its own keys for scrolling, which move
+    // its cursor along. Without Shift or with Control alone these keys are
+    // the shell's, which uses them to move through a line and its history.
+    (INSERT, "shift+pageup",     "scroll_page_up"),
+    (INSERT, "shift+pagedown",   "scroll_page_down"),
+    (INSERT, "ctrl+shift+up",    "scroll_line_up"),
+    (INSERT, "ctrl+shift+down",  "scroll_line_down"),
+    (INSERT, "ctrl+shift+home",  "scroll_to_top"),
+    (INSERT, "ctrl+shift+end",   "scroll_to_bottom"),
+    // All of the text of the pane selected, on Tabby's chord, from wherever
+    // the keyboard is: from insert mode that is normal mode, by lines. The
+    // chord that copies it is the one of insert mode, which a selection is
+    // for, so it is bound in visual mode as well.
+    (ANY,    "ctrl+shift+a",     "select_all"),
+    (VISUAL, "ctrl+shift+c",     "copy"),
 
     // Panes, from whatever mode the keyboard is in: a new one on the side
     // that vim's `h`, `j`, `k` and `l` lead to.
@@ -211,6 +234,9 @@ pub(super) const PALETTE_ONLY: &[&str] = &[
     "close_tabs_to_the_right",
     "close_tabs_to_the_left",
     "tab_menu",
+    "copy_current_path",
+    "save_output",
+    "clear_scrollback",
 ];
 
 impl Default for Keymap {
@@ -275,12 +301,28 @@ mod tests {
 
     const FONT_SIZE: &[(&str, Command)] = &[
         ("ctrl+=", Command::IncreaseFontSize),
+        ("ctrl++", Command::IncreaseFontSize),
         ("ctrl+-", Command::DecreaseFontSize),
         ("ctrl+0", Command::ResetFontSize),
     ];
 
+    /// The chords that scroll the view through what has scrolled off, which
+    /// are the same in every mode.
+    const SCROLLING: &[(&str, Command)] = &[
+        ("shift+pageup", Command::ScrollUp(ScrollAmount::Page)),
+        ("shift+pagedown", Command::ScrollDown(ScrollAmount::Page)),
+        ("ctrl+shift+up", Command::ScrollUp(ScrollAmount::Line)),
+        ("ctrl+shift+down", Command::ScrollDown(ScrollAmount::Line)),
+        ("ctrl+shift+home", Command::ScrollUp(ScrollAmount::All)),
+        ("ctrl+shift+end", Command::ScrollDown(ScrollAmount::All)),
+    ];
+
     const HINT_COPY: Command = Command::Hint(HintAction::Copy);
     const HINT_OPEN: Command = Command::Hint(HintAction::Open);
+
+    /// The chord that selects all the text of a pane, which is the same in
+    /// every mode.
+    const SELECTING: &[(&str, Command)] = &[("ctrl+shift+a", Command::SelectAll)];
 
     /// The chords that split a pane, which are the same in every mode.
     const SPLITS: &[(&str, Command)] = &[
@@ -507,6 +549,39 @@ mod tests {
                 KeyPress::new(Key::Char('0'), Mods::CTRL),
                 Command::ResetFontSize,
             ),
+            // The plus of Shift and the equals sign, as a US keyboard types it.
+            (
+                KeyPress::new(Key::Char('+'), ctrl_shift),
+                Command::IncreaseFontSize,
+            ),
+            (
+                KeyPress::new(Key::PageUp, Mods::SHIFT),
+                Command::ScrollUp(ScrollAmount::Page),
+            ),
+            (
+                KeyPress::new(Key::PageDown, Mods::SHIFT),
+                Command::ScrollDown(ScrollAmount::Page),
+            ),
+            (
+                KeyPress::new(Key::Up, ctrl_shift),
+                Command::ScrollUp(ScrollAmount::Line),
+            ),
+            (
+                KeyPress::new(Key::Down, ctrl_shift),
+                Command::ScrollDown(ScrollAmount::Line),
+            ),
+            (
+                KeyPress::new(Key::Home, ctrl_shift),
+                Command::ScrollUp(ScrollAmount::All),
+            ),
+            (
+                KeyPress::new(Key::End, ctrl_shift),
+                Command::ScrollDown(ScrollAmount::All),
+            ),
+            (
+                KeyPress::new(Key::Char('A'), ctrl_shift),
+                Command::SelectAll,
+            ),
         ];
         let mut keymap = Keymap::default();
         for (event, command) in events {
@@ -566,6 +641,8 @@ mod tests {
         ]
         .iter()
         .chain(FONT_SIZE)
+        .chain(SCROLLING)
+        .chain(SELECTING)
         .chain(SPLITS)
         .chain(FOCUS)
         .chain(ARRANGING)
@@ -575,7 +652,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 50);
+        assert_eq!(taken.len(), 58);
 
         let named = [
             Key::Enter,
@@ -614,9 +691,11 @@ mod tests {
         }
         // Each chord is met once per state of Shift where Shift is dropped
         // (the letters, the brackets, `=`, `-`, the digits) and once where it
-        // is kept (space and Enter, F11 which Shift does not change, the
-        // Tab and page keys of the tabs, and Insert).
-        assert_eq!(commands, 42 * 2 + 3 + 4 + 1);
+        // is kept (space and Enter, F11 which Shift does not change, and the
+        // Tab and page keys of the tabs, and the keys that scroll, which
+        // all have their Shift as a part of the chord, and Insert, which
+        // pastes).
+        assert_eq!(commands, 44 * 2 + 3 + 4 + 6 + 1);
     }
 
     #[test]
@@ -824,12 +903,11 @@ mod tests {
         let wanted: Vec<Command> = (1..=10).map(Command::GoToTab).collect();
         assert_eq!(places, wanted);
         // Without the Alt or the Shift the keys are the shell's, and so
-        // are the other chords of the keys.
+        // are the other chords of the keys, but for the Shift on the page
+        // keys, which scrolls.
         let others = [
             "ctrl+pageup",
             "ctrl+pagedown",
-            "shift+pageup",
-            "shift+pagedown",
             "alt+tab",
             "alt+shift+tab",
             "ctrl+1",
@@ -954,5 +1032,65 @@ mod tests {
         for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
             assert_bound(mode, FONT_SIZE);
         }
+    }
+
+    /// The view is scrolled from insert mode by chords that no program in the
+    /// shell has a use for, and the ones of the keys without the Shift are
+    /// the shell's. The other modes have keys for scrolling of their own,
+    /// which take the cursor along, and these are not among them.
+    #[test]
+    fn the_view_is_scrolled_from_insert_mode_by_chords_the_shell_has_no_use_for() {
+        assert_bound(Mode::Insert, SCROLLING);
+        for mode in [Mode::Normal, Mode::Visual] {
+            let keys: Vec<&str> = SCROLLING.iter().map(|&(keys, _)| keys).collect();
+            assert_unbound(mode, &keys);
+        }
+        let others = [
+            "ctrl+pageup",
+            "ctrl+pagedown",
+            "ctrl+up",
+            "ctrl+down",
+            "ctrl+home",
+            "ctrl+end",
+            "shift+up",
+            "shift+down",
+            "shift+home",
+            "shift+end",
+            "ctrl+shift+left",
+            "alt+shift+pageup",
+        ];
+        assert_unbound(Mode::Insert, &others);
+    }
+
+    /// All of the text is selected from every mode, and what the keys that
+    /// copy it are in the mode that it leads to is the selection's.
+    #[test]
+    fn all_of_the_text_is_selected_from_every_mode_and_copied_by_the_chord_of_insert_mode() {
+        for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert_bound(mode, SELECTING);
+        }
+        assert_bound(Mode::Insert, &[("ctrl+shift+c", Command::Copy)]);
+        assert_bound(
+            Mode::Visual,
+            &[("ctrl+shift+c", Command::Copy), ("y", Command::Yank)],
+        );
+        // Without a selection there is nothing for it to copy.
+        assert_unbound(Mode::Normal, &["ctrl+shift+c"]);
+        // Control with the letter alone is the shell's.
+        assert_unbound(Mode::Insert, &["ctrl+a", "alt+a", "ctrl+shift+alt+a"]);
+    }
+
+    /// Tabby has two keys for the bigger text, and the plus is one of them.
+    #[test]
+    fn the_plus_makes_the_text_bigger_as_the_equals_sign_does() {
+        let mut keymap = Keymap::default();
+        let plus = KeyPress::new(Key::Char('+'), Mods::CTRL | Mods::SHIFT);
+        assert_eq!(
+            keymap.feed(Mode::Insert, plus),
+            Outcome::Command(Command::IncreaseFontSize)
+        );
+        // The same press whether or not the layout needs Shift for it.
+        let plain = KeyPress::new(Key::Char('+'), Mods::CTRL);
+        assert_eq!(plain, plus);
     }
 }
