@@ -50,6 +50,47 @@ impl Profile {
     }
 }
 
+impl Profile {
+    /// What a tab calls a pane of this profile while its program has set no
+    /// title of its own: the profile's name, or for a profile that has none,
+    /// as the default one of `[shell]` has not, the name the program is
+    /// known by ("Windows PowerShell" for `powershell.exe`) or else its file
+    /// name, and where a connection goes. Empty only for a program with no
+    /// name at all.
+    pub fn shown_name(&self) -> Cow<'_, str> {
+        if !self.name.is_empty() {
+            return Cow::Borrowed(&self.name);
+        }
+        match &self.run {
+            Run::Program { program, .. } => {
+                let program = program.to_string_lossy();
+                let stem = stem_of(&program);
+                Cow::Owned(known_name(stem).unwrap_or(stem).to_owned())
+            }
+            run => Cow::Owned(run.target()),
+        }
+    }
+}
+
+/// The names that the shells of Windows are known by, after the file names
+/// of their programs.
+const KNOWN_NAMES: &[(&str, &str)] = &[
+    ("powershell", "Windows PowerShell"),
+    ("pwsh", "PowerShell"),
+    ("cmd", "Command Prompt"),
+    ("wsl", "WSL"),
+    ("bash", "Bash"),
+];
+
+/// The name the program with the file name `stem` is known by, if it is
+/// one of the shells of Windows.
+fn known_name(stem: &str) -> Option<&'static str> {
+    KNOWN_NAMES
+        .iter()
+        .find(|(file, _)| file.eq_ignore_ascii_case(stem))
+        .map(|(_, name)| *name)
+}
+
 /// `words` as the words of a command line, with a blank between each.
 fn joined(words: &[OsString]) -> String {
     let words: Vec<_> = words.iter().map(|word| word.to_string_lossy()).collect();
@@ -93,6 +134,21 @@ mod tests {
 
     fn runs(program: &str, args: &[&str]) -> Profile {
         Profile::program(program, args.iter().map(Into::into).collect())
+    }
+
+    #[test]
+    fn a_profile_without_a_name_is_called_after_its_program() {
+        let path = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        assert_eq!(runs(path, &[]).shown_name(), "Windows PowerShell");
+        assert_eq!(runs("PWSH.EXE", &["-NoLogo"]).shown_name(), "PowerShell");
+        assert_eq!(runs("cmd.exe", &[]).shown_name(), "Command Prompt");
+        assert_eq!(runs(r"C:\tools\nu.exe", &[]).shown_name(), "nu");
+        assert_eq!(runs("", &[]).shown_name(), "");
+        let named = Profile {
+            name: "Work".to_owned(),
+            ..runs("cmd.exe", &[])
+        };
+        assert_eq!(named.shown_name(), "Work");
     }
 
     #[test]

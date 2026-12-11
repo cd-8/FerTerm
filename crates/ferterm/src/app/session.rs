@@ -132,7 +132,7 @@ use crate::command::Direction as PaneDirection;
 use crate::command::{Command, HintAction, Mode, ScrollAmount};
 use crate::config::{self, Scheme, schemes};
 use crate::input::{KeyPress, Keymap, Outcome};
-use crate::profiles::Catalog;
+use crate::profiles::{Catalog, Profile};
 
 pub use self::window::WindowRequest;
 
@@ -901,8 +901,9 @@ impl Session {
                     (None, None) => {
                         let held = self.remember.held(pane);
                         let profile = held.and_then(|start| start.profile.as_ref());
-                        let name = profile.map(|profile| profile.name.as_str());
-                        title.push_str(name.filter(|name| !name.is_empty()).unwrap_or(UNTITLED));
+                        let name = profile.map(Profile::shown_name);
+                        let name = name.as_deref().filter(|name| !name.is_empty());
+                        title.push_str(name.unwrap_or(UNTITLED));
                     }
                 }
                 if let Some(mode) = mode.filter(|_| Some(tab) == active) {
