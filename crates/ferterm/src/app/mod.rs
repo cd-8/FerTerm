@@ -794,6 +794,8 @@ impl Ui {
                     // A drag moves the tab as the pointer passes the others,
                     // which is `WindowEvent::CursorMoved`'s to see to.
                     Some(Request::MoveTab(from, to)) => self.session.move_tab(from, to),
+                    // Opened by the windows, once there are several.
+                    Some(Request::TearOff { .. }) => {}
                     Some(Request::ChooseProfile) => self.session.execute(Command::ChooseProfile),
                     // The cog is what `ctrl+,` is.
                     Some(Request::OpenSettings) => self.session.execute(Command::OpenSettings),

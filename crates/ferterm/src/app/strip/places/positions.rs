@@ -526,3 +526,114 @@ fn a_bar_or_a_list_that_is_cut_off_by_the_window_is_cut_off_as_far_as_the_window
         assert_eq!(places.rect(Button::Close), Some(rect(954, 0, 46, 30)));
     }
 }
+
+// Where a tab that is dragged out of the strip is, and where it would be put.
+
+#[test]
+fn a_rectangle_is_as_far_from_a_point_as_the_way_to_its_nearest_edge() {
+    let area = rect(10, 20, 100, 40);
+    // In it and on its edges, where there is no way to go.
+    for (x, y) in [(10.0, 20.0), (60.0, 40.0), (110.0, 60.0), (109.9, 59.9)] {
+        assert_eq!(area.distance_to(x, y), 0.0, "{x} {y}");
+    }
+    // Beside it, straight.
+    assert_eq!(area.distance_to(60.0, 80.0), 20.0);
+    assert_eq!(area.distance_to(60.0, 0.0), 20.0);
+    assert_eq!(area.distance_to(-5.0, 30.0), 15.0);
+    assert_eq!(area.distance_to(150.0, 30.0), 40.0);
+    // Past a corner, the way to that corner.
+    assert_eq!(area.distance_to(113.0, 64.0), 5.0);
+    assert_eq!(area.distance_to(7.0, 16.0), 5.0);
+    // A rectangle that is partly outside the window is the same.
+    assert_eq!(rect(-50, -10, 100, 30).distance_to(-60.0, -10.0), 10.0);
+}
+
+#[test]
+fn the_tab_area_is_the_bar_that_holds_the_tabs_or_the_list_of_them() {
+    let size = (640, 480);
+    let height = metrics().height;
+    let slim = metrics().title_height;
+    assert_eq!(
+        places(Position::Top, size, 3).tab_area(),
+        rect(0, 0, 640, height)
+    );
+    assert_eq!(
+        places(Position::Bottom, size, 3).tab_area(),
+        rect(0, 480 - height as i32, 640, height)
+    );
+    let list = places(Position::Left, size, 3).tab_area();
+    assert_eq!((list.left, list.top), (0, slim as i32));
+    assert_eq!(list.height, 480 - slim);
+    let right = places(Position::Right, size, 3).tab_area();
+    assert_eq!(right.left + right.width as i32, 640);
+    assert_eq!(right.top, slim as i32);
+}
+
+#[test]
+fn the_tab_area_is_there_for_every_window_and_is_in_the_strip() {
+    for position in POSITIONS {
+        for size in SIZES {
+            for tabs in COUNTS {
+                let places = places(position, size, tabs);
+                let area = places.tab_area();
+                assert!(
+                    places.regions().iter().flatten().any(|region| *region == area),
+                    "{position:?} {size:?} {tabs}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tab_is_put_down_at_the_edge_between_two_tabs_that_the_pointer_is_nearest() {
+    let places = places(Position::Top, (1000, 600), 3);
+    let width = f64::from(places.tab(0).unwrap().width);
+    // Before the first, between each two, and after the last.
+    for (slot, edge) in [(0, 0.0), (1, 1.0), (2, 2.0), (3, 3.0)] {
+        assert_eq!(places.slot_at(edge * width, 10.0), slot, "at an edge");
+    }
+    // Not yet past the middle of a tab is the edge before it.
+    assert_eq!(places.slot_at(0.4 * width, 10.0), 0);
+    assert_eq!(places.slot_at(0.6 * width, 10.0), 1);
+    assert_eq!(places.slot_at(1.4 * width, 10.0), 1);
+    assert_eq!(places.slot_at(2.6 * width, 10.0), 3);
+    // How far from the bar it is does not matter, and past the ends is the
+    // end.
+    assert_eq!(places.slot_at(1.6 * width, 500.0), 2);
+    assert_eq!(places.slot_at(-300.0, 10.0), 0);
+    assert_eq!(places.slot_at(5000.0, 10.0), 3);
+}
+
+#[test]
+fn in_a_list_a_tab_is_put_down_by_how_far_down_the_pointer_is() {
+    for position in [Position::Left, Position::Right] {
+        let places = places(position, (640, 600), 4);
+        let first = places.tab(0).unwrap();
+        let height = f64::from(first.height);
+        let top = f64::from(first.top);
+        assert_eq!(places.slot_at(5.0, top), 0, "{position:?}");
+        assert_eq!(places.slot_at(5.0, top + 1.4 * height), 1);
+        assert_eq!(places.slot_at(5.0, top + 1.6 * height), 2);
+        assert_eq!(places.slot_at(900.0, top + 10.0 * height), 4);
+        assert_eq!(places.slot_at(5.0, 0.0), 0);
+    }
+}
+
+#[test]
+fn with_no_tab_or_no_room_for_one_the_place_is_the_first_or_the_end() {
+    for position in POSITIONS {
+        assert_eq!(places(position, (640, 480), 0).slot_at(300.0, 20.0), 0);
+        // A list of 14 tabs in a window that has no room for any.
+        let crowded = places(position, (30, 30), 14);
+        assert!(crowded.slot_at(10.0, 10.0) <= 14, "{position:?}");
+    }
+    for position in POSITIONS {
+        for size in SIZES {
+            for tabs in COUNTS {
+                let slot = places(position, size, tabs).slot_at(123.0, 45.0);
+                assert!(slot <= tabs, "{position:?} {size:?} {tabs}");
+            }
+        }
+    }
+}

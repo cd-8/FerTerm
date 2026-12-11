@@ -118,6 +118,53 @@ pub fn fit(saved: &state::Window, monitors: &[Bounds]) -> ((u32, u32), Option<(i
     ((width, height), position)
 }
 
+/// How far down and to the right of a window another one that is made from
+/// it is put, in pixels at 100% scale, so that both can be seen.
+const CASCADE: i32 = 32;
+
+/// How far to the left of the pointer and above it a window is put that a
+/// tab was torn off to, in pixels at 100% scale: with the pointer over
+/// where that tab is in the strip of the new window, as if it were carried
+/// there.
+const TORN_BY: (i32, i32) = (80, 16);
+
+/// The window that another one beside `saved` is: as big, not maximised, a
+/// little down and to the right of it, where `scale` is the scale of the
+/// display. Where `saved` has no place, neither has it.
+pub fn cascaded(saved: &state::Window, scale: f64) -> state::Window {
+    let step = scaled(CASCADE, scale);
+    state::Window {
+        width: saved.width,
+        height: saved.height,
+        position: saved
+            .position
+            .map(|(x, y)| (x.saturating_add(step), y.saturating_add(step))),
+        maximised: false,
+    }
+}
+
+/// The window that a tab torn off the window `saved` opens as, when the
+/// tab is let go of with the pointer at `pointer` on the screen: as big as
+/// `saved`, not maximised, and put so that the pointer is on the strip, near
+/// the left of it, where `scale` is the scale of the display.
+pub fn torn_to(saved: &state::Window, pointer: (i32, i32), scale: f64) -> state::Window {
+    let (x, y) = pointer;
+    state::Window {
+        width: saved.width,
+        height: saved.height,
+        position: Some((
+            x.saturating_sub(scaled(TORN_BY.0, scale)),
+            y.saturating_sub(scaled(TORN_BY.1, scale)),
+        )),
+        maximised: false,
+    }
+}
+
+/// `pixels` at 100% scale as they are at `scale`.
+fn scaled(pixels: i32, scale: f64) -> i32 {
+    (f64::from(pixels) * scale).round() as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +296,67 @@ mod tests {
         for place in [(i32::MIN, i32::MIN), (i32::MAX, i32::MAX), (i32::MAX, 0)] {
             assert_eq!(fit(&window(u32::MAX, u32::MAX, Some(place)), &[MAIN]).1, None);
         }
+    }
+
+    #[test]
+    fn a_window_made_beside_another_is_as_big_and_a_little_down_and_to_the_right() {
+        let saved = window(900, 600, Some((100, 50)));
+        assert_eq!(cascaded(&saved, 1.0), window(900, 600, Some((132, 82))));
+        // A step is as long to the eye on a display that is sharper.
+        assert_eq!(cascaded(&saved, 1.5), window(900, 600, Some((148, 98))));
+        assert_eq!(cascaded(&saved, 2.0), window(900, 600, Some((164, 114))));
+    }
+
+    #[test]
+    fn a_window_made_beside_one_that_fills_the_screen_is_a_plain_one() {
+        let mut saved = window(900, 600, Some((100, 50)));
+        saved.maximised = true;
+        assert!(!cascaded(&saved, 1.0).maximised);
+        assert!(!torn_to(&saved, (500, 400), 1.0).maximised);
+    }
+
+    #[test]
+    fn a_window_made_beside_one_that_has_no_place_has_none_either() {
+        assert_eq!(
+            cascaded(&window(900, 600, None), 1.0),
+            window(900, 600, None)
+        );
+    }
+
+    #[test]
+    fn a_window_for_a_torn_tab_is_as_big_and_has_the_pointer_over_its_strip() {
+        let saved = window(900, 600, Some((100, 50)));
+        // Wherever the source was is not where the new one is.
+        assert_eq!(
+            torn_to(&saved, (1000, 700), 1.0),
+            window(900, 600, Some((920, 684)))
+        );
+        assert_eq!(
+            torn_to(&saved, (1000, 700), 2.0),
+            window(900, 600, Some((840, 668)))
+        );
+        // Left of the screen it is left of the origin, where a monitor to
+        // the left may be.
+        assert_eq!(
+            torn_to(&saved, (-1900, 100), 1.0).position,
+            Some((-1980, 84))
+        );
+        assert_eq!(
+            torn_to(&window(900, 600, None), (10, 10), 1.0).position,
+            Some((-70, -6))
+        );
+    }
+
+    #[test]
+    fn places_that_are_too_far_to_count_do_not_wrap_around() {
+        let saved = window(900, 600, Some((i32::MAX - 5, i32::MIN + 5)));
+        assert_eq!(
+            cascaded(&saved, 1.0).position,
+            Some((i32::MAX, i32::MIN + 37))
+        );
+        assert_eq!(
+            torn_to(&saved, (i32::MIN + 10, i32::MAX), 1.0).position,
+            Some((i32::MIN, i32::MAX - 16))
+        );
     }
 }
