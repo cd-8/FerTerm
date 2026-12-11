@@ -922,3 +922,51 @@ fn a_scheme_there_is_none_of_is_warned_of_for_each_profile_and_leaves_the_others
     let schemes: Vec<Option<&str>> = found.iter().map(|p| p.color_scheme.as_deref()).collect();
     assert_eq!(schemes, [Some("Nord"), None, None]);
 }
+
+// --- The group of a profile ---
+
+#[test]
+fn a_profile_has_the_group_it_names_for_every_kind_of_profile() {
+    let text = "[[profiles]]\nname = \"a\"\ngroup = \"Work\"\nprogram = \"x\"\n\
+                [[profiles]]\nname = \"b\"\ngroup = \"Work\"\ntype = \"ssh\"\nhost = \"h\"\n\
+                [[profiles]]\nname = \"c\"\ngroup = \"Lab\"\ntype = \"telnet\"\nhost = \"h\"\n\
+                [[profiles]]\nname = \"d\"\ngroup = \"Lab\"\ntype = \"serial\"\nport = \"COM3\"\n\
+                [[profiles]]\nname = \"e\"\nprogram = \"y\"\n";
+    let groups: Vec<Option<String>> = profiles(text).into_iter().map(|p| p.group).collect();
+    let some = |name: &str| Some(name.to_owned());
+    assert_eq!(
+        groups,
+        [some("Work"), some("Work"), some("Lab"), some("Lab"), None]
+    );
+}
+
+#[test]
+fn the_blanks_around_the_group_of_a_profile_are_not_part_of_it() {
+    let found = profiles("[[profiles]]\nname = \"a\"\ngroup = \"  Work \\t\"\nprogram = \"x\"\n");
+    assert_eq!(found[0].group.as_deref(), Some("Work"));
+}
+
+#[test]
+fn a_group_that_is_empty_or_only_blanks_is_warned_of_and_left_out_and_the_profile_stays() {
+    for group in ["", "   ", "\\t \\n"] {
+        let text = format!("[[profiles]]\nname = \"a\"\ngroup = \"{group}\"\nprogram = \"x\"\n");
+        let (found, warnings) = read_profiles(&text);
+        assert_eq!(found, [program("a", "x")], "{group:?}");
+        assert_eq!(
+            warnings,
+            ["line 3: profiles.group: the group is empty or only blanks; it is ignored"],
+            "{group:?}"
+        );
+    }
+}
+
+#[test]
+fn a_group_that_is_not_a_string_is_warned_of_and_left_out() {
+    let (found, warnings) =
+        read_profiles("[[profiles]]\nname = \"a\"\ngroup = 5\nprogram = \"x\"\n");
+    assert_eq!(found, [program("a", "x")]);
+    assert_eq!(
+        warnings,
+        ["line 3: profiles.group: expected a string, found 5; the default is used"]
+    );
+}
