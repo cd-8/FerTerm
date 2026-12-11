@@ -32,6 +32,10 @@
 //!   else is chosen from one, and which of its entries is selected.
 //! - `recordings`: the folder recordings are kept in, what a new one is
 //!   called there and which ones it holds.
+//! - `remember`: what the window keeps of its tabs, for the next run and for
+//!   the tabs that were closed: what each pane was started with, the
+//!   description of the tabs for the file, and when the file is to be
+//!   written.
 //! - `modal`: hint mode, the command palette and the list of recordings as
 //!   the session has them: the keys each takes while it is up, what a pick
 //!   does, and what is shown of each over a pane.
@@ -125,6 +129,7 @@ mod pane;
 mod panes;
 mod paste;
 mod recordings;
+mod remember;
 mod session;
 mod setup;
 mod strip;
@@ -133,7 +138,7 @@ mod window;
 
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -157,6 +162,7 @@ use crate::command::Command;
 use crate::config::Scheme;
 use crate::hotkey;
 use crate::profiles::Profile;
+use crate::state;
 use crate::watch;
 
 /// How long shell output is applied before other events get their turn.
@@ -526,6 +532,17 @@ fn listen_for_hotkey(setup: &mut Setup, proxy: &EventLoopProxy<Wake>) -> Option<
     }
 }
 
+/// Writes `saved`, which `session` has just given, to `file`. A file that
+/// cannot be written is told on stderr and tried again with the next change:
+/// the tabs are what they are, and a program that cannot keep a note of them
+/// has not failed.
+fn write_session(file: &Path, session: &mut Session, saved: state::Saved) {
+    match state::save(file, &saved) {
+        Ok(()) => session.wrote(saved),
+        Err(error) => eprintln!("ferterm: cannot write down the tabs: {error}"),
+    }
+}
+
 /// The earlier of two moments of which either may not be: none if neither
 /// is.
 fn earlier(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
@@ -580,6 +597,9 @@ struct Ui {
     /// The watch on the config file, while there is one: there is not
     /// where the file's folder is not there yet.
     watcher: Option<watch::Watcher>,
+    /// The file that the tabs are written down in as they change and when
+    /// the program ends, if they are.
+    session_file: Option<PathBuf>,
 }
 
 impl Ui {
@@ -622,6 +642,11 @@ impl Ui {
         let options = setup.window_options();
         let theme = setup.theme();
         let mut view = View::open(event_loop, fonts, font_px, theme, setup.grid(), options)?;
+        // The window is as it was when the program last ran, if the tabs
+        // of that run are opened again.
+        if let Some(window) = setup.resumed_window() {
+            view.restore_place(&window);
+        }
         let grid = view.grid_size();
 
         let started = match (setup.recording(), first.take()) {
@@ -650,10 +675,20 @@ impl Ui {
             },
         };
         let spawn = spawner(starter.clone(), pane);
+        let resumed = setup.take_resumed();
         let keymap = setup.keymap();
         let recordings = Recordings::new(setup.recordings_dir());
         let alphabet = setup.hint_alphabet();
-        let mut session = Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?;
+        // After the first pane has what it is started with, which is what
+        // the tabs of the last run say of it, or else what stands in.
+        let mut session = match resumed {
+            Some(restored) => {
+                Session::restore(grid, spawn, keymap, font_px, alphabet, recordings, restored)?
+            }
+            None => Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?,
+        };
+        let session_file = setup.session_file().map(Path::to_path_buf);
+        session.set_remembering(session_file.is_some());
         session.set_color_scheme(setup.scheme());
         session.set_profiles(setup.catalog());
         let (bell, cursor, paste) = setup.signals();
@@ -694,6 +729,7 @@ impl Ui {
             scheme: setup.scheme(),
             proxy: launch.proxy.clone(),
             watcher: None,
+            session_file,
         };
         ui.watch_config(setup);
         // The first picture is put in the window as it comes on the screen,
@@ -769,6 +805,9 @@ impl Ui {
                 self.view.resized();
                 self.fit_panes();
             }
+            // Where the window is, is kept for the next run, and what the
+            // tabs do not change.
+            WindowEvent::Moved(_) => self.view.moved(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.view.set_scale(scale_factor);
                 self.fit_panes();
@@ -998,9 +1037,11 @@ impl Ui {
         self.apply_output();
         if self.session.is_over() {
             self.view.hide();
+            self.write_last_tabs();
             leave(event_loop);
             return;
         }
+        self.write_tabs();
 
         // The window follows the session: its font size, which changes the
         // grid, its title, its tabs and its mode.
@@ -1062,6 +1103,31 @@ impl Ui {
             }
         };
         event_loop.set_control_flow(flow);
+    }
+
+    /// Writes the tabs down, if they are to be, and it is time: a moment
+    /// after the last change, and not if the file already says what they
+    /// are.
+    fn write_tabs(&mut self) {
+        let Some(file) = &self.session_file else {
+            return;
+        };
+        let view = &self.view;
+        let due = self.session.take_remembered(Instant::now(), || view.place());
+        if let Some(saved) = due {
+            write_session(file, &mut self.session, saved);
+        }
+    }
+
+    /// Writes the tabs down as the program ends, whether or not it is
+    /// time. The window is hidden by now, and what it was is known.
+    fn write_last_tabs(&mut self) {
+        let Some(file) = &self.session_file else {
+            return;
+        };
+        if let Some(saved) = self.session.take_last_remembered(self.view.place()) {
+            write_session(file, &mut self.session, saved);
+        }
     }
 
     /// Applies a slice of the output that is waiting, unless it arrived so

@@ -141,6 +141,7 @@ pub(super) const ROOT: Keys = &[
     ("tabs", Takes::Table(TABS)),
     ("mouse", Takes::Table(MOUSE)),
     ("colors", Takes::Table(COLORS)),
+    ("session", Takes::Table(SESSION)),
     (KEY_BINDINGS, Takes::Table(MODES)),
 ];
 
@@ -322,6 +323,11 @@ const MOUSE: Keys = &[
         Takes::Text(|settings, separators| settings.mouse.word_separators = separators),
     ),
 ];
+
+const SESSION: Keys = &[(
+    "restore",
+    Takes::Flag(|settings, restore| settings.session.restore = restore),
+)];
 
 const COLORS: Keys = &[
     (
@@ -527,6 +533,8 @@ pub(super) mod tests {
                 "colors.ansi.bright_magenta",
                 "colors.ansi.bright_cyan",
                 "colors.ansi.bright_white",
+                "session",
+                "session.restore",
                 "keys",
                 "keys.insert",
                 "keys.normal",
@@ -683,6 +691,7 @@ pub(super) mod tests {
             "one of \"clipboard\", \"paste\" or \"off\""
         );
         assert_eq!(expected("mouse.word_separators"), "a string");
+        assert_eq!(expected("session.restore"), "true or false");
         assert_eq!(expected("shell.profile"), "a string");
         assert_eq!(expected("shell.detect"), "true or false");
         assert_eq!(

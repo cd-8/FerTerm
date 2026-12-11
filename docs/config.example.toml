@@ -414,6 +414,46 @@ middle_click_paste = false
 # are here.
 word_separators = " ()[]{}'\""
 
+[session]
+# Whether FerTerm opens with the tabs it was left with: true or false.
+#
+# What is remembered is the tabs in their order and the one that was shown,
+# each with the name and the colour you gave it, its panes as they were
+# divided and which of them had the focus or was zoomed. For each pane it is
+# the profile it ran, by its name, and the directory it was in; a
+# connection that was made from the quick connect prompt is remembered by
+# what you typed to make it. The size and the place of the window, and
+# whether it was maximised, are remembered too. What was on the screen of a
+# pane is not, and nothing that was running keeps running: each pane starts
+# its profile again.
+#
+# A profile that is no longer there is replaced by the default one, in the
+# same directory, and a directory that is no longer there by the one the
+# profile starts in. The panes of a tab that is not shown are started when
+# the tab is first shown, so that FerTerm opens as fast as it does without
+# any.
+#
+# The tabs are written down when you quit, and a couple of seconds after you
+# open or close one, split or close a pane, name or colour a tab, or a shell
+# changes directory. They are neither restored nor written when FerTerm is
+# started with a profile, a directory, a command or a recording to play on
+# its command line, or with --no-restore, since that is not the window you
+# left, and neither does the window that new_window opens, which is
+# started with --no-restore. With restore = false nothing is
+# read or written, and every start is the same as the first.
+#
+# The file is session.txt in the folder where FerTerm keeps what it
+# remembers from one run to the next:
+#
+#   Windows          %LOCALAPPDATA%\ferterm
+#   Linux and macOS  $XDG_DATA_HOME/ferterm, or ~/.local/share/ferterm when
+#                    that is not set
+#
+# or a folder called data next to the program, if there is one. It is plain
+# text, and deleting it starts FerTerm as the first time. Changing this key
+# while FerTerm runs takes effect at the next start.
+restore = true
+
 # The colours of the terminal and of the window around it.
 #
 # They come from a colour scheme, which gives the text, what lies behind it,
@@ -549,7 +589,7 @@ scheme = "Tabby Default"
 #   go_to_tab_6 go_to_tab_7 go_to_tab_8 go_to_tab_9 go_to_tab_10
 #   toggle_last_tab close_other_tabs
 #   close_tabs_to_the_right close_tabs_to_the_left tab_menu
-#   choose_profile duplicate_tab restart_pane
+#   choose_profile duplicate_tab restart_pane reopen_closed_tab
 #   toggle_notify_on_activity toggle_notify_when_done
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
@@ -715,6 +755,17 @@ scheme = "Tabby Default"
 # again by Enter, or by any key for a profile that is a connection or a
 # port, as it says. A Telnet connection is made again, and a serial port is
 # opened again, in the same pane.
+#
+# reopen_closed_tab opens again the tab that was closed last, in the place
+# it had in the row, and shows it. It comes back with its name and colour,
+# its panes divided as they were, the one that had the keyboard and the one
+# that was zoomed, and in each pane what ran there, in the directory it was
+# in: a profile, or a connection made from the list of choose_profile, is
+# started again. The panes are new, and what they showed is gone. The last
+# ten tabs that were closed are kept, each coming back in turn, until
+# FerTerm is closed, and a tab that went with the shell that ended is one of
+# them. It is on ctrl+shift+z in every mode, and does nothing when no tab
+# has been closed.
 #
 # toggle_notify_on_activity turns on or off, for the tab on show, being told
 # when something is printed in it while nobody is looking: the tab is not on
