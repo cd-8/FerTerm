@@ -546,7 +546,7 @@ fn listen_for_hotkey(setup: &mut Setup, proxy: &EventLoopProxy<Wake>) -> Option<
 /// the tabs are what they are, and a program that cannot keep a note of them
 /// has not failed.
 fn write_session(file: &Path, session: &mut Session, saved: state::Saved) {
-    match state::save(file, &saved) {
+    match state::save(file, std::slice::from_ref(&saved)) {
         Ok(()) => session.wrote(saved),
         Err(error) => eprintln!("ferterm: cannot write down the tabs: {error}"),
     }

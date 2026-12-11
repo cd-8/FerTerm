@@ -31,6 +31,31 @@
 //! `zoom` count the panes in that order from 0. What is in the lines
 //! before the first `tab` is about the window and the row of tabs.
 //!
+//! # Several windows
+//!
+//! A line that says `window` ends the window that is being described and
+//! starts the next one, which has lines of its own in the same way: its
+//! size and position, which tab was shown, and its tabs. What comes before
+//! the first such line is the first window, so a file of one window has
+//! none, and is the same file that a program of one window wrote. A file of
+//! more than one window says version 2:
+//!
+//! ```text
+//! ferterm-session 2
+//! size 1280 800
+//! active 0
+//! tab
+//! pane default
+//! window
+//! size 900 600
+//! position 200 80
+//! active 0
+//! tab
+//! pane profile "PowerShell"
+//! ```
+//!
+//! The windows are in the order they were opened in.
+//!
 //! # Reading
 //!
 //! A file is read as far as it is understood, and what is not is left out,
@@ -43,6 +68,8 @@
 //!   whole tree, leaves out that tab and no other.
 //! - A pane of a kind this version does not know is a pane that runs the
 //!   default, in its directory, so that the tab keeps its shape.
+//! - A window that comes after as many as a program has open at once is
+//!   left out.
 //! - A number that is more than the window or the tab has room for is
 //!   brought within it.
 //! - A file that does not start with the first line, or not with a version
@@ -54,21 +81,47 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 use super::saved::{
-    Axis, MAX_DEPTH, MAX_PANES, MAX_TABS, Node, Pane, Program, Saved, Split, Tab, Window,
+    Axis, MAX_DEPTH, MAX_PANES, MAX_TABS, MAX_WINDOWS, Node, Pane, Program, Saved, Split, Tab,
+    Window,
 };
 use super::text::{Token, quote, tokens};
 
 /// What the first line starts with.
 const MAGIC: &str = "ferterm-session";
 
-/// The version of this format that is written.
+/// The version of this format that a file of one window says, which is
+/// what the first program that wrote one wrote.
 const VERSION: u32 = 1;
 
-/// The text of the file for `saved`.
-pub fn encode(saved: &Saved) -> String {
+/// The version that a file of several windows says.
+const VERSION_OF_WINDOWS: u32 = 2;
+
+/// The word of the line that starts the next window.
+const WINDOW: &str = "window";
+
+/// The text of the file for `windows`, in the order they are in. No window
+/// at all is written as a window of no tab, which is a session too.
+pub fn encode(windows: &[Saved]) -> String {
     let mut out = String::new();
+    let version = if windows.len() > 1 {
+        VERSION_OF_WINDOWS
+    } else {
+        VERSION
+    };
     // Writing to a string cannot fail.
-    let _ = writeln!(out, "{MAGIC} {VERSION}");
+    let _ = writeln!(out, "{MAGIC} {version}");
+    let none = [Saved::default()];
+    let windows = if windows.is_empty() { &none } else { windows };
+    for (place, saved) in windows.iter().enumerate() {
+        if place > 0 {
+            let _ = writeln!(out, "{WINDOW}");
+        }
+        encode_window(&mut out, saved);
+    }
+    out
+}
+
+fn encode_window(out: &mut String, saved: &Saved) {
     if let Some(window) = &saved.window {
         let _ = writeln!(out, "size {} {}", window.width, window.height);
         if let Some((x, y)) = window.position {
@@ -80,9 +133,8 @@ pub fn encode(saved: &Saved) -> String {
     }
     let _ = writeln!(out, "active {}", saved.active);
     for tab in &saved.tabs {
-        encode_tab(&mut out, tab);
+        encode_tab(out, tab);
     }
-    out
 }
 
 fn encode_tab(out: &mut String, tab: &Tab) {
@@ -142,9 +194,11 @@ fn encode_pane(out: &mut String, pane: &Pane) {
     out.push('\n');
 }
 
-/// What the text of a file says, or `None` if it is not a file of this
-/// format: see the module documentation for what is left out.
-pub fn decode(text: &str) -> Option<Saved> {
+/// What the text of a file says, a window after another, or `None` if it is
+/// not a file of this format: see the module documentation for what is left
+/// out. There is a window in what is read: one of no tab where the file has
+/// none.
+pub fn decode(text: &str) -> Option<Vec<Saved>> {
     // An editor may have put a byte order mark in front.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
@@ -154,11 +208,20 @@ pub fn decode(text: &str) -> Option<Saved> {
         _ => return None,
     }
 
+    let mut windows = Vec::new();
     let mut reading = Reading::default();
     for line in lines {
-        reading.line(line);
+        if line.split_whitespace().next() == Some(WINDOW) {
+            windows.push(std::mem::take(&mut reading).finish());
+        } else {
+            reading.line(line);
+        }
     }
-    Some(reading.finish())
+    windows.push(reading.finish());
+    // A file that has more has had something other than this program write
+    // it.
+    windows.truncate(MAX_WINDOWS);
+    Some(windows)
 }
 
 /// What has been read so far.

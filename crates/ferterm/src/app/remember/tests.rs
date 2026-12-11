@@ -334,10 +334,10 @@ fn a_tab_with_more_panes_or_splits_than_the_file_is_read_back_with_is_left_out()
     assert_eq!(file.tabs[0].layout.count(), state::MAX_DEPTH);
     let folder = std::env::temp_dir().join(format!("ferterm-remember-{}", std::process::id()));
     let path = state::file_in(&folder);
-    state::save(&path, &file).unwrap();
+    state::save(&path, std::slice::from_ref(&file)).unwrap();
     let read = state::load(&path);
     let _ = std::fs::remove_dir_all(&folder);
-    assert_eq!(read, Some(file));
+    assert_eq!(read, Some(vec![file]));
 
     // More tabs than the file is read back with.
     let notes: Vec<TabNote> = (0..state::MAX_TABS as u32 + 5)

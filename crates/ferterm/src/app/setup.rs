@@ -167,6 +167,8 @@ pub struct Setup {
     session_file: Option<PathBuf>,
     /// What the file of the last run's tabs makes, once it was asked for.
     resumed: Resume,
+    /// The tabs of the last run in the windows after the first.
+    more_resumed: Vec<Restored>,
 }
 
 /// Whether the tabs of the last run have been read, and what became of them.
@@ -245,6 +247,7 @@ impl Setup {
             stage: Stage::Default,
             session_file: None,
             resumed: Resume::Unread,
+            more_resumed: Vec::new(),
         }
     }
 
@@ -279,16 +282,32 @@ impl Setup {
         }
     }
 
+    /// The tabs of the other windows that were open when the program last
+    /// ran, a window to each, in the order they were opened in: those that
+    /// are to be opened again, after the first. They are handed over once,
+    /// and numbered from 0 as those of the first window are, for the
+    /// window that opens on them to number as it needs.
+    pub fn take_more_resumed(&mut self) -> Vec<Restored> {
+        self.resume();
+        std::mem::take(&mut self.more_resumed)
+    }
+
     /// Reads the file of the last run's tabs, if that has not been done and
     /// they are to be read at all. A file that is not there or cannot be
     /// understood is no tabs: the program starts as it does the first time.
+    /// A window of the file that has no tabs is not one to open.
     fn resume(&mut self) {
         if matches!(self.resumed, Resume::Read(_)) {
             return;
         }
-        let saved = self.session_file.as_deref().and_then(state::load);
-        let restored = saved.and_then(|saved| Restored::new(&saved, |pane| self.start_listed(pane)));
-        self.resumed = Resume::Read(restored);
+        let windows = self.session_file.as_deref().and_then(state::load);
+        let mut restored = Vec::new();
+        for saved in windows.iter().flatten() {
+            restored.extend(Restored::new(saved, |pane| self.start_listed(pane)));
+        }
+        let mut restored = restored.into_iter();
+        self.resumed = Resume::Read(restored.next());
+        self.more_resumed = restored.collect();
     }
 
     /// What a pane that the file of the last run lists is started with now.
@@ -3659,7 +3678,7 @@ args = ["-v"]
     fn resuming(name: &str, text: &str, saved: &state::Saved) -> (Setup, TempFolder) {
         let folder = TempFolder::new(name);
         let file = state::file_in(&folder.0);
-        state::save(&file, saved).unwrap();
+        state::save(&file, std::slice::from_ref(saved)).unwrap();
         let mut setup = with_profiles(name, text, Args::default());
         setup.session_file = Some(file);
         (setup, folder)
@@ -3718,6 +3737,43 @@ args = ["-v"]
         assert_eq!(start.profile.as_ref(), Some(&first));
         assert_eq!(setup.take_resumed(), None);
         assert_eq!(told(&setup), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_windows_after_the_first_are_handed_over_after_it_and_those_without_tabs_are_not() {
+        let place = |x: i32| state::Window {
+            width: 900,
+            height: 600,
+            position: Some((x, 0)),
+            maximised: false,
+        };
+        let window = |name: &str, x: i32| {
+            let pane = pane_of(state::Program::Profile(name.into()), None);
+            last_run(vec![pane], Some(place(x)))
+        };
+        let empty = state::Saved::default();
+        let windows = [empty, window("Work", 10), window("Play", 20), window("Work", 30)];
+        let folder = TempFolder::new("resume-windows");
+        let file = state::file_in(&folder.0);
+        state::save(&file, &windows).unwrap();
+        let text = table("Work", "nu.exe") + &table("Play", "fish.exe");
+        let mut setup = with_profiles("resume-windows", &text, Args::default());
+        setup.session_file = Some(file);
+
+        // The first window with tabs is the first window, and what starts
+        // the first pane is what it had.
+        assert_eq!(setup.resumed_window(), Some(place(10)));
+        let first = setup.first_profile();
+        assert_eq!(first.name, "Work");
+        let restored = setup.take_resumed().unwrap();
+        assert_eq!(restored.window, Some(place(10)));
+        let more = setup.take_more_resumed();
+        let places: Vec<_> = more.iter().map(|restored| restored.window).collect();
+        assert_eq!(places, [Some(place(20)), Some(place(30))]);
+        // Numbered from 0 as the first is, which is for the window to change.
+        assert!(more.iter().all(|restored| restored.next_number() == 1));
+        assert_eq!(setup.take_more_resumed(), []);
+        assert_eq!(setup.take_resumed(), None);
     }
 
     #[test]

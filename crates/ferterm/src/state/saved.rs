@@ -16,6 +16,11 @@ use std::path::PathBuf;
 /// it.
 pub const MAX_TABS: usize = 256;
 
+/// Most windows that a file is read for, which is more than anyone opens at
+/// once: a file with more has had something other than this program write
+/// it.
+pub const MAX_WINDOWS: usize = 32;
+
 /// Most panes that one tab is read with.
 pub const MAX_PANES: usize = 128;
 
