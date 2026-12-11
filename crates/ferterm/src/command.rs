@@ -275,8 +275,11 @@ pub enum Command {
     ToggleAlwaysOnTop,
     /// Show the window over the whole of its screen, or put it back.
     ToggleFullscreen,
-    /// Start the program again, to have a window of its own.
+    /// Open another window of the program, with a new tab, in this one process.
     NewWindow,
+    /// Take the tab on show out of its window into a window of its own, with
+    /// its shells running.
+    MoveTabToNewWindow,
 
     /// List every command with what it does and its keys, to find one by
     /// typing and run it.
@@ -440,6 +443,7 @@ command_names! {
     "toggle_always_on_top"  => ToggleAlwaysOnTop,
     "toggle_fullscreen"     => ToggleFullscreen,
     "new_window"            => NewWindow,
+    "move_tab_to_new_window" => MoveTabToNewWindow,
 
     "command_palette"       => Palette,
     "choose_color_scheme"   => ChooseColorScheme,
@@ -589,6 +593,7 @@ impl Command {
             ToggleAlwaysOnTop => "Keep the window on top of all others, or stop",
             ToggleFullscreen => "Make the window fill the screen, or put it back",
             NewWindow => "Open another window of the program",
+            MoveTabToNewWindow => "Move this tab into a window of its own",
 
             Palette => "List every command, to find one by typing & run it",
             ChooseColorScheme => "Choose a colour scheme, with a live preview",
@@ -781,6 +786,7 @@ mod tests {
                 "toggle_always_on_top",
                 "toggle_fullscreen",
                 "new_window",
+                "move_tab_to_new_window",
                 "command_palette",
                 "choose_color_scheme",
                 "open_settings",

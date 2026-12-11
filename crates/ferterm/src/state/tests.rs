@@ -6,7 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::format::{decode, encode};
+use super::format;
+use super::saved::MAX_WINDOWS;
 use super::*;
 
 /// A folder in the temporary folder, and what is in it, that are gone when
@@ -42,6 +43,17 @@ impl Drop for TempFolder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// The text of the file for the one window `saved`.
+fn encode(saved: &Saved) -> String {
+    format::encode(std::slice::from_ref(saved))
+}
+
+/// The first window of the file in `text`, which is its only one in a file
+/// of one.
+fn decode(text: &str) -> Option<Saved> {
+    format::decode(text)?.into_iter().next()
 }
 
 fn pane(program: Program, directory: Option<&str>) -> Pane {
@@ -576,8 +588,8 @@ fn a_session_is_written_to_its_file_with_the_folder_made_and_read_back() {
     let folder = TempFolder::new();
     let path = folder.file();
     assert_eq!(load(&path), None);
-    save(&path, &session()).unwrap();
-    assert_eq!(load(&path), Some(session()));
+    save(&path, &[session()]).unwrap();
+    assert_eq!(load(&path), Some(vec![session()]));
     // Nothing but the file is left in the folder.
     assert_eq!(folder.names(), [FILE]);
 }
@@ -586,31 +598,31 @@ fn a_session_is_written_to_its_file_with_the_folder_made_and_read_back() {
 fn a_session_replaces_the_one_that_was_there_whole() {
     let folder = TempFolder::new();
     let path = folder.file();
-    save(&path, &session()).unwrap();
+    save(&path, &[session()]).unwrap();
     let other = Saved {
         tabs: vec![Tab::of(pane(Program::Profile("Bash".to_owned()), None))],
         active: 0,
         window: None,
     };
-    save(&path, &other).unwrap();
-    assert_eq!(load(&path), Some(other));
+    save(&path, std::slice::from_ref(&other)).unwrap();
+    assert_eq!(load(&path), Some(vec![other]));
     assert_eq!(folder.names(), [FILE]);
     // Saving what is there is no change.
-    save(&path, &session()).unwrap();
-    save(&path, &session()).unwrap();
-    assert_eq!(load(&path), Some(session()));
+    save(&path, &[session()]).unwrap();
+    save(&path, &[session()]).unwrap();
+    assert_eq!(load(&path), Some(vec![session()]));
 }
 
 #[test]
 fn a_session_that_cannot_be_written_leaves_the_one_that_was_there() {
     let folder = TempFolder::new();
     let path = folder.file();
-    save(&path, &session()).unwrap();
+    save(&path, &[session()]).unwrap();
     // The file's place is taken by a folder, which no file can replace.
     let taken = folder.0.join("state").join("taken");
     fs::create_dir_all(taken.join("inside")).unwrap();
-    assert!(save(&taken, &session()).is_err());
-    assert_eq!(load(&path), Some(session()));
+    assert!(save(&taken, &[session()]).is_err());
+    assert_eq!(load(&path), Some(vec![session()]));
     // The file that was to be written is not left behind.
     assert_eq!(folder.names(), [FILE, "taken"]);
 }
@@ -646,4 +658,104 @@ fn the_file_is_in_the_folder_of_the_state_under_its_own_name() {
         file_in(std::path::Path::new("state")),
         std::path::Path::new("state").join("session.txt")
     );
+}
+
+// Several windows.
+
+/// A window of one tab, which runs the profile `name`, at `position`.
+fn window_of(name: &str, position: (i32, i32)) -> Saved {
+    Saved {
+        tabs: vec![Tab::of(pane(Program::Profile(name.to_owned()), None))],
+        active: 0,
+        window: Some(Window {
+            width: 900,
+            height: 600,
+            position: Some(position),
+            maximised: false,
+        }),
+    }
+}
+
+#[test]
+fn several_windows_are_read_back_as_they_were_written_and_in_their_order() {
+    let windows = vec![session(), window_of("Bash", (200, 80)), window_of("Zsh", (0, 0))];
+    let text = format::encode(&windows);
+    assert!(text.starts_with("ferterm-session 2\n"), "{text}");
+    assert_eq!(format::decode(&text), Some(windows));
+}
+
+#[test]
+fn a_file_of_one_window_is_the_file_that_the_first_version_wrote() {
+    let text = format::encode(&[session()]);
+    assert!(text.starts_with("ferterm-session 1\n"));
+    assert!(!text.contains("window\n"), "{text}");
+    assert_eq!(text, encode(&session()));
+    assert_eq!(format::decode(&text), Some(vec![session()]));
+}
+
+#[test]
+fn a_file_that_a_program_of_one_window_wrote_is_read_as_that_window() {
+    // As the first version wrote it, with the lines of the window before
+    // the first tab.
+    let text = "ferterm-session 1\nsize 1280 800\nposition 100 50\nactive 1\n\
+                tab\nname \"a\"\npane default\ntab\nname \"b\"\npane default\n";
+    let windows = format::decode(text).unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(names(&windows[0]), ["a", "b"]);
+    assert_eq!(windows[0].active, 1);
+    let place = windows[0].window.unwrap();
+    assert_eq!((place.width, place.height, place.position), (1280, 800, Some((100, 50))));
+}
+
+#[test]
+fn each_window_has_the_lines_of_its_own_and_none_leak_into_the_next() {
+    let text = "ferterm-session 2\nsize 1280 800\nmaximised\nactive 1\n\
+                tab\nname \"a\"\npane default\ntab\nname \"b\"\npane default\n\
+                window\nactive 0\ntab\nname \"c\"\npane default\n\
+                window\nsize 300 200\nposition 5 6\ntab\nname \"d\"\npane default\n";
+    let windows = format::decode(text).unwrap();
+    assert_eq!(windows.len(), 3);
+    assert_eq!(names(&windows[0]), ["a", "b"]);
+    assert_eq!(windows[0].active, 1);
+    assert!(windows[0].window.unwrap().maximised);
+    // The second says nothing of its size, and is not the first's.
+    assert_eq!((names(&windows[1]), windows[1].window), (vec!["c".to_owned()], None));
+    let third = windows[2].window.unwrap();
+    assert_eq!((third.width, third.position, third.maximised), (300, Some((5, 6)), false));
+}
+
+#[test]
+fn a_window_whose_tabs_are_damaged_is_a_window_of_no_tab_and_the_others_are_kept() {
+    let text = "ferterm-session 2\ntab\nname \"a\"\npane default\n\
+                window\ntab\nsplit vertical 1\npane default\n\
+                window\ntab\nname \"c\"\npane default\n";
+    let windows = format::decode(text).unwrap();
+    assert_eq!(windows.len(), 3);
+    assert_eq!(names(&windows[0]), ["a"]);
+    assert!(windows[1].tabs.is_empty());
+    assert_eq!(names(&windows[2]), ["c"]);
+}
+
+#[test]
+fn no_window_is_written_as_a_session_of_no_tab() {
+    let text = format::encode(&[]);
+    assert_eq!(format::decode(&text), Some(vec![Saved::default()]));
+}
+
+#[test]
+fn windows_past_as_many_as_a_program_has_are_left_out() {
+    let windows: Vec<Saved> = (0..MAX_WINDOWS + 5).map(|at| window_of("Bash", (at as i32, 0))).collect();
+    let read = format::decode(&format::encode(&windows)).unwrap();
+    assert_eq!(read.len(), MAX_WINDOWS);
+    assert_eq!(read[..], windows[..MAX_WINDOWS]);
+}
+
+#[test]
+fn a_file_of_several_windows_is_written_to_its_file_and_read_back() {
+    let folder = TempFolder::new();
+    let path = folder.file();
+    let windows = vec![session(), window_of("Bash", (200, 80))];
+    save(&path, &windows).unwrap();
+    assert_eq!(load(&path), Some(windows));
+    assert_eq!(folder.names(), [FILE]);
 }

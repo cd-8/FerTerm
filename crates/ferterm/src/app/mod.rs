@@ -1,4 +1,4 @@
-//! The program as a whole: one window with tabs, each tab divided into
+//! The program as a whole: windows, each with tabs, each tab divided into
 //! panes, and in every pane a shell that runs or a recording that is
 //! played.
 //!
@@ -54,20 +54,29 @@
 //! - `window`: the window, the surface that lends the frame its pixels and
 //!   puts on the screen what was painted in them, and what the mouse does
 //!   to the window and asks for in it. Also where it is put on the screen
-//!   and above what, how much of it shows, and another window.
+//!   and above what, how much of it shows, and where a tab that is dragged
+//!   out of its strip is let go of.
+//! - `ui`: one window as the program has it: its session and its view, the
+//!   events that are for it, and what it asks of the program that is not its
+//!   own to do.
+//! - `windows`: the windows of the program, all in this one process: which
+//!   one an event is for, what they share, opening one, closing one, and
+//!   taking a tab out of one to put it in another.
 //!
 //! This file is the event loop that connects them, and it decides when things
 //! happen. All state belongs to the main thread. It sleeps until an event
 //! arrives: nothing polls and no timer runs while nothing is going on,
-//! however many panes there are. The one thing it wakes up for by the clock
-//! is a recording that is playing, at the moment that recording next has
-//! something to show; one that is paused or at its end asks for nothing.
+//! however many panes and windows there are. The one thing it wakes up for
+//! by the clock is a recording that is playing, at the moment that recording
+//! next has something to show; one that is paused or at its end asks for
+//! nothing.
 //!
 //! At the start two things take tens of milliseconds each and neither
 //! needs the other: starting the first shell and opening the window. So
 //! the shell is started first of all, on a thread of its own, and the
 //! window is opened meanwhile. The window is shown once the shell is known
-//! to have started, and with its first picture in it.
+//! to have started, and with its first picture in it. The other windows of
+//! the last run are opened after it.
 //!
 //! Only the config file is read before that, since it says which shell to
 //! start and how. Whatever else the settings take, the fonts above all, is
@@ -78,16 +87,25 @@
 //! started at all: the first pane plays the recording, and a shell is
 //! started when a pane is opened for one.
 //!
+//! There is one process for all the windows because a shell cannot be handed
+//! from one process to another, and a tab that is dragged out of a window
+//! into another, or into one of its own, goes with its shells running. A
+//! window has its own tabs and panes, and what is common to all is made
+//! once. The panes of the program are numbered by one count, and the thread
+//! that reads a shell wakes the event loop for the number of its pane,
+//! which goes to whichever window has the pane then.
+//!
 //! What a command asks of the window itself, as to keep it above the others
 //! or to open another one, the session cannot do: it has no window. It is
 //! left as a request, which is taken from it after each event and done here.
 //! The global hotkey, if the settings ask for one, is heard by a thread of
 //! its own that sleeps until it is pressed and then wakes the event loop,
-//! which shows or hides the window.
+//! which shows or hides the docked window, or else the one that had the
+//! keyboard last.
 //!
 //! The config file is watched by a thread of its own in the same way. When
 //! the file has been saved, the event loop reads it again and applies what
-//! is different in it to the window that is open: the colours, the fonts,
+//! is different in it to every window that is open: the colours, the fonts,
 //! the key bindings, the window's own settings and the hotkey at once, and
 //! the shell and the scrollback to the panes that are opened from then on.
 //! What is wrong with the file is told as a notice, as it is at the start,
@@ -101,18 +119,22 @@
 //! threads of the panes ─► Wake::Pane ─┐
 //!                                     ├─► Session::pump, a slice at a time, ─► redraw, once
 //! Session::due, by the clock ─────────┘   the panes in turns                    per frame
+//!                                         of the window that has the pane
 //!
-//! the thread of the hotkey ─► Wake::Hotkey ─► the window is shown or hidden
+//! the thread of the hotkey ─► Wake::Hotkey ─► a window is shown or hidden
 //!
-//! the thread of the watch ─► Wake::ConfigChanged ─► Setup::reload ─► the window, the
-//!                                                   session and the starter are
-//!                                                   given what is different
+//! the thread of the watch ─► Wake::ConfigChanged ─► Setup::reload ─► every window, and
+//!                                                   the starter, are given what is
+//!                                                   different
 //!
 //! Session::take_window_requests ─► the window is kept above others, fills the
-//!                                  screen, or another one is started
+//!                                  screen; or an ask: another window is opened,
+//!                                  or a tab goes to one
 //!
 //! mouse ─► View ─► a button or a tab of the strip, the window moved or resized,
-//!                  or a pane given the keyboard; never a shell
+//!                  or a pane given the keyboard; never a shell. A tab let go of
+//!                  far from the strip is an ask: it goes into the window whose
+//!                  strip is there, or into a new one
 //! ```
 
 mod area;
@@ -139,36 +161,27 @@ mod settings_page;
 mod setup;
 mod strip;
 mod tabs;
+mod ui;
 mod window;
+mod windows;
 
 use std::ffi::OsString;
-use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use ferterm_core::Size;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, Ime, KeyEvent, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::ModifiersState;
-use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
 
-use self::keys::{Input, mods_from};
 use self::pane::{Pane, PaneId};
 use self::panes::{FIRST_PANE, Source, Spawn};
-use self::recordings::Recordings;
-use self::session::{ProfileChange, Session, WindowRequest};
 use self::setup::Setup;
-use self::window::{Request, View};
-use crate::command::Command;
-use crate::config::Scheme;
+use self::windows::Windows;
 use crate::hotkey;
 use crate::profiles::Profile;
-use crate::state;
-use crate::watch;
 
 /// How long shell output is applied before other events get their turn.
 const SLICE: Duration = Duration::from_millis(4);
@@ -202,8 +215,9 @@ enum Wake {
     ConfigChanged,
 }
 
-/// Runs the program until its window is closed or its last pane closes.
-/// `args` is the command line without the program's name.
+/// Runs the program until its last window is closed, or its last pane
+/// closes, or the user asks to quit. `args` is the command line without the
+/// program's name.
 ///
 /// By the time this returns, every shell and whatever it started are gone,
 /// and every recording that was being made is complete, unless they took
@@ -217,8 +231,6 @@ enum Wake {
 /// recording that cannot be played: the window says that.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let args = args::parse(args).map_err(|error| error.to_string())?;
-    // What another window is started with, if this one was started with it.
-    let config = args.config.clone();
     let mut setup = Setup::load(args);
     let starter = Starter {
         profile: setup.profile(),
@@ -236,17 +248,14 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         setup,
         starter,
         first,
-        ui: None,
+        proxy: None,
+        windows: None,
         failure: None,
-        launch: Launch {
-            config,
-            proxy: None,
-        },
     };
     let ran = match EventLoop::<Wake>::with_user_event().build() {
         Ok(event_loop) => {
             let proxy = event_loop.create_proxy();
-            app.launch.proxy = Some(proxy.clone());
+            app.proxy = Some(proxy.clone());
             app.starter.waker.connect(move |pane| {
                 // Fails only once the event loop is gone, when nobody is
                 // left to wake.
@@ -261,26 +270,15 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     // Only the shells are left to wait for, which would go on running if
     // the process exited first: the first one, if it never got a window to
     // show it, and otherwise those of the panes still open and of panes
-    // closed a moment ago. With them the recordings that were being made,
-    // whose ends would be lost. The window is hidden by now.
+    // closed a moment ago, in every window. With them the recordings that
+    // were being made, whose ends would be lost. The windows are hidden by
+    // now.
     let mut gone = true;
     if let Some(first) = app.first {
         gone &= first.abandon(CLOSE_TIMEOUT);
     }
-    if let Some(Ui {
-        session,
-        view,
-        hotkey,
-        watcher,
-        ..
-    }) = app.ui
-    {
-        // Not to be a hotkey that nothing answers while the shells end, nor
-        // a watch that wakes an event loop that is gone.
-        drop(hotkey);
-        drop(watcher);
-        drop(view);
-        gone &= session.close(CLOSE_TIMEOUT);
+    if let Some(windows) = app.windows {
+        gone &= windows.close(CLOSE_TIMEOUT);
     }
     if !gone {
         eprintln!(
@@ -436,38 +434,32 @@ struct App {
     starter: Starter,
     /// The first shell, until a session takes it on.
     first: Option<FirstShell>,
-    /// `None` until the event loop has started, and for good if starting
-    /// failed.
-    ui: Option<Ui>,
-    /// Why the program could not start.
-    failure: Option<String>,
-    launch: Launch,
-}
-
-/// How the program was started, and the way to its event loop, which the
-/// running program needs besides its settings.
-struct Launch {
-    /// The config file named on the command line, which another window is
-    /// started with too.
-    config: Option<PathBuf>,
     /// The way to wake the event loop from another thread. `None` until
     /// there is an event loop.
     proxy: Option<EventLoopProxy<Wake>>,
+    /// `None` until the event loop has started, and for good if starting
+    /// failed.
+    windows: Option<Windows>,
+    /// Why the program could not start.
+    failure: Option<String>,
 }
 
 impl ApplicationHandler<Wake> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.ui.is_some() || self.failure.is_some() {
+        if self.windows.is_some() || self.failure.is_some() {
             return;
         }
-        match Ui::start(
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
+        match Windows::start(
             event_loop,
             &mut self.setup,
             &mut self.starter,
             &mut self.first,
-            &self.launch,
+            proxy,
         ) {
-            Ok(ui) => self.ui = Some(ui),
+            Ok(windows) => self.windows = Some(windows),
             Err(message) => {
                 self.failure = Some(message);
                 leave(event_loop);
@@ -476,26 +468,25 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
-        let Some(ui) = &mut self.ui else {
+        let Some(windows) = &mut self.windows else {
             return;
         };
         match wake {
-            Wake::Pane(pane) => ui.session.woken(pane),
-            Wake::Hotkey => ui.hotkey_pressed(),
-            Wake::ConfigChanged => ui.config_changed(&mut self.setup, &mut self.starter),
+            Wake::Pane(pane) => windows.woken(pane),
+            Wake::Hotkey => windows.hotkey_pressed(),
+            Wake::ConfigChanged => windows.config_changed(&mut self.setup, &mut self.starter),
         }
     }
 
-    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let Some(ui) = &mut self.ui {
-            ui.window_event(event);
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(windows) = &mut self.windows {
+            windows.window_event(id, event);
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(ui) = &mut self.ui {
-            ui.follow_profile_changes(&mut self.setup, &mut self.starter);
-            ui.settle(event_loop, &mut self.setup);
+        if let Some(windows) = &mut self.windows {
+            windows.settle(event_loop, &mut self.setup, &mut self.starter);
         }
     }
 }
@@ -543,17 +534,6 @@ fn listen_for_hotkey(setup: &mut Setup, proxy: &EventLoopProxy<Wake>) -> Option<
     }
 }
 
-/// Writes `saved`, which `session` has just given, to `file`. A file that
-/// cannot be written is told on stderr and tried again with the next change:
-/// the tabs are what they are, and a program that cannot keep a note of them
-/// has not failed.
-fn write_session(file: &Path, session: &mut Session, saved: state::Saved) {
-    match state::save(file, &saved) {
-        Ok(()) => session.wrote(saved),
-        Err(error) => eprintln!("ferterm: cannot write down the tabs: {error}"),
-    }
-}
-
 /// The earlier of two moments of which either may not be: none if neither
 /// is.
 fn earlier(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
@@ -571,663 +551,6 @@ fn earlier(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
 fn leave(event_loop: &ActiveEventLoop) {
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.exit();
-}
-
-/// The running program: a session and the window it is shown in.
-struct Ui {
-    session: Session,
-    view: View,
-    /// The modifier keys held, as winit last reported them.
-    modifiers: ModifiersState,
-    /// When output may next be applied. A pump that leaves none waiting
-    /// puts this a moment ahead, so that what follows gathers into one
-    /// batch; a pump that runs out of time clears it, to go on without
-    /// delay.
-    gather_until: Option<Instant>,
-    /// The window is the one the user types in. While it is not, no pane is
-    /// shown as having the keyboard.
-    active: bool,
-    /// The window does not show the latest state and no redraw has been
-    /// asked for yet.
-    redraw_wanted: bool,
-    /// Whether the tabs show their numbers, as the settings say.
-    show_index: bool,
-    /// The global hotkey, while it is the program's.
-    hotkey: Option<hotkey::Listener>,
-    /// The window goes off the screen when it loses the keyboard.
-    hide_on_focus_loss: bool,
-    /// The config file that this program was started with, which another
-    /// window is started with too.
-    config: Option<PathBuf>,
-    /// The colour scheme that the window is drawn in, which is the one the
-    /// session asks for as last looked at.
-    scheme: &'static Scheme,
-    /// The way to wake the event loop from another thread, for what is
-    /// started later.
-    proxy: Option<EventLoopProxy<Wake>>,
-    /// The watch on the config file, while there is one: there is not
-    /// where the file's folder is not there yet.
-    watcher: Option<watch::Watcher>,
-    /// The file that the tabs are written down in as they change and when
-    /// the program ends, if they are.
-    session_file: Option<PathBuf>,
-}
-
-impl Ui {
-    /// Opens the window as `setup` asks for it, with the shell that `first`
-    /// has been starting in its first pane, or one that `starter` starts
-    /// now if there is none, and shows it. `starter` is what every pane to
-    /// come is started with.
-    ///
-    /// The window is shown only once its shell is known to have started,
-    /// and with its first picture. Whatever `setup` has to say about the
-    /// config file is in that picture as a notice, and on stderr.
-    ///
-    /// If the shell is one that only the config file asked for and it
-    /// cannot be started, the platform's shell is started in its place and
-    /// put in `starter`, for the panes to come.
-    ///
-    /// Where `setup` has a recording to play, the first pane plays it and
-    /// no shell is started here. The window does not wait for the file: it
-    /// opens on a blank pane, which the recording comes to as soon as it
-    /// has been read, or a notice that says why it cannot be played.
-    ///
-    /// Where `setup` has a global hotkey, it is registered here, to wake
-    /// the event loop of `launch`. One that cannot be, since another
-    /// program has it, is a notice like what is wrong with the file.
-    ///
-    /// # Errors
-    ///
-    /// Returns a message for the user if there is no font or no window to
-    /// be had, or the shell could not be started. No window has been shown
-    /// then. A first shell that has started is left in `first` if it was
-    /// the font or the window that failed, for the caller to end.
-    fn start(
-        event_loop: &ActiveEventLoop,
-        setup: &mut Setup,
-        starter: &mut Starter,
-        first: &mut Option<FirstShell>,
-        launch: &Launch,
-    ) -> Result<Ui, String> {
-        let (fonts, font_px) = (setup.fonts()?, setup.font_px());
-        let options = setup.window_options();
-        let theme = setup.theme();
-        let mut view = View::open(event_loop, fonts, font_px, theme, setup.grid(), options)?;
-        // The window is as it was when the program last ran, if the tabs
-        // of that run are opened again.
-        if let Some(window) = setup.resumed_window() {
-            view.restore_place(&window);
-        }
-        let grid = view.grid_size();
-
-        let started = match (setup.recording(), first.take()) {
-            (Some(file), _) => starter.pane(FIRST_PANE, grid, Source::Recording(file)),
-            (None, Some(first)) => first.take(),
-            (None, None) => {
-                let profile = setup.first_profile();
-                starter.pane(FIRST_PANE, grid, Source::Profile(&profile))
-            }
-        };
-        let pane = match started {
-            Ok(pane) => pane,
-            // A mistake in the config file or on the command line does not
-            // keep the program from starting. This one is found out late,
-            // so what stands in is started here, with the window waiting
-            // for it, and so is what stands in for that if it comes to it.
-            Err(mut why) => loop {
-                let profile = setup.start_failed(why)?;
-                match starter.pane(FIRST_PANE, grid, Source::Profile(&profile)) {
-                    Ok(pane) => {
-                        starter.profile = setup.profile();
-                        break pane;
-                    }
-                    Err(next) => why = next,
-                }
-            },
-        };
-        let spawn = spawner(starter.clone(), pane);
-        let resumed = setup.take_resumed();
-        let keymap = setup.keymap();
-        let recordings = Recordings::new(setup.recordings_dir());
-        let alphabet = setup.hint_alphabet();
-        // After the first pane has what it is started with, which is what
-        // the tabs of the last run say of it, or else what stands in.
-        let mut session = match resumed {
-            Some(restored) => {
-                Session::restore(grid, spawn, keymap, font_px, alphabet, recordings, restored)?
-            }
-            None => Session::new(grid, spawn, keymap, font_px, alphabet, recordings)?,
-        };
-        let session_file = setup.session_file().map(Path::to_path_buf);
-        session.set_remembering(session_file.is_some());
-        session.set_color_scheme(setup.scheme());
-        session.set_profiles(setup.catalog());
-        let (bell, cursor, paste) = setup.signals();
-        session.set_signals(bell, cursor, paste);
-        session.set_mouse(setup.mouse().clone());
-        let hotkey = launch
-            .proxy
-            .as_ref()
-            .and_then(|proxy| listen_for_hotkey(setup, proxy));
-        // Whatever the first shell printed before there was an event loop
-        // to wake has asked for nothing, so it is looked for unasked. A
-        // first pane that plays a recording is woken for its file like any
-        // other, and finds nothing yet.
-        session.woken(FIRST_PANE);
-        // Asked last, when everything that can add to it has been done. A
-        // release build on Windows has no console for stderr to reach, so
-        // the window says it too.
-        let problems = setup.problems();
-        for line in &problems {
-            eprintln!("ferterm: {line}");
-        }
-        session.notify(problems);
-        view.set_title(session.title());
-        view.set_close_buttons(setup.tabs().close_button);
-        let mut ui = Ui {
-            session,
-            view,
-            modifiers: ModifiersState::empty(),
-            gather_until: None,
-            // Until the system says that it is: a window can be opened
-            // behind another.
-            active: false,
-            redraw_wanted: false,
-            show_index: setup.tabs().show_index,
-            hotkey,
-            hide_on_focus_loss: setup.hide_on_focus_loss(),
-            config: launch.config.clone(),
-            scheme: setup.scheme(),
-            proxy: launch.proxy.clone(),
-            watcher: None,
-            session_file,
-        };
-        ui.watch_config(setup);
-        // The first picture is put in the window as it comes on the screen,
-        // and not left for the system to ask for: until it is there, the
-        // window has nothing of its own to show.
-        ui.view.show();
-        ui.draw();
-        Ok(ui)
-    }
-
-    /// Draws the session in the window as both are now.
-    fn draw(&mut self) {
-        let (panes, separators) = self.session.scene(self.active);
-        self.view.draw(panes, separators);
-        // Whatever had changed is on the screen now.
-        self.session.take_changed();
-        self.redraw_wanted = false;
-    }
-
-    fn window_event(&mut self, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => {
-                // Off the screen at once: ending the shell can take seconds.
-                self.view.hide();
-                self.session.execute(Command::Quit);
-            }
-            // The mouse works the strip and the edges, and what it does in
-            // the panes is the session's to see to: a program that asked for
-            // it hears of it, and the rest of it is FerTerm's.
-            WindowEvent::CursorMoved { position, .. } => match self.view.pointer_moved(position) {
-                Some(Request::MoveTab(from, to)) => self.session.move_tab(from, to),
-                Some(Request::Mouse(event)) => {
-                    self.session.mouse(event, mods_from(self.modifiers));
-                }
-                _ => {}
-            },
-            WindowEvent::MouseWheel { delta, .. } => {
-                if let Some((at, notches)) = self.view.wheel_turned(delta) {
-                    self.session.wheel(at, notches, mods_from(self.modifiers));
-                }
-            }
-            WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
-            WindowEvent::MouseInput { state, button, .. } => {
-                match self.view.mouse_button(button, state) {
-                    // The close button asks for what the system asks for.
-                    Some(Request::Close) => self.window_event(WindowEvent::CloseRequested),
-                    Some(Request::NewTab) => self.session.execute(Command::NewTab),
-                    Some(Request::SelectTab(tab)) => self.session.select_tab(tab),
-                    Some(Request::Mouse(event)) => {
-                        self.session.mouse(event, mods_from(self.modifiers));
-                    }
-                    Some(Request::CloseTab(tab)) => self.session.close_tab_at(tab),
-                    // A drag moves the tab as the pointer passes the others,
-                    // which is `WindowEvent::CursorMoved`'s to see to.
-                    Some(Request::MoveTab(from, to)) => self.session.move_tab(from, to),
-                    Some(Request::ChooseProfile) => self.session.execute(Command::ChooseProfile),
-                    // The cog is what `ctrl+,` is.
-                    Some(Request::OpenSettings) => self.session.execute(Command::OpenSettings),
-                    // The tab is shown first: what is asked of it is what the
-                    // commands ask of the tab on show.
-                    Some(Request::RenameTab(tab)) => {
-                        self.session.select_tab(tab);
-                        self.session.execute(Command::RenameTab);
-                    }
-                    Some(Request::TabMenu(tab)) => {
-                        self.session.select_tab(tab);
-                        self.session.execute(Command::TabMenu);
-                    }
-                    None => {}
-                }
-            }
-            WindowEvent::Resized(_) => {
-                self.view.resized();
-                self.fit_panes();
-            }
-            // Where the window is, is kept for the next run, and what the
-            // tabs do not change.
-            WindowEvent::Moved(_) => self.view.moved(),
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.view.set_scale(scale_factor);
-                self.fit_panes();
-            }
-            WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::Focused(active) => {
-                let lost = self.active && !active;
-                self.active = active;
-                // The programs that asked to be told whether the window has
-                // the keyboard are told.
-                self.session.set_window_active(active);
-                // Only a window that had the keyboard loses it: one that was
-                // opened behind another never had it to lose.
-                if lost && self.hide_on_focus_loss {
-                    self.view.hide();
-                }
-            }
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            // A synthetic press is winit's account of a key that was already
-            // down when the window got the focus. Nobody typed it here.
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic: false,
-                ..
-            } if event.state == ElementState::Pressed => self.key_pressed(&event),
-            WindowEvent::Ime(Ime::Commit(text)) => self.session.type_text(&text),
-            _ => {}
-        }
-    }
-
-    /// The global hotkey was pressed: the window goes off the screen if it
-    /// is in front, and otherwise comes to the front with the keyboard.
-    fn hotkey_pressed(&mut self) {
-        if self.view.toggle_visibility() {
-            // What was painted while it was away is not what it shows, and
-            // it may have another size.
-            self.fit_panes();
-            self.draw();
-        }
-    }
-
-    /// Does what commands asked of the window since the last time.
-    fn do_window_requests(&mut self, setup: &Setup) {
-        for request in self.session.take_window_requests() {
-            match request {
-                WindowRequest::OpenSettings => match setup.open_file() {
-                    // The file and its folder are there now, if they were
-                    // not.
-                    Ok(()) => self.watch_config(setup),
-                    Err(said) => self.session.notify(vec![said]),
-                },
-                WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
-                WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
-                WindowRequest::Attention => self.view.request_attention(),
-                WindowRequest::NewWindow => {
-                    let started = window::relaunch::start(self.config.as_deref());
-                    if let Err(error) = started {
-                        let said = format!("cannot open another window: {error}");
-                        self.session.notify(vec![said]);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Has the window drawn in the colour scheme that the session asks for:
-    /// the one in use, or the one that the list of schemes has selected for
-    /// as long as it is up. A scheme that the user has chosen from the list
-    /// is made the settings' own, and is written to the config file.
-    fn follow_color_scheme(&mut self, setup: &mut Setup) {
-        if let Some(kept) = self.session.take_kept_scheme() {
-            match setup.keep_scheme(kept) {
-                Ok(()) => self.watch_config(setup),
-                Err(said) => self.session.notify(vec![said]),
-            }
-        }
-        let wanted = self.session.color_scheme();
-        if !std::ptr::eq(wanted, self.scheme) {
-            self.view.set_theme(setup.theme_for(wanted));
-            self.scheme = wanted;
-        }
-    }
-
-    /// Writes what the page of settings asked to put in the config file, and
-    /// gives the page the file as it is now. A setting that cannot be written
-    /// is told on the page.
-    ///
-    /// The file is read again for what it sets as it is when it is saved:
-    /// where it was written and nothing is watching it yet, that is asked
-    /// for here, as the watch is what would ask.
-    fn follow_settings(&mut self, setup: &mut Setup) {
-        let mut written = false;
-        for change in self.session.take_setting_changes() {
-            match setup.write_setting(&change) {
-                Ok(()) => written = true,
-                Err(said) => self.session.setting_refused(&said),
-            }
-        }
-        if written {
-            let watching = self.watcher.is_some();
-            self.watch_config(setup);
-            if !watching && let Some(proxy) = &self.proxy {
-                // Fails only once the event loop is gone.
-                let _ = proxy.send_event(Wake::ConfigChanged);
-            }
-            self.session.settings_file_changed();
-        }
-        if self.session.take_settings_wanted() {
-            let (file, text) = setup.settings_file();
-            self.session.set_settings_file(file, text);
-        }
-    }
-
-    /// Has `setup` write what the user asked of the profiles of the config
-    /// file since the last time, in the order they asked, and then has the
-    /// file read again at once, so that the lists have what was written
-    /// without waiting for the watcher to say that the file was saved.
-    ///
-    /// Told in a notice: that a profile was saved or deleted, and what the
-    /// file says that is wrong, if anything is. A profile that cannot be
-    /// written is not lost: a notice says why, and the form is open again as
-    /// it was filled in.
-    fn follow_profile_changes(&mut self, setup: &mut Setup, starter: &mut Starter) {
-        for change in self.session.take_profile_changes() {
-            let (written, done) = match &change {
-                ProfileChange::Save { replacing, profile } => (
-                    setup.save_profile(replacing.as_deref(), profile),
-                    format!("Saved the profile {}", profile.name),
-                ),
-                ProfileChange::Delete(name) => (
-                    setup.delete_profile(name),
-                    format!("Deleted the profile {name}"),
-                ),
-            };
-            match (written, change) {
-                (Ok(()), _) => {
-                    self.watch_config(setup);
-                    self.config_changed(setup, starter);
-                    let mut lines = vec![done];
-                    lines.extend(setup.problems());
-                    self.session.notify(lines);
-                }
-                (Err(why), ProfileChange::Save { replacing, profile }) => {
-                    self.session
-                        .reopen_profile_form(replacing.as_deref(), &profile, why);
-                }
-                (Err(why), ProfileChange::Delete(_)) => self.session.notify(vec![why]),
-            }
-        }
-    }
-
-    /// Has the config file watched, if it is not yet, so that it is read
-    /// again each time it is saved. A file whose folder is not there cannot
-    /// be: this is asked again where the folder may have been made. Where
-    /// there is no file, or no event loop to wake, there is nothing to
-    /// watch.
-    fn watch_config(&mut self, setup: &Setup) {
-        if self.watcher.is_some() {
-            return;
-        }
-        let (Some(file), Some(proxy)) = (setup.file(), self.proxy.clone()) else {
-            return;
-        };
-        let wake = move || {
-            // Fails only once the event loop is gone, when nobody is left
-            // to wake.
-            let _ = proxy.send_event(Wake::ConfigChanged);
-        };
-        match watch::watch(file, wake) {
-            Ok(watcher) => self.watcher = Some(watcher),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("ferterm: cannot watch the config file for changes: {error}"),
-        }
-    }
-
-    /// The config file was saved: reads it again and gives the window, the
-    /// session and `starter` what is different in it, and no more. What is
-    /// wrong with the file is told in a notice, as at the start.
-    fn config_changed(&mut self, setup: &mut Setup, starter: &mut Starter) {
-        self.session.settings_file_changed();
-        let changes = setup.reload();
-        let mut told = Vec::new();
-        if changes.colors {
-            self.session.set_color_scheme(setup.scheme());
-            // The scheme that is shown is the one in use, or the one that
-            // the list has selected while it is up: either is drawn with
-            // the colours of the file that were set in place of its own.
-            let shown = self.session.color_scheme();
-            self.view.set_theme(setup.theme_for(shown));
-            self.scheme = shown;
-        }
-        if changes.fonts {
-            match setup.fonts() {
-                Ok(fonts) => self.view.set_fonts(fonts),
-                Err(said) => told.push(said),
-            }
-        }
-        if changes.font_size {
-            self.session.set_usual_font_px(setup.font_px());
-        }
-        // Asked for whether or not they changed: what is wrong with the
-        // bindings is told at each save.
-        let keymap = setup.keymap();
-        if changes.keys {
-            self.session.set_keymap(keymap);
-        }
-        if changes.hint_alphabet {
-            self.session.set_hint_alphabet(setup.hint_alphabet());
-        }
-        if changes.recordings {
-            let recordings = Recordings::new(setup.recordings_dir());
-            self.session.set_recordings(recordings);
-        }
-        if changes.mouse {
-            self.session.set_mouse(setup.mouse().clone());
-        }
-        if changes.window {
-            self.view.set_options(setup.window_options());
-            self.hide_on_focus_loss = setup.hide_on_focus_loss();
-            // The tab bar may have moved, and the grid with it.
-            self.fit_panes();
-        }
-        if changes.hotkey {
-            // The old one goes first, since the new one may be the same key
-            // with another modifier or the same key held by this listener.
-            self.hotkey = None;
-            let proxy = self.proxy.as_ref();
-            self.hotkey = proxy.and_then(|proxy| listen_for_hotkey(setup, proxy));
-        }
-        if changes.signals {
-            let (bell, cursor, paste) = setup.signals();
-            self.session.set_signals(bell, cursor, paste);
-        }
-        if changes.shell || changes.scrollback {
-            if changes.shell {
-                // The profile first, which is worked out from the catalog
-                // that the session is then given.
-                starter.profile = setup.profile();
-                self.session.set_profiles(setup.catalog());
-            }
-            if changes.scrollback {
-                starter.scrollback = setup.scrollback();
-            }
-            self.session.set_spawn(plain_spawner(starter.clone()));
-        }
-        let mut problems = setup.problems();
-        problems.append(&mut told);
-        for line in &problems {
-            eprintln!("ferterm: {line}");
-        }
-        if !problems.is_empty() {
-            self.session.notify(problems);
-        }
-    }
-
-    /// Gives the panes the grid that fits the window.
-    ///
-    /// Called right where that grid can have changed, not left for `settle`:
-    /// the window can be asked to draw before `settle` runs, and would then
-    /// show terminals of the wrong size for a frame.
-    fn fit_panes(&mut self) {
-        let grid = self.view.grid_size();
-        self.session.resize(grid);
-    }
-
-    /// Handles a key going down, repeats included.
-    fn key_pressed(&mut self, event: &KeyEvent) {
-        let unmodified = event.key_without_modifiers();
-        let input = keys::translate(
-            event.logical_key.as_ref(),
-            unmodified.as_ref(),
-            event.text.as_deref(),
-            self.modifiers,
-        );
-        match input {
-            Some(Input::Key(key, mods)) => self.session.key_press(key, mods),
-            Some(Input::Text(text)) => self.session.type_text(text),
-            None => {}
-        }
-    }
-
-    /// Runs when every event that was waiting has been handled, just before
-    /// the event loop would sleep: applies shell output, brings the window in
-    /// line with the session, and says what to wake up for.
-    ///
-    /// Output is applied here, a slice at a time, and not when the wake for
-    /// it arrives. However much is queued, and in however many panes, the
-    /// key presses that came in meanwhile are handled between two slices,
-    /// so Ctrl+C is never stuck behind the flood it is meant to stop.
-    fn settle(&mut self, event_loop: &ActiveEventLoop, setup: &mut Setup) {
-        // The session is told the time and whether the window has the
-        // keyboard before it applies output: what a bell or a notification
-        // comes to depends on both.
-        self.session.tick(Instant::now(), self.active);
-        // Text that is marked by a pointer held outside its pane brings the view
-        // along, once it is time to.
-        self.session.mouse_tick(Instant::now());
-        self.apply_output();
-        if self.session.is_over() {
-            self.view.hide();
-            self.write_last_tabs();
-            leave(event_loop);
-            return;
-        }
-        self.write_tabs();
-
-        // The window follows the session: its font size, which changes the
-        // grid, its title, its tabs and its mode.
-        self.do_window_requests(setup);
-        self.follow_color_scheme(setup);
-        self.follow_settings(setup);
-        self.view.set_font_px(self.session.font_px());
-        self.fit_panes();
-        self.view.set_title(self.session.title());
-        let active = self.session.active_tab();
-        self.view
-            .set_tabs(self.session.tab_looks(self.show_index), active);
-        // An input method composes text. Where key presses are not text but
-        // belong to the bindings, it would only swallow them.
-        self.view.set_ime_allowed(self.session.takes_text());
-        // The pointer has the shape that goes with what it is over in the panes,
-        // which the keys held, a program that asked for the mouse and a pane that
-        // moved under it can change.
-        let mods = mods_from(self.modifiers);
-        let over = self.view.pane_pointer();
-        let shape = over.map(|at| self.session.pointer_shape(at, mods));
-        self.view.set_pane_cursor(shape);
-        // A pane that the window does not show as it is now, with its
-        // place, its overlay and its focus, is as good a reason to draw as
-        // a terminal that changed. The session hands out what it has unless
-        // something changed, so asking costs next to nothing.
-        let changed = self.session.take_changed();
-        let (panes, separators) = self.session.scene(self.active);
-        let looks = panes.map(|(view, _)| view);
-        let stale = self.view.is_stale(looks, separators);
-        // The window can have a draw of its own due, with nothing changed:
-        // by now, or at a time to wake up at.
-        let due = self.view.redraw_due();
-        let overdue = due.is_some_and(|due| due <= Instant::now());
-        let later = due.filter(|_| !overdue);
-        self.redraw_wanted |= changed || stale || overdue;
-
-        // A redraw that has to wait for the next frame is a time to wake up
-        // at; one that does not is asked for now.
-        let frame = self.redraw_wanted.then(|| self.view.next_frame()).flatten();
-        if self.redraw_wanted && frame.is_none() {
-            self.view.request_redraw();
-            self.redraw_wanted = false;
-        }
-        // What to wake up and draw for: that frame, or the window's draw.
-        let draw = earlier(frame, later);
-        let flow = match (self.session.has_output(), self.gather_until) {
-            // More output is queued than fitted in the slice: come straight
-            // back, once the events that arrived meanwhile are handled.
-            (true, None) => ControlFlow::Poll,
-            (true, Some(gathered)) => {
-                ControlFlow::WaitUntil(draw.map_or(gathered, |draw| draw.min(gathered)))
-            }
-            // A recording that is played has its next output due at a
-            // moment that it knows. With nothing due, of that or of the
-            // window, sleep until an event arrives.
-            (false, _) => {
-                let due = earlier(draw, self.session.due());
-                due.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
-            }
-        };
-        event_loop.set_control_flow(flow);
-    }
-
-    /// Writes the tabs down, if they are to be, and it is time: a moment
-    /// after the last change, and not if the file already says what they
-    /// are.
-    fn write_tabs(&mut self) {
-        let Some(file) = &self.session_file else {
-            return;
-        };
-        let view = &self.view;
-        let due = self.session.take_remembered(Instant::now(), || view.place());
-        if let Some(saved) = due {
-            write_session(file, &mut self.session, saved);
-        }
-    }
-
-    /// Writes the tabs down as the program ends, whether or not it is
-    /// time. The window is hidden by now, and what it was is known.
-    fn write_last_tabs(&mut self) {
-        let Some(file) = &self.session_file else {
-            return;
-        };
-        if let Some(saved) = self.session.take_last_remembered(self.view.place()) {
-            write_session(file, &mut self.session, saved);
-        }
-    }
-
-    /// Applies a slice of the output that is waiting, unless it arrived so
-    /// soon after the last that it is left to gather.
-    fn apply_output(&mut self) {
-        if !self.session.has_output() {
-            return;
-        }
-        if self
-            .gather_until
-            .is_some_and(|until| Instant::now() < until)
-        {
-            return;
-        }
-        let more = self.session.pump(SLICE);
-        self.gather_until = (!more).then(|| Instant::now() + GATHER);
-    }
 }
 
 #[cfg(test)]

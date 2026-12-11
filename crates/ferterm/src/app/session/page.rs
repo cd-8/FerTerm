@@ -54,7 +54,7 @@ impl Session {
     }
 
     /// The pane that shows the page, if there is one.
-    fn page_pane(&mut self) -> Option<PaneId> {
+    pub(super) fn page_pane(&mut self) -> Option<PaneId> {
         self.panes
             .iter_mut()
             .find(|pane| pane.is_page())

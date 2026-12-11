@@ -334,10 +334,10 @@ fn a_tab_with_more_panes_or_splits_than_the_file_is_read_back_with_is_left_out()
     assert_eq!(file.tabs[0].layout.count(), state::MAX_DEPTH);
     let folder = std::env::temp_dir().join(format!("ferterm-remember-{}", std::process::id()));
     let path = state::file_in(&folder);
-    state::save(&path, &file).unwrap();
+    state::save(&path, std::slice::from_ref(&file)).unwrap();
     let read = state::load(&path);
     let _ = std::fs::remove_dir_all(&folder);
-    assert_eq!(read, Some(file));
+    assert_eq!(read, Some(vec![file]));
 
     // More tabs than the file is read back with.
     let notes: Vec<TabNote> = (0..state::MAX_TABS as u32 + 5)
@@ -675,4 +675,28 @@ fn a_shell_that_says_another_directory_is_a_change_and_one_that_says_the_same_is
     remember.forget(pane(1));
     remember.saw_directory(pane(1), Some("file:///C:/a"), at(7));
     assert!(remember.due().is_some());
+}
+
+// The windows that there are.
+
+#[test]
+fn a_window_that_came_or_went_makes_the_file_due_a_moment_later_and_once() {
+    let mut roster = Roster::default();
+    assert_eq!(roster.due(), None);
+    assert!(!roster.is_changed());
+
+    roster.touch(at(10));
+    assert_eq!(roster.due(), Some(at(10) + DELAY));
+    assert!(roster.is_changed());
+    // A second one does not put it off.
+    roster.touch(at(11));
+    assert_eq!(roster.due(), Some(at(10) + DELAY));
+    assert!(!roster.is_due(at(10)));
+    assert!(roster.is_due(at(10) + DELAY));
+
+    roster.settle();
+    assert_eq!(roster.due(), None);
+    assert!(!roster.is_due(at(100)));
+    roster.touch(at(20));
+    assert_eq!(roster.due(), Some(at(20) + DELAY));
 }

@@ -413,6 +413,32 @@ impl Restored {
         let count = self.tabs.iter().map(|tab| tab.starts.len());
         count.sum::<usize>() as u32
     }
+
+    /// The same tabs with their panes numbered from `first` up, tab after
+    /// tab, as a tab that is opened again is ([`TabNote::renumbered`]): for
+    /// a window that is opened when others have panes with the numbers
+    /// that these have, which are no more than 0 up.
+    pub fn renumbered(&self, first: u32) -> Restored {
+        let mut next = first;
+        let mut tabs = Vec::with_capacity(self.tabs.len());
+        for note in &self.tabs {
+            let count = note.tab.shape.panes().len() as u32;
+            tabs.push(note.renumbered(next));
+            next += count;
+        }
+        Restored {
+            tabs,
+            active: self.active,
+            window: self.window,
+        }
+    }
+
+    /// The number that is one more than that of the last pane, which is
+    /// where the numbers of panes that are started from now on begin.
+    pub fn next_number(&self) -> u32 {
+        let panes = self.tabs.iter().flat_map(|note| note.tab.shape.panes());
+        panes.map(|pane| pane.0 + 1).max().unwrap_or(0)
+    }
 }
 
 /// The place of the pane with the focus among the panes of `tab`.
@@ -603,6 +629,49 @@ impl Remember {
     /// Notes that `saved` has been written.
     pub fn wrote(&mut self, saved: state::Saved) {
         self.written = Some(saved);
+    }
+}
+
+/// When the file is to be written because the windows that there are have
+/// changed, and not what is in one of them: a window opened, or closed. The
+/// file holds every window, so one that came or went is a change to it that
+/// no window's own tabs say.
+///
+/// It waits as [`Remember`] does, for [`DELAY`] from the first change, so
+/// that a window opened a moment after another does not have the file
+/// written twice.
+#[derive(Debug, Default)]
+pub struct Roster {
+    /// When the first change since the last write was made. `None` while
+    /// there is nothing to write for.
+    changed: Option<Instant>,
+}
+
+impl Roster {
+    /// Notes that a window has come or gone, at `now`.
+    pub fn touch(&mut self, now: Instant) {
+        self.changed.get_or_insert(now);
+    }
+
+    /// When the file is next to be written for this, if there is a reason.
+    pub fn due(&self) -> Option<Instant> {
+        self.changed.map(|changed| changed + DELAY)
+    }
+
+    /// Whether the file is to be written at `now` for this.
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.due().is_some_and(|due| due <= now)
+    }
+
+    /// Whether there is a reason, due or not.
+    pub fn is_changed(&self) -> bool {
+        self.changed.is_some()
+    }
+
+    /// Ends the wait: the file is about to be looked at, whether or not it
+    /// is written.
+    pub fn settle(&mut self) {
+        self.changed = None;
     }
 }
 

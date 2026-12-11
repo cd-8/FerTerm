@@ -249,6 +249,7 @@ pub(super) const PALETTE_ONLY: &[&str] = &[
     "explode_tab",
     "combine_tabs",
     "tab_menu",
+    "move_tab_to_new_window",
     "copy_current_path",
     "save_output",
     "clear_scrollback",

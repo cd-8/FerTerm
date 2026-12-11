@@ -21,8 +21,7 @@
 //! command line asks for something of its own for the first tab: any of
 //! `--play`, `--profile`, `--cwd` and `-e`, or `--no-restore`, which asks
 //! for nothing else. Such a window neither opens the tabs of the last run
-//! nor writes down its own, so that it does not take their place. Another
-//! window of the program is started with `--no-restore`.
+//! nor writes down its own, so that it does not take their place.
 //!
 //! `--cwd` is what the installer's "Open in FerTerm" entry of the folder
 //! menu gives the folder it was used on. A folder that is a drive's root

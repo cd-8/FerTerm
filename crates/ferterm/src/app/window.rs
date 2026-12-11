@@ -26,7 +26,9 @@
 //! and brought back, which is what the global hotkey does to it
 //! ([`View::toggle_visibility`]). Each time it is brought back it is put
 //! against its edge again, on the monitor that the pointer is on
-//! (`screen`). Another window is another process, started by `relaunch`.
+//! (`screen`). Another window is one more of the program's, which has its
+//! own view and its own tabs, and a tab can be dragged out of the strip
+//! to be one: see [`Request::TearOff`].
 //!
 //! Where the window was and how big it was, which the program keeps for its
 //! next run, is followed as the window moves and is resized, and put back
@@ -38,7 +40,6 @@ mod icon;
 mod opacity;
 mod place;
 mod pointer;
-pub mod relaunch;
 mod screen;
 
 pub use self::dock::Side;
@@ -52,7 +53,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::window::{
-    CursorIcon, Fullscreen, ResizeDirection, UserAttentionType, Window, WindowAttributes,
+    CursorIcon, Fullscreen, ResizeDirection, UserAttentionType, Window, WindowAttributes, WindowId,
     WindowLevel,
 };
 
@@ -86,6 +87,11 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// How many lines of text a notch of the wheel is. It is what a touchpad's
 /// pixels are counted in, and what a mouse wheel scrolls by.
 const LINES_PER_NOTCH: f64 = 3.0;
+
+/// How far from the strip a tab is dragged to be torn off, in pixels at 100%
+/// scale: about the height of the strip. Less than that is a tab moved
+/// along it, with a little to spare for a hand that does not keep to it.
+const TEAR_DISTANCE: f64 = 30.0;
 
 /// What the window is asked to be, by the settings: where it is put, whether
 /// it is kept above the others, how much of it shows, and which edge its tab
@@ -144,6 +150,11 @@ pub enum Request {
     /// told of to the second: the pointer has dragged it there. The tabs
     /// the view shows are as they were until it is told of the new row.
     MoveTab(usize, usize),
+    /// The tab at this place among the tabs the view was last told of was
+    /// dragged out of the strip and let go of, at `at` on the screen, in
+    /// pixels: it is to leave the window, for another one if there is one
+    /// there, or else for one of its own.
+    TearOff { tab: usize, at: (i32, i32) },
     /// List the profiles that a tab can be opened with.
     ChooseProfile,
     /// Open the settings.
@@ -325,6 +336,67 @@ impl View {
             Some(_) => None,
             None => self.place.window(),
         }
+    }
+
+    /// What the system calls the window, which the events that are for it
+    /// say.
+    pub fn id(&self) -> WindowId {
+        self.window().id()
+    }
+
+    /// Whether the window is docked against an edge of the screen, as the
+    /// settings ask.
+    pub fn is_docked(&self) -> bool {
+        self.options.dock.is_some()
+    }
+
+    /// The size and place for a window that is made from this one and is
+    /// put beside it: as big, and a little down and to the right. `None`
+    /// until the size of this one is known.
+    pub fn place_beside(&self) -> Option<state::Window> {
+        let scale = self.window().scale_factor();
+        self.place.window().map(|own| place::cascaded(&own, scale))
+    }
+
+    /// The size and place for a window that a tab of this one is torn off
+    /// to, when the tab is let go of at `pointer` on the screen: as big,
+    /// and with the pointer over its strip. `None` until the size of this
+    /// one is known.
+    pub fn place_for_torn(&self, pointer: (i32, i32)) -> Option<state::Window> {
+        let scale = self.window().scale_factor();
+        self.place
+            .window()
+            .map(|own| place::torn_to(&own, pointer, scale))
+    }
+
+    /// The place in the row of tabs of this window that a tab let go of at
+    /// `at` on the screen would be put in, if that is on the strip of this
+    /// window and the window is on the screen: 0 for before the first tab
+    /// and the number of tabs for after the last.
+    pub fn tab_slot_at(&self, at: (i32, i32)) -> Option<usize> {
+        let window = self.window();
+        if window.is_visible() == Some(false) || window.is_minimized() == Some(true) {
+            return None;
+        }
+        let origin = window.inner_position().ok()?;
+        let x = f64::from(at.0) - f64::from(origin.x);
+        let y = f64::from(at.1) - f64::from(origin.y);
+        self.frame.tab_slot_at(x, y)
+    }
+
+    /// Brings the window to the front, with the keyboard: where it was
+    /// minimised, back, and where it was off the screen, on it. Draw right
+    /// after, as for [`View::reveal`], which this is not: a window that is
+    /// docked is left where it is.
+    pub fn raise(&mut self) {
+        let window = self.window();
+        if window.is_minimized() == Some(true) {
+            window.set_minimized(false);
+        }
+        window.set_visible(true);
+        self.keep_opacity();
+        self.window().focus_window();
+        self.unsettled = Some(Instant::now());
     }
 
     /// The window has been moved, or resized: takes in what it now is.
@@ -596,7 +668,13 @@ impl View {
     }
 
     /// Tells the view that the pointer has left the window.
+    ///
+    /// Where it carries a tab that was torn off, it is still followed: it
+    /// is let go of outside the window, and where is what is asked for.
     pub fn pointer_left(&mut self) {
+        if self.pointer.is_torn() {
+            return;
+        }
         self.pointer_at = None;
         let _ = self.follow_pointer();
     }
@@ -688,6 +766,7 @@ impl View {
             Some(Action::RenameTab(tab)) => return Some(Request::RenameTab(tab)),
             Some(Action::TabMenu(tab)) => return Some(Request::TabMenu(tab)),
             Some(Action::MoveTab(from, to)) => return Some(Request::MoveTab(from, to)),
+            Some(Action::TearOff(tab)) => return Some(self.tear_off(tab)),
             Some(Action::ChooseProfile) => return Some(Request::ChooseProfile),
             Some(Action::OpenSettings) => return Some(Request::OpenSettings),
             None => {}
@@ -954,10 +1033,23 @@ impl View {
         let target = at.and_then(|at| self.frame.target_at(at.x, at.y));
         self.pointer.moved(target);
         let frame = &self.frame;
+        // A tab that is dragged far out of the strip is torn off, and is
+        // not moved along it any more. Where there is no other tab to be
+        // torn off from, it is the window that is moved.
+        let limit = TEAR_DISTANCE * self.window().scale_factor();
+        let carried = at.and_then(|at| {
+            let distance = frame.distance_to_tabs(at.x, at.y);
+            self.pointer.dragged_off(distance, limit, frame.tab_count())
+        });
         let dragged = at.and_then(|at| {
             let across = |tab| frame.across_tab(tab, at.x, at.y);
             self.pointer.drag(across)
         });
+        if carried == Some(Action::Move) {
+            // From here the windowing system follows the pointer, until the
+            // button comes up.
+            drop(self.window().drag_window());
+        }
         self.frame.mark_button(self.pointer.marked());
 
         self.show_cursor();
@@ -967,12 +1059,28 @@ impl View {
         }
     }
 
+    /// The request that a tab that was let go of out of the strip comes to:
+    /// where the pointer is on the screen, if that can be told. If it
+    /// cannot, the tab is only shown, as for a click.
+    fn tear_off(&self, tab: usize) -> Request {
+        let window = self.window();
+        let (Some(at), Ok(origin)) = (self.pointer_at, window.inner_position()) else {
+            return Request::SelectTab(tab);
+        };
+        Request::TearOff {
+            tab,
+            at: (origin.x + at.x.round() as i32, origin.y + at.y.round() as i32),
+        }
+    }
+
     /// Gives the pointer the shape that goes with where it is: the one of
     /// the edge it is over, else the one the session has asked for if it is
     /// in the panes, and otherwise the plain arrow.
     fn show_cursor(&mut self) {
         let in_panes = self.over_panes() || self.pointer.held_in_panes().is_some();
         let cursor = match (self.pointer.edge(), self.pane_cursor) {
+            // A tab that is carried out of the window is held.
+            _ if self.pointer.is_torn() => CursorIcon::Grabbing,
             (Some(edge), _) => direction(edge).into(),
             (None, Some(shape)) if in_panes => icon(shape),
             (None, _) => CursorIcon::Default,

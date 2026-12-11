@@ -212,20 +212,7 @@ impl Tabs {
         if tab.splits.panes().into_iter().any(|pane| self.tab_of(pane).is_some()) {
             return Change::NONE;
         }
-        // A pinned tab is among the pinned ones and any other behind them,
-        // wherever the row has gone since the tab went.
-        let pinned = self.pinned_count();
-        let index = if tab.pinned { index.min(pinned) } else { index.max(pinned) };
-        let index = index.min(self.tabs.len());
-        self.tabs.insert(index, tab);
-        self.next_id += 1;
-        // The tabs that were from this place on are one further now, and
-        // the active one is among them, and stays active.
-        if index <= self.active && self.tabs.len() > 1 {
-            self.active += 1;
-        }
-        self.show(index);
-        Change::SHOWN
+        self.place(tab, index)
     }
 
     /// The tabs that have gone since this was last asked, the first to go

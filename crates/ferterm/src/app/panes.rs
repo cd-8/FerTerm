@@ -26,9 +26,20 @@
 //! [`Panes::end`] closes a pane without waiting for its shell to be gone,
 //! which can take seconds. The waiting is left for [`Panes::close`], which
 //! ends them all before the process exits.
+//!
+//! # Moving a pane
+//!
+//! A pane can leave one [`Panes`] and join another with its shell running:
+//! [`Panes::take`] and [`Panes::adopt`]. That is how a tab goes from one
+//! window to another, each window having panes of its own. The numbers of
+//! the panes are the program's and not a window's, so that a pane keeps its
+//! number and the threads that wake the program for it need not know where
+//! it is: the windows hand them out from one [`PaneIds`].
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem;
+use std::rc::Rc;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -62,12 +73,29 @@ pub type Spawn = Box<dyn FnMut(PaneId, Size, Source<'_>) -> Result<Pane, String>
 /// pane's shell under way before there are panes to keep it in.
 pub const FIRST_PANE: PaneId = PaneId(0);
 
+/// The number of the next pane of the whole program, which every window that
+/// has panes counts from: a copy leads to the same number as the original.
+/// No pane has had it yet, nor a higher one.
+#[derive(Clone, Debug, Default)]
+pub struct PaneIds(Rc<Cell<u32>>);
+
+impl PaneIds {
+    /// The number that the next pane started gets.
+    pub fn next(&self) -> PaneId {
+        PaneId(self.0.get())
+    }
+
+    /// Sees to it that the numbers given out from now on are not lower than
+    /// `next`.
+    pub fn reserve(&self, next: u32) {
+        self.0.set(self.0.get().max(next));
+    }
+}
+
 /// The panes that are open, each with what feeds its terminal.
 pub struct Panes {
     spawn: Spawn,
-    /// The number of the next pane. No pane has had it yet, nor a higher
-    /// one.
-    next: u32,
+    ids: PaneIds,
     /// In the order they were started.
     open: Vec<Open>,
     /// The panes that were woken and have not been pumped since, or had
@@ -87,11 +115,18 @@ struct Open {
 }
 
 impl Panes {
-    /// No panes yet. `spawn` makes every pane to come.
+    /// No panes yet. `spawn` makes every pane to come, numbered from
+    /// [`FIRST_PANE`] up.
     pub fn new(spawn: Spawn) -> Panes {
+        Panes::sharing(spawn, PaneIds::default())
+    }
+
+    /// No panes yet, with the numbers of the panes to come from `ids`, as
+    /// those of every other [`Panes`] with the same `ids` are.
+    pub fn sharing(spawn: Spawn, ids: PaneIds) -> Panes {
         Panes {
             spawn,
-            next: FIRST_PANE.0,
+            ids,
             open: Vec::new(),
             waiting: VecDeque::new(),
             ending: Vec::new(),
@@ -108,7 +143,7 @@ impl Panes {
     /// The id that [`Panes::start`] gives the next pane, for whoever has to
     /// name that pane before it is there. No pane has had it before.
     pub fn next_id(&self) -> PaneId {
-        PaneId(self.next)
+        self.ids.next()
     }
 
     /// Starts a new pane of `size` cells whose terminal `source` feeds,
@@ -142,7 +177,7 @@ impl Panes {
         debug_assert!(self.index(id).is_none(), "{id:?} is open already");
         let pane = (self.spawn)(id, size, source)?;
         debug_assert_eq!(pane.id(), id);
-        self.next = self.next.max(id.0 + 1);
+        self.ids.reserve(id.0 + 1);
         self.open.push(Open { pane, area: None });
         Ok(id)
     }
@@ -151,7 +186,34 @@ impl Panes {
     /// are not lower than `next`: for a model of tabs that holds panes that
     /// have been given ids and are not started yet.
     pub fn reserve(&mut self, next: u32) {
-        self.next = self.next.max(next);
+        self.ids.reserve(next);
+    }
+
+    /// Takes `pane` out with its shell running, for another [`Panes`] to
+    /// [adopt](Panes::adopt). It is not ended, and leaves nothing to wait
+    /// for at the end of the program. `None` if no such pane is open.
+    ///
+    /// The pane does not wait for its turn here any more.
+    pub fn take(&mut self, pane: PaneId) -> Option<Pane> {
+        let index = self.index(pane)?;
+        self.waiting.retain(|&waiting| waiting != pane);
+        Some(self.open.remove(index).pane)
+    }
+
+    /// Takes on a pane that another [`Panes`] has [taken](Panes::take), or
+    /// that was started ahead of the window it is for. It is open from now
+    /// on, off show, and waits for its turn as a pane that has been woken
+    /// does: what its shell printed while nothing looked after it would
+    /// otherwise wait for the next thing it prints.
+    ///
+    /// No pane open here has its number, and the numbers given out from now
+    /// on are higher.
+    pub fn adopt(&mut self, pane: Pane) {
+        let id = pane.id();
+        debug_assert!(self.index(id).is_none(), "{id:?} is open already");
+        self.ids.reserve(id.0 + 1);
+        self.open.push(Open { pane, area: None });
+        self.waiting.push_back(id);
     }
 
     /// Closes `pane` and tells its shell to end, without waiting for the
@@ -302,19 +364,32 @@ impl Panes {
     /// moment for the last of it to be on the disk, two seconds at the
     /// most, and they all take that moment at the same time.
     pub fn close(self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        // All of them are told before any is waited for, so that they go
-        // at the same time and not one after the other.
+        wait_for(&self.end_all(), timeout)
+    }
+
+    /// Tells every shell to end, as [`Panes::close`] does, without waiting
+    /// for any: for whoever has other things to do meanwhile, and waits
+    /// with [`wait_for`] before the process exits. All of them are told
+    /// before any is waited for, so that they go at the same time and not
+    /// one after the other.
+    pub fn end_all(self) -> Vec<Ending> {
         let mut ending = self.ending;
         ending.extend(self.open.into_iter().map(|open| open.pane.end()));
-        let left = || deadline.saturating_duration_since(Instant::now());
-        ending.iter().all(|ending| ending.wait(left()))
+        ending
     }
 
     /// Where the pane with this id is in `open`.
     fn index(&self, pane: PaneId) -> Option<usize> {
         self.open.iter().position(|open| open.pane.id() == pane)
     }
+}
+
+/// Waits until every one of `endings` is over, as [`Ending::wait`] says, in
+/// `timeout` all together. Returns false if that took longer.
+pub fn wait_for(endings: &[Ending], timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    endings.iter().all(|ending| ending.wait(left()))
 }
 
 #[cfg(test)]
@@ -548,6 +623,71 @@ pub(super) mod tests {
         panes.woken(pane);
         assert!(!panes.has_output());
         close(panes);
+    }
+
+    #[test]
+    fn panes_that_share_their_numbers_never_give_one_twice() {
+        let ids = PaneIds::default();
+        let (one, _shells) = spawner();
+        let (other, _others) = spawner();
+        let mut one = Panes::sharing(one, ids.clone());
+        let mut other = Panes::sharing(other, ids.clone());
+        assert_eq!(one.start(SIZE, Source::Shell), Ok(PaneId(0)));
+        assert_eq!(other.start(SIZE, Source::Shell), Ok(PaneId(1)));
+        assert_eq!(one.start(SIZE, Source::Shell), Ok(PaneId(2)));
+        assert_eq!((one.next_id(), other.next_id(), ids.next()), (PaneId(3), PaneId(3), PaneId(3)));
+
+        // Whoever holds numbers for panes that are not started yet says so
+        // for all of them.
+        other.reserve(10);
+        assert_eq!(one.next_id(), PaneId(10));
+        assert!(one.get(PaneId(1)).is_none() && other.get(PaneId(1)).is_some());
+        close(one);
+        close(other);
+    }
+
+    #[test]
+    fn a_pane_taken_out_runs_on_in_the_panes_that_adopt_it() {
+        let ids = PaneIds::default();
+        let (spawn, shells) = spawner();
+        let (elsewhere, _others) = spawner();
+        let mut here = Panes::sharing(spawn, ids.clone());
+        let mut there = Panes::sharing(elsewhere, ids);
+        *shells.program.borrow_mut() = shell("cmd.exe", &["/k", "echo before-the-move"]);
+        let pane = here.start(SIZE, Source::Shell).unwrap();
+        let shows = |line: &'static str| {
+            move |panes: &Panes| {
+                let rows = rows(panes.get(pane).unwrap());
+                rows.iter().any(|row| row == line)
+            }
+        };
+        pump_until(&mut here, &shells, shows("before-the-move"));
+        here.woken(pane);
+
+        // Out of one, it is nowhere in it and nothing waits for it, and it
+        // is not ended: that would be waited for at the end.
+        let taken = here.take(pane).expect("the pane is open");
+        assert_eq!(taken.id(), pane);
+        assert!(here.get(pane).is_none() && !here.has_output());
+        assert!(here.take(pane).is_none());
+        assert!(here.end(pane).is_empty());
+        assert!(here.end_all().is_empty());
+
+        // In the other it is a pane like any other, which has its turn at
+        // once, with what it showed and the shell it had.
+        there.adopt(taken);
+        assert!(there.has_output());
+        assert_eq!(shown(&mut there), []);
+        assert_eq!(size_of(&there, pane), SIZE);
+        there.show(&[(pane, Area::new(0, 0, 40, 10))]);
+        assert_eq!(size_of(&there, pane), Size::new(40, 10));
+        assert!(shows("before-the-move")(&there));
+        there.get_mut(pane).unwrap().send_text("echo after-the-move\r");
+        // Its shell wakes the program for it as it did, by the same number.
+        pump_until(&mut there, &shells, shows("after-the-move"));
+        assert!(shows("before-the-move")(&there));
+        assert_eq!(there.next_id(), PaneId(1));
+        close(there);
     }
 
     #[test]

@@ -1487,6 +1487,7 @@ fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
         Command::CopyCurrentPath,
         Command::ToggleNotifyOnActivity,
         Command::ToggleNotifyWhenDone,
+        Command::MoveTabToNewWindow,
         Command::Split(Direction::Right),
         Command::Split(Direction::Down),
         Command::Split(Direction::Left),

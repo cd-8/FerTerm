@@ -150,6 +150,17 @@ impl Rect {
         };
         within(x, self.left, self.width) && within(y, self.top, self.height)
     }
+
+    /// How far the point (x, y) is from the rectangle, in pixels: nothing
+    /// for a point in it or on its edge, and for one beside it the way to
+    /// the nearest part of it. The point may be outside the window.
+    pub fn distance_to(&self, x: f64, y: f64) -> f64 {
+        let (left, top) = (f64::from(self.left), f64::from(self.top));
+        let (right, bottom) = (left + f64::from(self.width), top + f64::from(self.height));
+        let across = (left - x).max(x - right).max(0.0);
+        let down = (top - y).max(y - bottom).max(0.0);
+        across.hypot(down)
+    }
 }
 
 /// How much of the window the bars take at each of its edges: what the
@@ -458,6 +469,38 @@ impl Places {
                 [Some(slim), Some(list)]
             }
         }
+    }
+
+    /// The part of the strip that holds the tabs: the bar that is along the
+    /// top or the bottom, or the list down a side, which has the buttons
+    /// that go with the tabs. A tab that is dragged out of this is on its
+    /// way out of the window.
+    pub fn tab_area(&self) -> Rect {
+        match self.regions() {
+            [_, Some(area)] | [Some(area), None] => area,
+            [None, None] => self.row(),
+        }
+    }
+
+    /// The place in the row of tabs that a tab put down with the pointer at
+    /// (x, y) would be given: 0 for before the first tab, and the number of
+    /// tabs for after the last. It is the place whose edge between two tabs
+    /// is the nearest to the pointer along the row, and is the same for
+    /// any point that is as far along it, whatever the distance from it.
+    pub fn slot_at(&self, x: f64, y: f64) -> usize {
+        let Some(first) = self.tab(0) else {
+            return 0;
+        };
+        if self.tab_extent == 0 {
+            return self.tabs;
+        }
+        let (at, from) = if self.position.is_vertical() {
+            (y, f64::from(first.top))
+        } else {
+            (x, f64::from(first.left))
+        };
+        let slot = ((at - from) / f64::from(self.tab_extent)).round();
+        slot.clamp(0.0, self.tabs as f64) as usize
     }
 
     /// Where the title of the window is drawn, in the slim bar that has it:

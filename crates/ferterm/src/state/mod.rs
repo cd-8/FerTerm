@@ -3,12 +3,13 @@
 //! arranged, what ran in each, and where the window was.
 //!
 //! This is the file and what is in it, and nothing of the running program:
-//! the tabs of a window are described here in plain values ([`Saved`]), and
-//! `app` makes that of its own tabs and its own tabs of that. The file
+//! the tabs of a window are described here in plain values ([`Saved`]), a
+//! file holds one for each window that was open, and `app` makes that of
+//! its own windows and its own windows of that. The file
 //! lives in the folder that `config::state_dir` names, which the caller
 //! looks up.
 //!
-//! - `saved`: the description of the tabs.
+//! - `saved`: the description of the tabs of a window.
 //! - `format`: the lines of the file, and how they are written and read.
 //! - `text`: the words of a line, and text in quotes.
 //!
@@ -58,11 +59,13 @@ pub fn file_in(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE)
 }
 
-/// The session in the file at `path`, as far as it can be read. `None` if
-/// there is no file, or it is no session of this program: it cannot be
-/// read, is larger than any is, or is not UTF-8 text or lacks the first
-/// line that says what it is. A session of no tabs is a session.
-pub fn load(path: &Path) -> Option<Saved> {
+/// The windows of the session in the file at `path`, in the order they were
+/// opened in, as far as they can be read. `None` if there is no file, or it
+/// is no session of this program: it cannot be read, is larger than any is,
+/// or is not UTF-8 text or lacks the first line that says what it is. A
+/// session of no tabs is a session, of one window. A file that a program of
+/// one window wrote is read as that window.
+pub fn load(path: &Path) -> Option<Vec<Saved>> {
     let mut bytes = Vec::new();
     // One byte more than is allowed tells a file that is too large from one
     // that just fits, without reading whatever else there is of it.
@@ -77,7 +80,8 @@ pub fn load(path: &Path) -> Option<Saved> {
     format::decode(std::str::from_utf8(&bytes).ok()?)
 }
 
-/// Writes `saved` to the file at `path`, with its folder made if it is not
+/// Writes `windows`, one for each window that is open, to the file at
+/// `path`, with its folder made if it is not
 /// there. The file that is there, if there is one, is replaced whole or
 /// not at all.
 ///
@@ -85,12 +89,12 @@ pub fn load(path: &Path) -> Option<Saved> {
 ///
 /// Returns the reason the system gives if the folder or the file cannot be
 /// made or written. The file that was there is as it was then.
-pub fn save(path: &Path, saved: &Saved) -> io::Result<()> {
+pub fn save(path: &Path, windows: &[Saved]) -> io::Result<()> {
     if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
         fs::create_dir_all(folder)?;
     }
     let beside = beside(path);
-    fs::write(&beside, format::encode(saved))?;
+    fs::write(&beside, format::encode(windows))?;
     // On every platform that the program is for, a rename over a file
     // replaces it in one step.
     fs::rename(&beside, path).inspect_err(|_| {

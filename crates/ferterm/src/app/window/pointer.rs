@@ -9,7 +9,8 @@
 //! The left button does most of it. The middle one closes the tab it is
 //! pressed and let go of on, and the right one asks for the menu of the tab
 //! it is pressed on. A tab can also be dragged along the strip, which is
-//! [`Pointer::drag`].
+//! [`Pointer::drag`]. Dragged far enough out of the strip, it is on its way
+//! out of the window, which is [`Pointer::dragged_off`].
 //!
 //! A press in a pane, or between the panes, is the session's to make sense
 //! of, and the pointer only counts it. How many presses of a button there
@@ -62,6 +63,10 @@ pub enum Action {
     /// Move the tab at the first place among the tabs to the second: the
     /// pointer has dragged it there.
     MoveTab(usize, usize),
+    /// The tab at this place among the tabs was dragged out of the strip
+    /// and let go of: it is to leave the window, for another window or for
+    /// one of its own, which is where the pointer is.
+    TearOff(usize),
     /// List the profiles a tab can be opened with.
     ChooseProfile,
     /// Open the settings.
@@ -101,6 +106,10 @@ pub struct Pointer {
     tab_press: Option<(Instant, (f64, f64), usize)>,
     /// The press that is held on a tab is the second of a double click.
     doubled: bool,
+    /// The tab that is held has been dragged out of the strip, further
+    /// than a tab is dragged along it, and is to leave the window if it is
+    /// let go of where it is.
+    torn: bool,
     /// The tab the middle button went down on and has not come up from.
     held_middle: Option<usize>,
     /// Which mouse buttons went down in a pane or between the panes and
@@ -135,6 +144,7 @@ impl Pointer {
         // A button still held here was let go of where nothing told of it.
         self.held = None;
         self.doubled = false;
+        self.torn = false;
         self.down_in_panes[slot(MouseButton::Left)] = false;
         let before = self.grip_press.take();
         let before_tab = self.tab_press.take();
@@ -222,9 +232,16 @@ impl Pointer {
 
     /// The left button came up. Returns the job of the strip's button it had
     /// been pressed on, if the pointer is on that button now.
+    ///
+    /// A tab that was dragged out of the strip, and has not come back, is
+    /// not clicked but let go of outside: that is its [`Action::TearOff`].
     pub fn released(&mut self) -> Option<Action> {
+        let torn = std::mem::take(&mut self.torn);
         let button = self.held.take()?;
         let doubled = std::mem::take(&mut self.doubled);
+        if let (true, Button::Tab(tab)) = (torn, button) {
+            return Some(Action::TearOff(tab));
+        }
         let clicked = self.over == Some(Target::Strip(Part::Button(button)));
         clicked.then_some(match button {
             Button::Minimize => Action::Minimize,
@@ -256,6 +273,9 @@ impl Pointer {
     /// Call this after [`Pointer::moved`], which says which tab the pointer
     /// is on.
     pub fn drag(&mut self, across: impl FnOnce(usize) -> Option<f64>) -> Option<Action> {
+        if self.torn {
+            return None;
+        }
         let Some(Button::Tab(from)) = self.held else {
             return None;
         };
@@ -280,6 +300,52 @@ impl Pointer {
         self.tab_press = None;
         self.doubled = false;
         Some(Action::MoveTab(from, to))
+    }
+
+    /// The pointer, with the left button down on a tab, is `distance` pixels
+    /// from the part of the strip that holds the tabs, and `limit` is how
+    /// far from it a tab is dragged to be on its way out of the window.
+    /// `tabs` is how many tabs the window has.
+    ///
+    /// Further than `limit` the tab is torn off: the pointer is shown to
+    /// carry it, and letting go of it is [`Pointer::released`]'s
+    /// [`Action::TearOff`]. Back within `limit` it is no longer, and
+    /// letting go is a click as it was. Nothing happens for a pointer that
+    /// has no tab down.
+    ///
+    /// A window of one tab has no other to be torn off from: the tab is the
+    /// window, and dragging it out moves the window with it. This returns
+    /// [`Action::Move`] for that, once, and the tab is not held any more.
+    ///
+    /// Call this after [`Pointer::moved`], and again whenever the strip has
+    /// changed under the pointer.
+    pub fn dragged_off(&mut self, distance: f64, limit: f64, tabs: usize) -> Option<Action> {
+        if !matches!(self.held, Some(Button::Tab(_))) {
+            self.torn = false;
+            return None;
+        }
+        if distance <= limit {
+            self.torn = false;
+            return None;
+        }
+        if tabs <= 1 {
+            self.held = None;
+            self.torn = false;
+            self.doubled = false;
+            self.tab_press = None;
+            return Some(Action::Move);
+        }
+        self.torn = true;
+        // It was moved by hand: no longer a click for a double one.
+        self.tab_press = None;
+        self.doubled = false;
+        None
+    }
+
+    /// Whether the tab that is held has been dragged out of the strip and
+    /// would leave the window if it were let go of now.
+    pub fn is_torn(&self) -> bool {
+        self.torn
     }
 
     /// The middle button went down. If the pointer is on a tab, the tab is
@@ -1038,5 +1104,127 @@ mod tests {
         assert_eq!(pointer.released(), Some(Action::SelectTab(2)));
         pointer.pressed(now + millis(100), HERE);
         assert_eq!(pointer.released(), Some(Action::SelectTab(2)));
+    }
+
+    // A tab dragged out of the strip.
+
+    /// How far out of the strip a tab is torn, in these tests.
+    const LIMIT: f64 = 30.0;
+
+    #[test]
+    fn a_tab_dragged_inside_the_limit_from_the_strip_is_not_torn_and_is_clicked_on_release() {
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.pressed(now, HERE);
+        for distance in [0.0, 12.0, 29.9, LIMIT] {
+            assert_eq!(pointer.dragged_off(distance, LIMIT, 3), None, "{distance}");
+            assert!(!pointer.is_torn(), "{distance}");
+        }
+        assert_eq!(pointer.released(), Some(Action::SelectTab(1)));
+    }
+
+    #[test]
+    fn a_tab_dragged_past_the_limit_is_torn_and_letting_go_of_it_tears_it_off() {
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.pressed(now, HERE);
+        assert_eq!(pointer.dragged_off(LIMIT + 0.1, LIMIT, 3), None);
+        assert!(pointer.is_torn());
+        // Wherever the pointer goes, it is over nothing of the strip, and
+        // the tab that it carries is the one that was held.
+        pointer.moved(OUTSIDE);
+        assert_eq!(pointer.dragged_off(400.0, LIMIT, 3), None);
+        assert!(pointer.is_torn());
+        assert_eq!(pointer.released(), Some(Action::TearOff(1)));
+        // Once, and the pointer is as it was.
+        assert!(!pointer.is_torn());
+        assert_eq!(pointer.released(), None);
+    }
+
+    #[test]
+    fn the_tab_that_is_torn_off_is_the_one_in_the_place_it_was_dragged_to() {
+        let (mut pointer, now) = pointer_over(tab(0));
+        pointer.pressed(now, HERE);
+        pointer.moved(tab(1));
+        assert_eq!(pointer.drag(across(150.0)), Some(Action::MoveTab(0, 1)));
+        assert_eq!(pointer.dragged_off(50.0, LIMIT, 3), None);
+        assert_eq!(pointer.released(), Some(Action::TearOff(1)));
+    }
+
+    #[test]
+    fn a_tab_that_is_brought_back_to_the_strip_is_no_longer_torn() {
+        let (mut pointer, now) = pointer_over(tab(2));
+        pointer.pressed(now, HERE);
+        assert_eq!(pointer.dragged_off(80.0, LIMIT, 3), None);
+        assert!(pointer.is_torn());
+        pointer.moved(tab(2));
+        assert_eq!(pointer.dragged_off(0.0, LIMIT, 3), None);
+        assert!(!pointer.is_torn());
+        // It is moved along the strip as before, and let go of, it is
+        // clicked.
+        pointer.moved(tab(1));
+        assert_eq!(pointer.drag(across(120.0)), Some(Action::MoveTab(2, 1)));
+        assert_eq!(pointer.released(), Some(Action::SelectTab(1)));
+    }
+
+    #[test]
+    fn a_tab_that_is_torn_is_not_moved_along_the_strip_by_what_the_pointer_is_over() {
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.pressed(now, HERE);
+        pointer.dragged_off(80.0, LIMIT, 3);
+        pointer.moved(tab(2));
+        assert_eq!(pointer.drag(across(250.0)), None);
+    }
+
+    #[test]
+    fn the_only_tab_of_a_window_dragged_out_moves_the_window_and_is_never_torn() {
+        for tabs in [0, 1] {
+            let (mut pointer, now) = pointer_over(tab(0));
+            pointer.pressed(now, HERE);
+            assert_eq!(pointer.dragged_off(5.0, LIMIT, tabs), None);
+            assert_eq!(pointer.dragged_off(80.0, LIMIT, tabs), Some(Action::Move));
+            assert!(!pointer.is_torn());
+            // The windowing system follows the pointer from here, and
+            // nothing is left held to be let go of: the tab is not shown as
+            // pressed.
+            assert_eq!(pointer.marked(), Some((Button::Tab(0), Look::Hover)));
+            assert_eq!(pointer.released(), None);
+            assert_eq!(pointer.dragged_off(90.0, LIMIT, tabs), None);
+        }
+    }
+
+    #[test]
+    fn only_a_tab_that_is_held_is_torn() {
+        for held in [GRIP, MINIMIZE, NEW_TAB, PANE, BETWEEN, OUTSIDE, close_of(1)] {
+            let (mut pointer, now) = pointer_over(held);
+            pointer.pressed(now, HERE);
+            assert_eq!(pointer.dragged_off(80.0, LIMIT, 3), None, "{held:?}");
+            assert!(!pointer.is_torn(), "{held:?}");
+        }
+        // Nothing held at all.
+        let mut pointer = Pointer::new();
+        assert_eq!(pointer.dragged_off(80.0, LIMIT, 3), None);
+        assert!(!pointer.is_torn());
+    }
+
+    #[test]
+    fn a_press_after_a_tab_was_torn_starts_over() {
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.pressed(now, HERE);
+        pointer.dragged_off(80.0, LIMIT, 3);
+        // The button came up where nothing told of it, and goes down again.
+        pointer.moved(tab(0));
+        pointer.pressed(now + millis(900), HERE);
+        assert!(!pointer.is_torn());
+        assert_eq!(pointer.released(), Some(Action::SelectTab(0)));
+    }
+
+    #[test]
+    fn a_torn_tab_is_not_a_click_for_a_double_one() {
+        let (mut pointer, now) = pointer_over(tab(1));
+        pointer.pressed(now, HERE);
+        pointer.dragged_off(80.0, LIMIT, 3);
+        assert_eq!(pointer.released(), Some(Action::TearOff(1)));
+        pointer.moved(tab(1));
+        pointer.pressed(now + millis(100), HERE);
+        assert_eq!(pointer.released(), Some(Action::SelectTab(1)));
     }
 }

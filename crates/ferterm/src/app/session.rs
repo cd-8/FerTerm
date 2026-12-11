@@ -103,6 +103,7 @@
 mod arrange;
 mod extras;
 mod mouse;
+mod moving;
 mod page;
 mod paste;
 mod profile_changes;
@@ -127,7 +128,7 @@ use super::earlier;
 use super::frame::{CursorLook, Overlay, PaneView, Patches};
 use super::modal::{self, Choosing, Hinting, Modal};
 use super::normal::{Direction, Normal, Scroll, Selection};
-use super::pane::{Pane, PaneId, UNTITLED};
+use super::pane::{Ending, Pane, PaneId, UNTITLED};
 use super::panes::{Panes, Source, Spawn};
 use super::recordings::Recordings;
 use super::remember::Remember;
@@ -268,10 +269,76 @@ impl Session {
         hint_alphabet: &str,
         recordings: Recordings,
     ) -> Result<Session, String> {
-        let mut panes = Panes::new(spawn);
+        let panes = Panes::new(spawn);
+        Session::starting(panes, grid, keymap, font_px, hint_alphabet, recordings)
+    }
+
+    /// As [`Session::new`], with the panes that the first shell and the
+    /// ones to come are started in: whose numbers may be shared with those
+    /// of other windows, which is how a tab can go to one of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message of the spawner of `panes` if the first shell
+    /// cannot be started.
+    pub fn starting(
+        mut panes: Panes,
+        grid: Size,
+        keymap: Keymap,
+        font_px: f32,
+        hint_alphabet: &str,
+        recordings: Recordings,
+    ) -> Result<Session, String> {
         let first = panes.start(grid, Source::Shell)?;
-        let mut session = Session {
-            tabs: Tabs::new(first),
+        let tabs = Tabs::new(first);
+        let mut session = Session::with(
+            tabs,
+            panes,
+            grid,
+            keymap,
+            font_px,
+            hint_alphabet,
+            recordings,
+        );
+        session.lay_out();
+        Ok(session)
+    }
+
+    /// A session with no tab at all, which [`Session::is_over`] says until
+    /// one is given it: by [`Session::put_tab`], or by
+    /// [`Session::open_restored`]. No shell is started, so nothing can fail.
+    pub fn empty(
+        panes: Panes,
+        grid: Size,
+        keymap: Keymap,
+        font_px: f32,
+        hint_alphabet: &str,
+        recordings: Recordings,
+    ) -> Session {
+        let tabs = Tabs::empty();
+        Session::with(
+            tabs,
+            panes,
+            grid,
+            keymap,
+            font_px,
+            hint_alphabet,
+            recordings,
+        )
+    }
+
+    /// A session of `tabs`, whose panes `panes` has the shells of.
+    fn with(
+        tabs: Tabs,
+        panes: Panes,
+        grid: Size,
+        keymap: Keymap,
+        font_px: f32,
+        hint_alphabet: &str,
+        recordings: Recordings,
+    ) -> Session {
+        Session {
+            tabs,
             panes,
             grid,
             separators: Vec::new(),
@@ -299,9 +366,7 @@ impl Session {
             quit: false,
             broadcast_all: false,
             mouse: Mouse::default(),
-        };
-        session.lay_out();
-        Ok(session)
+        }
     }
 
     /// Shows `lines` as a notice over the bottom rows of the pane with the
@@ -572,6 +637,7 @@ impl Session {
             Command::ToggleAlwaysOnTop => self.ask_window(WindowRequest::ToggleAlwaysOnTop),
             Command::ToggleFullscreen => self.ask_window(WindowRequest::ToggleFullscreen),
             Command::NewWindow => self.ask_window(WindowRequest::NewWindow),
+            Command::MoveTabToNewWindow => self.ask_tab_to_new_window(),
             Command::OpenSettings => self.open_settings(),
             Command::OpenConfigFile => self.ask_window(WindowRequest::OpenSettings),
 
@@ -998,6 +1064,14 @@ impl Session {
         self.panes.close(timeout)
     }
 
+    /// Tells every shell to end, as [`Session::close`] does, without waiting
+    /// for any: for a window that is closed while the program goes on, and
+    /// whose shells are waited for before the program ends, with those of
+    /// the other windows, so that all of them go at the same time.
+    pub fn end_all(self) -> Vec<Ending> {
+        self.panes.end_all()
+    }
+
     /// Does `operation` to the model of tabs and panes, and then all that
     /// follows from what it changed. Whatever opens or closes a pane or
     /// shows another one goes through here: a command, a click, a shell
@@ -1401,6 +1475,7 @@ mod tests {
     mod extras;
     mod modal;
     mod mouse;
+    mod moving;
     mod page;
     mod panes;
     mod paste;

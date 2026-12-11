@@ -29,7 +29,7 @@ use ferterm_core::Size;
 use super::Session;
 use crate::app::area::Area;
 use crate::app::pane::PaneId;
-use crate::app::panes::{FIRST_PANE, Source};
+use crate::app::panes::{Panes, Source};
 use crate::app::recordings::Recordings;
 use crate::app::remember::{self, Restored, Start, TabNote};
 use crate::app::tabs::{Closed, Tabs};
@@ -42,8 +42,9 @@ impl Session {
     /// started at once, and those of the other tabs when their tab is.
     ///
     /// `spawn` is as it is for [`Session::new`], and is asked first for the
-    /// pane that [`FIRST_PANE`] names, which is the pane with the focus in
-    /// the tab that is shown. Its shell is the one `spawn` gives, and not
+    /// pane that [`FIRST_PANE`](crate::app::panes::FIRST_PANE) names, which
+    /// is the pane with the focus in the tab that is shown. Its shell is the
+    /// one `spawn` gives, and not
     /// what `restored` says it runs: whoever has started it has seen to
     /// that.
     ///
@@ -59,27 +60,76 @@ impl Session {
         recordings: Recordings,
         restored: Restored,
     ) -> Result<Session, String> {
-        let mut session = Session::new(grid, spawn, keymap, font_px, hint_alphabet, recordings)?;
+        let panes = Panes::new(spawn);
+        Session::restoring(
+            panes,
+            grid,
+            keymap,
+            font_px,
+            hint_alphabet,
+            recordings,
+            restored,
+        )
+    }
+
+    /// As [`Session::restore`], with the panes that the shells are started
+    /// in, whose numbers may be shared with those of other windows.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message of the spawner of `panes` if the first shell
+    /// cannot be started.
+    pub fn restoring(
+        panes: Panes,
+        grid: Size,
+        keymap: Keymap,
+        font_px: f32,
+        hint_alphabet: &str,
+        recordings: Recordings,
+        restored: Restored,
+    ) -> Result<Session, String> {
+        let mut session =
+            Session::starting(panes, grid, keymap, font_px, hint_alphabet, recordings)?;
+        session.open_tabs(restored);
+        Ok(session)
+    }
+
+    /// Opens the tabs that `restored` describes in a session that has none,
+    /// which is a window of its own to open on them: its panes are given
+    /// the numbers that come next in the program, and the shells of the tab
+    /// that is shown are started now, in the cells the window has. Those of
+    /// the other tabs are started when their tab is shown.
+    ///
+    /// Nothing is opened, and the session is as it was, if nothing that was
+    /// described makes tabs.
+    pub fn open_restored(&mut self, restored: &Restored) {
+        let first = self.panes.next_id().0;
+        self.open_tabs(restored.renumbered(first));
+    }
+
+    /// Has the tabs that `restored` describes, in place of those there are,
+    /// and holds back the panes that have no shell yet.
+    fn open_tabs(&mut self, restored: Restored) {
         let shapes: Vec<_> = restored.tabs.iter().map(|note| note.tab.clone()).collect();
         let Some(tabs) = Tabs::restore(&shapes, restored.active) else {
             // Nothing that was described makes tabs: the one that there is
             // will do.
-            return Ok(session);
+            return;
         };
-        session.tabs = tabs;
-        session.panes.reserve(restored.pane_count());
+        self.tabs = tabs;
+        self.panes.reserve(restored.next_number());
         for note in restored.tabs {
             for (pane, start) in note.starts {
-                if pane != FIRST_PANE {
-                    session.remember.hold(pane, start);
+                // The one that was started ahead has its shell.
+                if self.panes.get(pane).is_none() {
+                    self.remember.hold(pane, start);
                 }
             }
         }
-        session.lay_out();
-        session.terminal_changed();
-        session.overlay_stale = true;
-        session.titles_stale = true;
-        Ok(session)
+        self.lay_out();
+        self.terminal_changed();
+        self.overlay_stale = true;
+        self.titles_stale = true;
     }
 
     /// Starts the shells of the panes that are held back and have cells in
@@ -239,6 +289,12 @@ impl Session {
     /// where it is set to forget.
     pub fn set_remembering(&mut self, on: bool) {
         self.remember.set_writing(on);
+    }
+
+    /// Whether the tabs are written down, and what changed in them is due to
+    /// be written at `now`.
+    pub fn remember_is_due(&self, now: Instant) -> bool {
+        self.remember.is_due(now)
     }
 
     /// The tabs as the file holds them, with the window as `window` says it

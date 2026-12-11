@@ -350,6 +350,24 @@ impl Frame {
         self.strip.across_tab(index, x, y)
     }
 
+    /// How far the point (x, y) of the picture is from the part of the
+    /// strip that holds the tabs: nothing for a point on it. The point may
+    /// be outside the picture.
+    pub fn distance_to_tabs(&self, x: f64, y: f64) -> f64 {
+        self.strip.distance_to_tabs(x, y)
+    }
+
+    /// The place in the row of tabs that a tab put down at (x, y) would be
+    /// given, if that point is on the strip: see [`Strip::slot_at`].
+    pub fn tab_slot_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.strip.slot_at(x, y)
+    }
+
+    /// How many tabs the strip shows.
+    pub fn tab_count(&self) -> usize {
+        self.strip.tab_count()
+    }
+
     /// Says which button of the strip the pointer has hold of and how, or
     /// `None` for none of them. That button is drawn set apart.
     pub fn mark_button(&mut self, button: Option<(Button, Look)>) {

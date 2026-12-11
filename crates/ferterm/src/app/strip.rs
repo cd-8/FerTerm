@@ -431,6 +431,32 @@ impl Strip {
         self.places().across(index, x, y)
     }
 
+    /// How far the point (x, y), in pixels from the window's top-left
+    /// corner, is from the part of the strip that holds the tabs. Nothing
+    /// for a point on it. The point may be outside the window.
+    pub fn distance_to_tabs(&self, x: f64, y: f64) -> f64 {
+        self.places().tab_area().distance_to(x, y)
+    }
+
+    /// The place in the row of tabs that a tab put down at (x, y) would be
+    /// given, if that is on the strip: 0 for before the first tab and the
+    /// number of tabs for after the last. `None` for a point that is not on
+    /// the strip, which is where another window is not asked for a tab.
+    pub fn slot_at(&self, x: f64, y: f64) -> Option<usize> {
+        let places = self.places();
+        let on_it = places
+            .regions()
+            .iter()
+            .flatten()
+            .any(|region| region.distance_to(x, y) <= 0.0);
+        on_it.then(|| places.slot_at(x, y))
+    }
+
+    /// How many tabs the strip shows.
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
     /// The parts of the window that the strip paints every pixel of when it
     /// is drawn, and nothing but those: the rest of the window is the
     /// panes'.

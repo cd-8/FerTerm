@@ -445,8 +445,17 @@ close_button = true
 # buttons that open a tab and list the profiles and the one for the settings
 # at the bottom of it. Tabs are clicked, dragged to put them in another
 # order, renamed with a double click, closed with the middle button and
-# given a menu with the right one in each place. A change is applied as soon
-# as the file is saved.
+# given a menu with the right one in each place. A tab that is dragged away
+# from the tabs, a little way out of the bar, is torn off: the pointer turns
+# into a grabbing hand, and where you let go of it the tab goes. Over the
+# tabs of another FerTerm window it joins that window, in the place nearest
+# the pointer, and that window comes to the front with the tab shown. Anywhere
+# else it becomes a window of its own, the size of the window it was in, with
+# its programs still running, and what you did with the tab is as you left it:
+# its panes, their scrollback, which has the keyboard, the colours and the
+# name. Dragging back over its own tabs puts it in its place as before. The
+# only tab of a window cannot be torn off, and dragging it moves the window.
+# A change is applied as soon as the file is saved.
 position = "top"
 
 # What the mouse does in the panes, which is all the mouse does there that a
@@ -494,6 +503,17 @@ word_separators = " ()[]{}'\""
 # pane is not, and nothing that was running keeps running: each pane starts
 # its profile again.
 #
+# Every window that is open is remembered, each with its tabs, and opens
+# again as the window it was: with new_window, or with a tab that was torn
+# off into a window of its own, there can be several. Only the shown tab
+# of the first window starts at once; the tabs that are not shown, and
+# those of the other windows, start when they are first shown, and the other
+# windows are shown as soon as FerTerm is up. A window that you close with
+# its own close button, while others are open, is not remembered; the
+# windows that are still open when FerTerm ends, by quit or by the last
+# one being closed, are. A file that an earlier FerTerm wrote, of one
+# window, is read as the first.
+#
 # A profile that is no longer there is replaced by the default one, in the
 # same directory, and a directory that is no longer there by the one the
 # profile starts in. The panes of a tab that is not shown are started when
@@ -505,9 +525,8 @@ word_separators = " ()[]{}'\""
 # changes directory. They are neither restored nor written when FerTerm is
 # started with a profile, a directory, a command or a recording to play on
 # its command line, or with --no-restore, since that is not the window you
-# left, and neither does the window that new_window opens, which is
-# started with --no-restore. With restore = false nothing is
-# read or written, and every start is the same as the first.
+# left. With restore = false nothing is read or written, and every start is
+# the same as the first.
 #
 # The file is session.txt in the folder where FerTerm keeps what it
 # remembers from one run to the next:
@@ -662,7 +681,7 @@ scheme = "Tabby Default"
 #   toggle_broadcast_all reopen_closed_tab
 #   toggle_notify_on_activity toggle_notify_when_done
 #   increase_font_size decrease_font_size reset_font_size
-#   toggle_always_on_top toggle_fullscreen new_window
+#   toggle_always_on_top toggle_fullscreen new_window move_tab_to_new_window
 #   command_palette choose_color_scheme open_settings open_config_file
 #   quit
 #
@@ -993,9 +1012,20 @@ scheme = "Tabby Default"
 # the border of the system, and puts it back as it was. It is on f11 in
 # every mode, so in insert mode that key does not reach the shell.
 #
-# new_window starts FerTerm again, with the config file this one was
-# started with, in a window of its own that does not depend on this one: it
-# goes on when this one is closed. It is on ctrl+shift+n in every mode.
+# new_window opens another window, a little down and to the right of this
+# one, with a new tab as new_tab opens it. The windows are one program: they
+# share the settings, which apply to every one of them when the file is
+# saved, and the global hotkey, which shows or hides the window that had the
+# keyboard last, or the docked one. Closing a window ends its programs and
+# leaves the others; FerTerm ends with its last window, and quit closes
+# them all. It is on ctrl+shift+n in every mode.
+#
+# move_tab_to_new_window takes the tab that is shown out of its window and
+# puts it in a window of its own, beside this one, with its programs still
+# running. It is the keyboard's way of tearing a tab off, which the mouse does
+# by dragging it out of the tabs, and "Move to new window" of tab_menu is the
+# same. It has no key: tab_menu and the palette have it. A window that has
+# only that tab is a window of its own already, and a notice says so.
 #
 # choose_color_scheme lists the colour schemes, with the one in use selected.
 # The whole window is shown in each scheme as the selection moves over it, or
