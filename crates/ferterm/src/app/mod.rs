@@ -107,6 +107,9 @@
 
 mod area;
 mod args;
+mod attention;
+mod bell;
+mod blink;
 mod frame;
 mod hints;
 mod keys;
