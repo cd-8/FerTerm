@@ -305,6 +305,7 @@ impl<'a> Reader<'a> {
             self.warn(at, ignored("another profile has the name, ignoring case"));
             return None;
         }
+        self.check_group(&mut profile, table);
         self.check_port(&mut profile, table);
         // The panes of a profile that names a scheme there is none of have
         // the colours of the window, as the ones of a profile that names
@@ -377,6 +378,26 @@ impl<'a> Reader<'a> {
         }
         self.keep_usable_variables(&mut profile, table);
         Some(profile)
+    }
+
+    /// Leaves the group of `profile` without the blanks around it, as the
+    /// name is, and takes it away with a warning if nothing is left of it:
+    /// the profile is then in no group, and is kept.
+    fn check_group(&mut self, profile: &mut Profile, table: &'a Table) {
+        let Some(group) = profile.group.take() else {
+            return;
+        };
+        let group = group.trim();
+        if !group.is_empty() {
+            profile.group = Some(group.to_owned());
+            return;
+        }
+        if let Some(entry) = table.0.iter().find(|entry| entry.key == "group") {
+            self.path.push("group");
+            let message = "the group is empty or only blanks; it is ignored".to_owned();
+            self.warn(entry.item.at.start, message);
+            self.path.pop();
+        }
     }
 
     /// Warns where the `port` of `profile` is of the wrong kind for the
