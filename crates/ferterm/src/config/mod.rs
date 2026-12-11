@@ -66,7 +66,8 @@ pub use profile::{Kind, OnExit, Profile, Serial};
 pub use path::state_dir;
 pub use schemes::Scheme;
 pub use settings::{
-    Binding, Colors, Dock, Font, Mouse, Resolved, Rgb, RightClick, Settings, Shell, Tabs,
+    Bell, BellMode, Binding, Colors, CursorStyle, Dock, Font, Mouse, Paste, Resolved, Rgb,
+    RightClick, Settings, Shell, Tabs,
 };
 pub use warning::Warning;
 

@@ -79,6 +79,7 @@
 
 use ferterm_core::{Attrs, Cell, Key, Mods, Size, Terminal};
 
+use super::super::attention::Watch;
 use super::super::frame::{Highlight, HighlightKind, Overlay};
 use super::super::keys::CHORD;
 use super::super::line::Line;
@@ -101,6 +102,11 @@ const SCHEME_SIGN: &str = "scheme: ";
 const PROFILE_SIGN: &str = "profile: ";
 const COLOR_SIGN: &str = "colour: ";
 const TAB_SIGN: &str = "tab: ";
+
+/// What stands before the name of an entry that is a switch, where it is on
+/// and where it is off.
+const TICKED: &str = "[x]";
+const UNTICKED: &str = "[ ]";
 
 /// How many cells are left blank before a row of the list, and between
 /// two of its columns.
@@ -264,9 +270,20 @@ impl Choosing {
 
     /// Opens the menu of the tab on show over `terminal`, with the keys
     /// that `bindings` gives what it lists. Choosing an entry has its command
-    /// run.
-    pub fn tab_menu(bindings: &[(String, Command)], terminal: &Terminal) -> Choosing {
-        let entries = palette::tab_menu(bindings);
+    /// run. The two entries that turn something on or off for the tab are
+    /// listed with a box that is ticked where it is on, as `watch` has it.
+    pub fn tab_menu(bindings: &[(String, Command)], watch: Watch, terminal: &Terminal) -> Choosing {
+        let mut entries = palette::tab_menu(bindings);
+        let switches = palette::TAB_MENU.iter().zip(&mut entries);
+        for (&(_, command), entry) in switches {
+            let on = match command {
+                Command::ToggleNotifyOnActivity => watch.on_activity(),
+                Command::ToggleNotifyWhenDone => watch.when_done(),
+                _ => continue,
+            };
+            let tick = if on { TICKED } else { UNTICKED };
+            entry.name = format!("{tick} {}", entry.name).into();
+        }
         let picks = palette::TAB_MENU
             .iter()
             .map(|&(_, command)| Outcome::Run(command));

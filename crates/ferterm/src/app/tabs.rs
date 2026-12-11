@@ -57,6 +57,7 @@
 mod arrange;
 mod shape;
 mod splits;
+mod watches;
 
 #[cfg(test)]
 mod row_tests;
@@ -68,6 +69,7 @@ use ferterm_core::Size;
 pub use self::shape::{Closed, Shape, TabShape};
 use self::splits::Splits;
 use super::area::Area;
+use super::attention::Watch;
 use super::pane::PaneId;
 use crate::command::Direction;
 use crate::render::Rgb;
@@ -110,6 +112,8 @@ struct Tab {
     /// Whether a pane of this tab printed something while another tab was
     /// shown, and the tab has not been shown since.
     activity: bool,
+    /// What the tab is asked to tell the user of, and what it has not yet.
+    watch: Watch,
 }
 
 impl Tab {
@@ -121,6 +125,7 @@ impl Tab {
             name: None,
             color: None,
             activity: false,
+            watch: Watch::default(),
         }
     }
 }
@@ -618,6 +623,7 @@ impl Tabs {
         }
         self.active = index;
         self.tabs[index].activity = false;
+        self.tabs[index].watch.seen();
     }
 
     /// Takes the tabs from index `from` up to but not including `to` out of
@@ -655,6 +661,7 @@ impl Tabs {
         // is shown.
         if let Some(shown) = self.tabs.get_mut(self.active) {
             shown.activity = false;
+            shown.watch.seen();
             if self.last == Some(shown.id) {
                 self.last = None;
             }

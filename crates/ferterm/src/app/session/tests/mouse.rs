@@ -711,6 +711,8 @@ fn the_right_button_copies_what_is_marked_and_pastes_when_nothing_is() {
     clipboard::set_text("echo pasted-63\r\n").unwrap();
     down(&mut session, RIGHT, 2, 0, NO_MODS);
     up(&mut session, RIGHT, 2, 0, NO_MODS);
+    // The line break at the end of what is pasted is left off.
+    press(&mut session, "enter");
     wait_for_line(&mut session, &shells, "pasted-63");
     close(session);
 }
@@ -727,6 +729,8 @@ fn the_right_button_can_be_set_to_paste_always_or_to_do_nothing() {
     assert_eq!(clipboard(), "hello");
     clipboard::set_text("echo pasted-64\r\n").unwrap();
     down(&mut session, RIGHT, 2, 0, NO_MODS);
+    // The line break at the end of what is pasted is left off.
+    press(&mut session, "enter");
     wait_for_line(&mut session, &shells, "pasted-64");
     assert!(session.overlay().highlights.is_empty());
 
@@ -756,6 +760,8 @@ fn the_middle_button_pastes_only_when_the_settings_say_so() {
         ..Mouse::default()
     });
     down(&mut session, MIDDLE, 2, 0, NO_MODS);
+    // The line break at the end of what is pasted is left off.
+    press(&mut session, "enter");
     wait_for_line(&mut session, &shells, "pasted-65");
     close(session);
 }

@@ -227,6 +227,14 @@ pub enum Command {
     /// gone. The last ten tabs that were closed are kept, each coming back
     /// in turn; nothing happens when there are none.
     ReopenClosedTab,
+    /// Turn on or off, for the current tab, being told when something is
+    /// printed in it that nobody is looking at: the tab is marked and the
+    /// window's taskbar button flashes.
+    ToggleNotifyOnActivity,
+    /// Turn on or off, for the current tab, being told when it has printed
+    /// something that nobody saw and has then been quiet for a few seconds,
+    /// as a command that takes a while is when it ends.
+    ToggleNotifyWhenDone,
 
     IncreaseFontSize,
     DecreaseFontSize,
@@ -379,6 +387,8 @@ command_names! {
     "duplicate_tab"         => DuplicateTab,
     "restart_pane"          => RestartPane,
     "reopen_closed_tab"     => ReopenClosedTab,
+    "toggle_notify_on_activity" => ToggleNotifyOnActivity,
+    "toggle_notify_when_done"   => ToggleNotifyWhenDone,
 
     "increase_font_size"    => IncreaseFontSize,
     "decrease_font_size"    => DecreaseFontSize,
@@ -433,7 +443,7 @@ impl Command {
         // fails to compile.
         match self {
             EnterMode(Mode::Insert) => "Go to insert mode, where keys go to the shell",
-            EnterMode(Mode::Normal) => "Go to normal mode to move over screen and scrollback",
+            EnterMode(Mode::Normal) => "Go to normal mode to move over text and scrollback",
             EnterMode(Mode::Visual) => "Start selecting characters at the cursor",
             EnterVisualLine => "Start selecting whole lines at the cursor",
             Cancel => "Drop the selection and anything half done",
@@ -474,7 +484,7 @@ impl Command {
             ToggleRecording => "Record what the pane shows to a file, or stop",
             PlayRecording => "Play a recording chosen from a list, in a new tab",
 
-            SelectAll => "Select all the text of the pane, scrollback included",
+            SelectAll => "Select all the text of the pane, scrollback too",
             CopyCurrentPath => "Copy the directory the pane is in",
             SaveOutput => "Save the text of the pane to a file",
             ClearScrollback => "Forget the scrollback, keeping the screen",
@@ -488,7 +498,7 @@ impl Command {
             FocusPane(Direction::Up) => "Move the focus to the pane above",
             FocusPane(Direction::Right) => "Move the focus to the pane on the right",
             FocusNextPane => "Move the focus to the next pane in reading order",
-            FocusPreviousPane => "Move the focus to the previous pane in reading order",
+            FocusPreviousPane => "Move the focus back one pane in reading order",
             TogglePaneZoom => "Zoom the pane to all of the tab, or back",
             ResizePane(Direction::Left) => "Move the pane's line to the left",
             ResizePane(Direction::Down) => "Move the pane's line down",
@@ -507,7 +517,7 @@ impl Command {
             MoveTabLeft => "Move the tab one place to the left",
             MoveTabRight => "Move the tab one place to the right",
             GoToTab(place) => TAB_PLACES[usize::from(place).saturating_sub(1).min(9)],
-            ToggleLastTab => "Switch back to the tab that was shown before this one",
+            ToggleLastTab => "Switch back to the tab shown before this one",
             CloseOtherTabs => "Close every tab but this one",
             CloseTabsToTheRight => "Close the tabs to the right of this one",
             CloseTabsToTheLeft => "Close the tabs to the left of this one",
@@ -516,16 +526,18 @@ impl Command {
             DuplicateTab => "Open a tab like this one",
             RestartPane => "Start the pane's program again, keeping its text",
             ReopenClosedTab => "Open the tab that was closed last again",
+            ToggleNotifyOnActivity => "Tell when output comes in this tab unseen, or stop",
+            ToggleNotifyWhenDone => "Tell when this tab's output stops unseen, or stop",
 
             IncreaseFontSize => "Make the text bigger",
             DecreaseFontSize => "Make the text smaller",
             ResetFontSize => "Return the text to its configured size",
 
             ToggleAlwaysOnTop => "Keep the window on top of all others, or stop",
-            ToggleFullscreen => "Show the window over the whole screen, or put it back",
+            ToggleFullscreen => "Make the window fill the screen, or put it back",
             NewWindow => "Open another window of the program",
 
-            Palette => "List every command, to find one by typing and run it",
+            Palette => "List every command, to find one by typing & run it",
             ChooseColorScheme => "Choose a colour scheme, with a live preview",
             OpenSettings => "Open the config file in your editor",
 
@@ -698,6 +710,8 @@ mod tests {
                 "duplicate_tab",
                 "restart_pane",
                 "reopen_closed_tab",
+                "toggle_notify_on_activity",
+                "toggle_notify_when_done",
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size",

@@ -37,8 +37,9 @@ impl Session {
     /// the keys that run what it lists in the mode the keyboard is in.
     pub(super) fn open_tab_menu(&mut self) {
         let bindings = self.keymap.bindings(self.mode());
+        let watch = self.tabs.watch();
         if let Some(terminal) = self.focused_terminal() {
-            let choosing = Choosing::tab_menu(&bindings, terminal);
+            let choosing = Choosing::tab_menu(&bindings, watch, terminal);
             self.modal = Some(Box::new(choosing));
         }
     }

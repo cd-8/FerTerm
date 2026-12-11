@@ -59,7 +59,7 @@ mod tests {
 
     use super::*;
     use crate::render::HighlightKind::{
-        Chosen, CurrentMatch, Hinted, Label, LabelTyped, Listed, Match, Selection,
+        Chosen, CurrentMatch, Flash, Hinted, Label, LabelTyped, Listed, Match, Selection,
     };
 
     fn run(row: u16, cols: RangeInclusive<u16>, kind: HighlightKind) -> Highlight {
@@ -77,6 +77,7 @@ mod tests {
     fn picture(marks: &Marks) -> Vec<String> {
         let letter = |mark: &Mark| match mark {
             None => '.',
+            Some(Flash) => 'f',
             Some(Selection) => 's',
             Some(Match) => 'm',
             Some(CurrentMatch) => 'c',

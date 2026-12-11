@@ -139,6 +139,9 @@ impl Tab {
             name: shape.name.clone(),
             color: shape.color,
             activity: false,
+            // What a tab is asked to tell of is not remembered: it is off,
+            // as it is in a new tab.
+            watch: Default::default(),
         })
     }
 }

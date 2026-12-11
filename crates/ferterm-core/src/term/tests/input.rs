@@ -276,3 +276,14 @@ fn the_end_marker_is_removed_from_unbracketed_pastes_too() {
     let term = term(10, 2);
     assert_eq!(term.encode_paste("a\x1b[201~b"), b"ab");
 }
+
+#[test]
+fn a_terminal_says_whether_the_child_asked_for_bracketed_pastes() {
+    let mut term = term(10, 2);
+    assert!(!term.bracketed_paste());
+    term.advance(b"\x1b[?2004h");
+    assert!(term.bracketed_paste());
+    assert!(term.encode_paste("a").starts_with(b"\x1b[200~"));
+    term.advance(b"\x1b[?2004l");
+    assert!(!term.bracketed_paste());
+}
