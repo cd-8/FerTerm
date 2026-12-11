@@ -114,6 +114,9 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // Another profile in the pane that is there, on the chord that Tabby
     // has for it, with the same layouts that make it do nothing as above.
     (ANY,    "ctrl+alt+t",       "switch_profile"),
+    // The tab that was closed is brought back on the chord of undo, with
+    // the Shift that the chords of tabs have.
+    (ANY,    "ctrl+shift+z",     "reopen_closed_tab"),
     // A pane is closed on the same letter, with the Shift of the chords
     // that make one.
     (ANY,    "ctrl+shift+w",     "close_pane"),
@@ -392,13 +395,15 @@ mod tests {
         ("alt+0", Command::GoToTab(10)),
     ];
 
-    /// The chords that choose a profile for a tab, and open a tab like the
-    /// one in front, in every mode as well.
+    /// The chords that choose a profile for a tab, open a tab like the one
+    /// in front, and open again the tab that was closed, in every mode as
+    /// well.
     const PROFILES: &[(&str, Command)] = &[
         ("ctrl+shift+t", Command::ChooseProfile),
         ("ctrl+shift+e", Command::ChooseProfile),
         ("ctrl+shift+d", Command::DuplicateTab),
         ("ctrl+alt+t", Command::SwitchProfile),
+        ("ctrl+shift+z", Command::ReopenClosedTab),
     ];
 
     /// The chords of the window, in every mode as well.
@@ -675,7 +680,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 60);
+        assert_eq!(taken.len(), 61);
 
         let named = [
             Key::Enter,
@@ -718,7 +723,7 @@ mod tests {
         // Tab and page keys of the tabs, and the keys that scroll, which
         // all have their Shift as a part of the chord, and Insert, which
         // pastes).
-        assert_eq!(commands, 46 * 2 + 3 + 4 + 6 + 1);
+        assert_eq!(commands, 47 * 2 + 3 + 4 + 6 + 1);
     }
 
     #[test]

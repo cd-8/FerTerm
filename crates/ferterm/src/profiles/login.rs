@@ -350,7 +350,7 @@ mod tests {
         for _ in 0..1000 {
             assert!(script.feed(at, &[b'a'; 1000]).is_empty());
             // One less than the longest text that is waited for.
-            assert!(script.tail.len() <= "Password:".len() - 1);
+            assert!(script.tail.len() < "Password:".len());
         }
         // And what is there is the end of what was printed.
         assert_eq!(script.tail, "aaaaaaaa");
@@ -363,7 +363,7 @@ mod tests {
     fn the_end_that_is_kept_never_cuts_a_character_in_two() {
         let (mut script, at) = begun(&[step("\u{e9}\u{e9}z", "x")]);
         assert!(script.feed(at, "\u{e9}\u{e9}\u{e9}\u{e9}".as_bytes()).is_empty());
-        assert!(script.tail.len() <= "\u{e9}\u{e9}z".len() - 1);
+        assert!(script.tail.len() < "\u{e9}\u{e9}z".len());
         assert_eq!(script.feed(at, b"z"), said(&["x"]));
     }
 

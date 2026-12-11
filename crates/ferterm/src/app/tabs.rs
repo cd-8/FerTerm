@@ -32,6 +32,8 @@
 //! - `arrange`: what is done to the panes of the active tab beyond dividing
 //!   and closing them: zooming one, moving the lines between them, reading
 //!   them in turn, typing in all of them at once.
+//! - `shape`: the tabs as plain values, to keep them for the next run, and
+//!   the tabs that were closed, to open them again.
 //!
 //! This file is the row of tabs, the focus of each, and the account of what
 //! an operation changed.
@@ -53,6 +55,7 @@
 //! [`Tabs::new_tab`] or [`Tabs::split`] starts it again.
 
 mod arrange;
+mod shape;
 mod splits;
 mod watches;
 
@@ -65,6 +68,7 @@ use std::mem;
 
 use ferterm_core::Size;
 
+pub use self::shape::{Closed, Shape, TabShape};
 use self::splits::Splits;
 use super::area::Area;
 use super::attention::Watch;
@@ -89,6 +93,9 @@ pub struct Tabs {
     last: Option<u64>,
     /// The [`Tab::id`] the next tab opened gets.
     next_id: u64,
+    /// The tabs that have gone since [`Tabs::take_closed`] was last called,
+    /// the first to go first.
+    closed: Vec<Closed>,
 }
 
 #[derive(Debug)]
@@ -211,6 +218,7 @@ impl Tabs {
             active: 0,
             last: None,
             next_id: 1,
+            closed: Vec::new(),
         }
     }
 
@@ -687,24 +695,28 @@ impl Tabs {
     /// active one.
     fn close_tabs(&mut self, from: usize, to: usize) -> Vec<PaneId> {
         let to = to.min(self.tabs.len());
-        let (mut gone, mut before_active) = (Vec::new(), 0);
-        let (mut index, active, last) = (0, self.active, self.last);
-        let mut last_is_gone = false;
-        self.tabs.retain(|tab| {
-            let doomed = (from..to).contains(&index) && !tab.pinned;
-            if doomed {
-                gone.extend(tab.splits.panes());
+        let (active, last) = (self.active, self.last);
+        let (mut kept, mut gone) = (Vec::new(), Vec::new());
+        let (mut before_active, mut last_is_gone) = (0, false);
+        for (index, tab) in mem::take(&mut self.tabs).into_iter().enumerate() {
+            if (from..to).contains(&index) && !tab.pinned {
                 before_active += usize::from(index < active);
                 last_is_gone |= Some(tab.id) == last;
+                gone.push((index, tab));
+            } else {
+                kept.push(tab);
             }
-            index += 1;
-            !doomed
-        });
+        }
+        self.tabs = kept;
         self.active -= before_active;
         if last_is_gone {
             self.last = None;
         }
-        gone
+        // Each is noted where it was in the row before any of them went.
+        for (index, tab) in &gone {
+            self.note_closed(*index, tab);
+        }
+        gone.iter().flat_map(|(_, tab)| tab.splits.panes()).collect()
     }
 
     /// How many tabs are pinned, which are the first of the row, except
@@ -719,6 +731,7 @@ impl Tabs {
     /// place, or the tab before it if there is none after.
     fn remove_tab(&mut self, index: usize) -> Tab {
         let tab = self.tabs.remove(index);
+        self.note_closed(index, &tab);
         if index < self.active {
             self.active -= 1;
         }

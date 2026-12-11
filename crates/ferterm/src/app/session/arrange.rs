@@ -61,6 +61,8 @@ impl Session {
                 self.enter_insert();
                 self.terminal_changed();
                 self.titles_stale = true;
+                // What the pane runs is what the file holds of it.
+                self.touch();
             }
             Err(why) => self.notify(vec![why]),
         }

@@ -237,6 +237,12 @@ pub enum Command {
     /// Send what is typed to every pane of every tab, or to the focused
     /// pane only.
     ToggleBroadcastAll,
+    /// Open again the tab that was closed last, where it was: with its
+    /// name and colour, its panes as they were divided, and in each what
+    /// ran in it, in the directory it was in. What the panes showed is
+    /// gone. The last ten tabs that were closed are kept, each coming back
+    /// in turn; nothing happens when there are none.
+    ReopenClosedTab,
     /// Turn on or off, for the current tab, being told when something is
     /// printed in it that nobody is looking at: the tab is marked and the
     /// window's taskbar button flashes.
@@ -401,6 +407,7 @@ command_names! {
     "combine_tabs"          => CombineTabs,
     "switch_profile"        => SwitchProfile,
     "toggle_broadcast_all"  => ToggleBroadcastAll,
+    "reopen_closed_tab"     => ReopenClosedTab,
     "toggle_notify_on_activity" => ToggleNotifyOnActivity,
     "toggle_notify_when_done"   => ToggleNotifyWhenDone,
 
@@ -544,6 +551,7 @@ impl Command {
             CombineTabs => "Bring the panes of every tab into this one",
             SwitchProfile => "Run a profile chosen from a list in this pane",
             ToggleBroadcastAll => "Type in every pane of every tab at once, or in one",
+            ReopenClosedTab => "Open the tab that was closed last again",
             ToggleNotifyOnActivity => "Tell when output comes in this tab unseen, or stop",
             ToggleNotifyWhenDone => "Tell when this tab's output stops unseen, or stop",
 
@@ -732,6 +740,7 @@ mod tests {
                 "combine_tabs",
                 "switch_profile",
                 "toggle_broadcast_all",
+                "reopen_closed_tab",
                 "toggle_notify_on_activity",
                 "toggle_notify_when_done",
                 "increase_font_size",

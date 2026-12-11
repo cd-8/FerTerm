@@ -5,7 +5,7 @@ use crate::command::{Direction, Mode, Motion, ScrollAmount};
 use crate::input::Keymap;
 
 /// More rows than there are commands: a list that is on show whole.
-const ALL_ROWS: usize = 100;
+const ALL_ROWS: usize = 200;
 
 /// The entries of the program, with the keys of normal mode.
 fn commands() -> Vec<Entry> {
@@ -350,6 +350,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "toggle_pin_tab",
             "toggle_last_tab",
             "close_other_tabs",
+            "reopen_closed_tab",
             "close_tabs_to_the_left",
             "close_tabs_to_the_right",
             "quit",

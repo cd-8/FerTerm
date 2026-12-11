@@ -60,13 +60,17 @@ impl Session {
         if unnamed && name.trim() == self.tab_name(active) {
             return;
         }
-        self.tabs.rename_tab(active, name);
+        if self.tabs.rename_tab(active, name) {
+            self.touch();
+        }
     }
 
     /// Gives the tab on show `color`, or none.
     pub(super) fn color_active_tab(&mut self, color: Option<Rgb>) {
-        if let Some(active) = self.tabs.active() {
-            self.tabs.set_tab_color(active, color);
+        if let Some(active) = self.tabs.active()
+            && self.tabs.set_tab_color(active, color)
+        {
+            self.touch();
         }
     }
 

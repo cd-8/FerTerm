@@ -56,11 +56,13 @@
 //!   pane of the tab. That is for the owner to do and this only says so.
 //!   It goes off by itself when only one pane is left.
 
+use std::collections::HashSet;
 use std::mem;
 use std::ops::RangeInclusive;
 
 use ferterm_core::Size;
 
+use super::shape::Shape;
 use super::{Axis, Layout, Separator};
 use crate::app::area::Area;
 use crate::app::pane::PaneId;
@@ -175,6 +177,39 @@ impl Splits {
             zoomed: None,
             broadcast: false,
         }
+    }
+
+    /// The panes as the tree they are in, with what each split shares out,
+    /// as plain values: [`Splits::from_shape`] makes the same splits again.
+    /// The zoom is not part of it, and is asked for by [`Splits::zoomed`].
+    pub fn shape(&self) -> Shape {
+        self.root.shape()
+    }
+
+    /// The splits that `shape` describes, with `zoomed` zoomed. `None` if
+    /// the description is not of splits that can be: it holds a pane twice.
+    ///
+    /// A share that is more than a side can have, or none at all, is made
+    /// the nearest that a side can. A `zoomed` that is not held, or is the
+    /// only pane, zooms nothing. Nothing is broadcast.
+    pub fn from_shape(shape: &Shape, zoomed: Option<PaneId>) -> Option<Splits> {
+        let root = Node::from_shape(shape);
+        let panes = root.count();
+        let mut seen = HashSet::with_capacity(panes);
+        let mut list = Vec::with_capacity(panes);
+        root.list(&mut list);
+        if !list.into_iter().all(|pane| seen.insert(pane)) {
+            return None;
+        }
+        let mut splits = Splits {
+            root,
+            zoomed: None,
+            broadcast: false,
+        };
+        if let Some(pane) = zoomed {
+            splits.zoom(pane);
+        }
+        Some(splits)
     }
 
     /// Divides `pane` in two and gives `new` the half that lies in
@@ -483,6 +518,39 @@ impl Node {
                 split.first.list(panes);
                 split.second.list(panes);
             }
+        }
+    }
+
+    /// This node as plain values.
+    fn shape(&self) -> Shape {
+        match self {
+            Node::Pane(pane) => Shape::Pane(*pane),
+            Node::Split(split) => Shape::Split {
+                axis: split.axis,
+                share: split.share,
+                first: Box::new(split.first.shape()),
+                second: Box::new(split.second.shape()),
+            },
+        }
+    }
+
+    /// The node that `shape` describes, with every share kept within what
+    /// leaves each side some of the space: `regions` takes the share of the
+    /// space away from the whole of it, and cannot take more than there is.
+    fn from_shape(shape: &Shape) -> Node {
+        match shape {
+            Shape::Pane(pane) => Node::Pane(*pane),
+            Shape::Split {
+                axis,
+                share,
+                first,
+                second,
+            } => Node::Split(Box::new(Split {
+                axis: *axis,
+                share: (*share).clamp(1, WHOLE - 1),
+                first: Node::from_shape(first),
+                second: Node::from_shape(second),
+            })),
         }
     }
 
@@ -2237,6 +2305,110 @@ mod tests {
             for _ in 0..4 {
                 let grid = Size::new(dice.roll(40) as u16, dice.roll(20) as u16);
                 picture(&splits.layout(grid), grid);
+            }
+        }
+    }
+
+    // Describing the splits and making them again.
+
+    #[test]
+    fn a_description_makes_the_same_splits_again() {
+        let mut dice = Dice(5);
+        for _ in 0..100 {
+            let mut original = random(&mut dice, 10);
+            // Lines that are not halves.
+            for _ in 0..3 {
+                let grid = Size::new(60, 30);
+                let panes = original.panes();
+                let which = panes[dice.roll(panes.len() as u64) as usize];
+                let direction = dice.pick(&[Left, Right, Up, Down]);
+                original.resize(which, direction, grid, 1 + dice.roll(5) as u16);
+            }
+            let shape = original.shape();
+            let again = Splits::from_shape(&shape, None).unwrap();
+            assert_eq!(again.shape(), shape);
+            assert_eq!(again.panes(), original.panes());
+            for _ in 0..4 {
+                let grid = Size::new(dice.roll(60) as u16, dice.roll(30) as u16);
+                assert_eq!(again.layout(grid), original.layout(grid), "{grid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_shape_of_one_pane_is_that_pane_and_of_five_is_their_tree() {
+        assert_eq!(Splits::new(pane(7)).shape(), Shape::Pane(pane(7)));
+
+        let leaf = |number| Box::new(Shape::Pane(pane(number)));
+        let fork = |axis, first, second| {
+            Box::new(Shape::Split {
+                axis,
+                share: HALF,
+                first,
+                second,
+            })
+        };
+        // Two columns: the left one of 0 above 2, and the right one of 1
+        // above a row of 3 above 4.
+        let left = fork(Horizontal, leaf(0), leaf(2));
+        let right = fork(Horizontal, leaf(1), fork(Horizontal, leaf(3), leaf(4)));
+        assert_eq!(five().shape(), *fork(Vertical, left, right));
+    }
+
+    #[test]
+    fn a_pane_is_zoomed_when_the_description_says_so_and_it_is_one_of_several() {
+        let shape = five().shape();
+        let zoomed = Splits::from_shape(&shape, Some(pane(3))).unwrap();
+        assert_eq!(zoomed.zoomed(), Some(pane(3)));
+        // A pane that is not held, and a pane that is alone.
+        let strange = Splits::from_shape(&shape, Some(pane(99))).unwrap();
+        assert_eq!(strange.zoomed(), None);
+        let alone = Splits::from_shape(&Shape::Pane(pane(0)), Some(pane(0))).unwrap();
+        assert_eq!(alone.zoomed(), None);
+        assert!(!alone.is_broadcasting());
+    }
+
+    #[test]
+    fn a_description_that_holds_a_pane_twice_is_no_splits() {
+        let twice = Shape::Split {
+            axis: Vertical,
+            share: HALF,
+            first: Box::new(Shape::Pane(pane(1))),
+            second: Box::new(Shape::Pane(pane(1))),
+        };
+        assert!(Splits::from_shape(&twice, None).is_none());
+        let deeper = Shape::Split {
+            axis: Horizontal,
+            share: HALF,
+            first: Box::new(Shape::Pane(pane(2))),
+            second: Box::new(twice),
+        };
+        assert!(Splits::from_shape(&deeper, None).is_none());
+    }
+
+    #[test]
+    fn a_share_that_leaves_a_side_nothing_is_brought_within_what_a_side_can_have() {
+        for share in [0, 1, WHOLE - 1, WHOLE, WHOLE + 1, u32::MAX] {
+            let shape = Shape::Split {
+                axis: Vertical,
+                share,
+                first: Box::new(Shape::Pane(pane(0))),
+                second: Box::new(Shape::Pane(pane(1))),
+            };
+            let splits = Splits::from_shape(&shape, None).unwrap();
+            let Shape::Split { share: kept, .. } = splits.shape() else {
+                panic!("a split is not one");
+            };
+            assert!((1..WHOLE).contains(&kept), "{share} became {kept}");
+            for cols in 0..40 {
+                let grid = Size::new(cols, 3);
+                let layout = splits.layout(grid);
+                picture(&layout, grid);
+                // However little a side is given, a grid with room for both
+                // panes gives both of them cells.
+                if cols >= 3 {
+                    assert_eq!(layout.panes.len(), 2, "{share} in {cols} columns");
+                }
             }
         }
     }
