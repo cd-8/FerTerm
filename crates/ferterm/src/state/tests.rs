@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::format;
+use super::saved::MAX_WINDOWS;
 use super::*;
 
 /// A folder in the temporary folder, and what is in it, that are gone when

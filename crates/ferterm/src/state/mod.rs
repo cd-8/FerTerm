@@ -44,8 +44,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 pub use self::saved::{
-    Axis, MAX_DEPTH, MAX_PANES, MAX_TABS, MAX_WINDOWS, Node, Pane, Program, Saved, Split, Tab,
-    Window,
+    Axis, MAX_DEPTH, MAX_PANES, MAX_TABS, Node, Pane, Program, Saved, Split, Tab, Window,
 };
 
 /// The name of the file within the folder of the program's state.

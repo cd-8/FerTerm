@@ -632,5 +632,48 @@ impl Remember {
     }
 }
 
+/// When the file is to be written because the windows that there are have
+/// changed, and not what is in one of them: a window opened, or closed. The
+/// file holds every window, so one that came or went is a change to it that
+/// no window's own tabs say.
+///
+/// It waits as [`Remember`] does, for [`DELAY`] from the first change, so
+/// that a window opened a moment after another does not have the file
+/// written twice.
+#[derive(Debug, Default)]
+pub struct Roster {
+    /// When the first change since the last write was made. `None` while
+    /// there is nothing to write for.
+    changed: Option<Instant>,
+}
+
+impl Roster {
+    /// Notes that a window has come or gone, at `now`.
+    pub fn touch(&mut self, now: Instant) {
+        self.changed.get_or_insert(now);
+    }
+
+    /// When the file is next to be written for this, if there is a reason.
+    pub fn due(&self) -> Option<Instant> {
+        self.changed.map(|changed| changed + DELAY)
+    }
+
+    /// Whether the file is to be written at `now` for this.
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.due().is_some_and(|due| due <= now)
+    }
+
+    /// Whether there is a reason, due or not.
+    pub fn is_changed(&self) -> bool {
+        self.changed.is_some()
+    }
+
+    /// Ends the wait: the file is about to be looked at, whether or not it
+    /// is written.
+    pub fn settle(&mut self) {
+        self.changed = None;
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -676,3 +676,27 @@ fn a_shell_that_says_another_directory_is_a_change_and_one_that_says_the_same_is
     remember.saw_directory(pane(1), Some("file:///C:/a"), at(7));
     assert!(remember.due().is_some());
 }
+
+// The windows that there are.
+
+#[test]
+fn a_window_that_came_or_went_makes_the_file_due_a_moment_later_and_once() {
+    let mut roster = Roster::default();
+    assert_eq!(roster.due(), None);
+    assert!(!roster.is_changed());
+
+    roster.touch(at(10));
+    assert_eq!(roster.due(), Some(at(10) + DELAY));
+    assert!(roster.is_changed());
+    // A second one does not put it off.
+    roster.touch(at(11));
+    assert_eq!(roster.due(), Some(at(10) + DELAY));
+    assert!(!roster.is_due(at(10)));
+    assert!(roster.is_due(at(10) + DELAY));
+
+    roster.settle();
+    assert_eq!(roster.due(), None);
+    assert!(!roster.is_due(at(100)));
+    roster.touch(at(20));
+    assert_eq!(roster.due(), Some(at(20) + DELAY));
+}
