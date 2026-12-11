@@ -291,6 +291,12 @@ impl Session {
         self.remember.set_writing(on);
     }
 
+    /// Whether the tabs are written down, and what changed in them is due to
+    /// be written at `now`.
+    pub fn remember_is_due(&self, now: Instant) -> bool {
+        self.remember.is_due(now)
+    }
+
     /// The tabs as the file holds them, with the window as `window` says it
     /// is.
     pub fn remembered(&self, window: Option<state::Window>) -> state::Saved {

@@ -24,7 +24,7 @@ use super::{OnExit, Profile, Run};
 pub type Detect = fn() -> Vec<Profile>;
 
 /// The profiles of a window.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Catalog {
     /// Those of the config file, in the order it has them.
     own: Vec<Profile>,

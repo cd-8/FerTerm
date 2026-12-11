@@ -128,7 +128,7 @@ use super::earlier;
 use super::frame::{CursorLook, Overlay, PaneView, Patches};
 use super::modal::{self, Choosing, Hinting, Modal};
 use super::normal::{Direction, Normal, Scroll, Selection};
-use super::pane::{Pane, PaneId, UNTITLED};
+use super::pane::{Ending, Pane, PaneId, UNTITLED};
 use super::panes::{Panes, Source, Spawn};
 use super::recordings::Recordings;
 use super::remember::Remember;
@@ -1062,6 +1062,14 @@ impl Session {
     /// out then is left running.
     pub fn close(self, timeout: Duration) -> bool {
         self.panes.close(timeout)
+    }
+
+    /// Tells every shell to end, as [`Session::close`] does, without waiting
+    /// for any: for a window that is closed while the program goes on, and
+    /// whose shells are waited for before the program ends, with those of
+    /// the other windows, so that all of them go at the same time.
+    pub fn end_all(self) -> Vec<Ending> {
+        self.panes.end_all()
     }
 
     /// Does `operation` to the model of tabs and panes, and then all that

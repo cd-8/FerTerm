@@ -604,7 +604,7 @@ fn a_session_replaces_the_one_that_was_there_whole() {
         active: 0,
         window: None,
     };
-    save(&path, &[other.clone()]).unwrap();
+    save(&path, std::slice::from_ref(&other)).unwrap();
     assert_eq!(load(&path), Some(vec![other]));
     assert_eq!(folder.names(), [FILE]);
     // Saving what is there is no change.

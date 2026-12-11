@@ -40,7 +40,6 @@ mod icon;
 mod opacity;
 mod place;
 mod pointer;
-pub mod relaunch;
 mod screen;
 
 pub use self::dock::Side;
@@ -343,6 +342,12 @@ impl View {
     /// say.
     pub fn id(&self) -> WindowId {
         self.window().id()
+    }
+
+    /// Whether the window is docked against an edge of the screen, as the
+    /// settings ask.
+    pub fn is_docked(&self) -> bool {
+        self.options.dock.is_some()
     }
 
     /// The size and place for a window that is made from this one and is
