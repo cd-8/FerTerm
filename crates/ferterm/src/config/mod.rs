@@ -34,6 +34,8 @@
 //! The parts, by what each knows:
 //!
 //! - `settings`: what can be set, and every default.
+//! - `described`: every setting said for a person: what it does, what it is
+//!   by default, and what the user's file sets it to.
 //! - `layout`: the names of the file's tables and keys, what each takes and
 //!   within which limits.
 //! - `profile`: the `[[profiles]]` tables: what a profile is, and its keys.
@@ -44,6 +46,7 @@
 //! - `warning`: what a warning is and how it reads.
 
 mod chrome;
+pub mod described;
 mod document;
 pub mod edit;
 mod file;
@@ -62,8 +65,8 @@ use std::path::Path;
 // The profile functions are used once the form that saves profiles is wired.
 #[allow(unused_imports)]
 pub use file::{
-    create_from_example, delete_profile, profile_problems, reload, write_color_scheme,
-    write_profile,
+    create_from_example, delete_profile, profile_problems, read_text, reload, write_color_scheme,
+    write_profile, write_setting,
 };
 pub use path::documents_dir;
 pub use path::{default_path, default_recordings_dir};
