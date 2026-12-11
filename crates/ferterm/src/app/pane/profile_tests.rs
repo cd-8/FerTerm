@@ -530,12 +530,13 @@ fn a_connection_is_called_after_its_profile_until_the_host_sets_a_title() {
 }
 
 #[test]
-fn a_profile_with_no_name_has_nothing_to_stand_in_for_a_title() {
+fn a_profile_with_no_name_is_called_after_its_program() {
     let (mut pane, script, wakes) = scripted(SIZE);
     pane.set_profile_for_test(named("", "powershell.exe"));
-    // The path is none, and the pane is called what it is until it is set.
+    // The path is no name, and the pane is called what the program is known
+    // by until it sets a title of its own.
     set_title(&mut pane, &script, &wakes, POWERSHELL_PATH);
-    assert_eq!(called(&pane), "FerTerm");
+    assert_eq!(called(&pane), "Windows PowerShell");
     set_title(&mut pane, &script, &wakes, "in the middle of something");
     assert_eq!(called(&pane), "in the middle of something");
 
