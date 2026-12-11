@@ -1392,6 +1392,7 @@ mod tests {
     mod panes;
     mod paste;
     mod playing;
+    mod profile_changes;
     mod profiles;
     mod recording;
     mod remembering;

@@ -180,7 +180,7 @@ impl Session {
 
     /// The names of the profiles of the config file, which a new profile may
     /// not be given.
-    fn names_in_file(&self) -> Vec<String> {
+    pub(super) fn names_in_file(&self) -> Vec<String> {
         let own = self.catalog.list_own();
         own.into_iter().map(|profile| profile.name).collect()
     }
