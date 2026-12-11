@@ -1,15 +1,22 @@
-//! The strip along the top of the window, which the program draws in place
-//! of a title bar from the system: at the left the window's tabs, then the
-//! buttons that open a new tab and list the profiles; at the right the
-//! button for the settings and the buttons that minimise, maximise and close
-//! the window. It looks like the tab bar of the Tabby terminal.
+//! The strip of the window, which the program draws in place of a title bar
+//! from the system. Along the top of the window it has at the left the
+//! window's tabs, then the buttons that open a new tab and list the
+//! profiles; at the right the button for the settings and the buttons that
+//! minimise, maximise and close the window. It looks like the tab bar of the
+//! Tabby terminal.
+//!
+//! The tab bar can be along another edge of the window ([`Position`]). The
+//! window buttons are then in a slim bar along the top that also shows the
+//! title of the window, and the tabs are in a bar along the bottom, or in a
+//! list down the left or the right side that has the buttons that open a
+//! tab and list the profiles, and the one for the settings, at its bottom.
 //!
 //! This module knows what is in the strip, where it is, and how it looks. It
 //! knows nothing of a window or a pointer: [`Strip::part_at`] says what a
 //! place on the strip is, and whoever follows the pointer says back with
 //! [`Strip::mark`] which button it has hold of.
 //!
-//! Where everything is in a strip of one width is worked out in `places`,
+//! Where everything is in a window of one size is worked out in `places`,
 //! what the icons look like in `icons`, and which colours the tabs are
 //! drawn in, all of them from the theme, in `colors`.
 
@@ -23,7 +30,7 @@ use ferterm_core::{Attrs, Cell, Color};
 
 use self::colors::{Colors, darker};
 use self::icons::Icon;
-pub use self::places::{Contents, Metrics, Places};
+pub use self::places::{Contents, Insets, Metrics, Places, Position, Rect};
 use super::line::Line;
 use crate::render::{Canvas, Fonts, Renderer, Rgb, Theme};
 
@@ -175,15 +182,23 @@ impl Shown {
     }
 }
 
-/// The strip as it is to be drawn: how wide it is, its tabs, the state of its
-/// buttons, and the font and sizes it is drawn in.
+/// The strip as it is to be drawn: the size of the window it is in, where its
+/// tabs are, the tabs, the state of its buttons, and the font and sizes it is
+/// drawn in.
 ///
 /// Setting something to what it already is changes nothing, so the setters
 /// can be called whenever the state of things may have changed. Whether a
 /// change has to be drawn is what [`Strip::is_stale`] tells.
 pub struct Strip {
     metrics: Metrics,
+    /// The size of the window, in pixels.
     width: u32,
+    height: u32,
+    /// The edge of the window that the tab bar is along.
+    position: Position,
+    /// The title of the window, which the slim bar along the top shows
+    /// where there is one.
+    window_title: String,
     /// The colours it is drawn in, and the fonts of its text. The colours of
     /// the tabs and their buttons are worked out from the theme as they are
     /// drawn.
@@ -211,9 +226,9 @@ pub struct Strip {
 }
 
 impl Strip {
-    /// A strip of no width yet, without tabs, for a display of the given
-    /// scale, with its text in `fonts` and in the colours `theme` has for
-    /// it.
+    /// A strip along the top of a window of no size yet, without tabs, for a
+    /// display of the given scale, with its text in `fonts` and in the
+    /// colours `theme` has for it.
     ///
     /// # Errors
     ///
@@ -222,6 +237,9 @@ impl Strip {
         Ok(Strip {
             metrics: Metrics::new(scale),
             width: 0,
+            height: 0,
+            position: Position::default(),
+            window_title: String::new(),
             theme: theme.clone(),
             text: text_renderer(scale, &fonts, theme)?,
             fonts,
@@ -274,11 +292,38 @@ impl Strip {
         self.metrics
     }
 
-    /// Says how wide the strip is: as wide as the window.
-    pub fn set_width(&mut self, width: u32) {
-        if width != self.width {
+    /// Says how large the window is that the strip is in, in pixels. The
+    /// strip is as wide as the window; how tall it is, if it is along the
+    /// top, is not for the window to say.
+    pub fn set_size(&mut self, width: u32, height: u32) {
+        if (width, height) != (self.width, self.height) {
             self.width = width;
+            self.height = height;
             self.stale = true;
+        }
+    }
+
+    /// Says which edge of the window the tab bar is along.
+    pub fn set_position(&mut self, position: Position) {
+        if position != self.position {
+            self.position = position;
+            self.stale = true;
+        }
+    }
+
+    /// Which edge of the window the tab bar is along.
+    pub fn position(&self) -> Position {
+        self.position
+    }
+
+    /// Tells the strip the title of the window, which it shows in the slim
+    /// bar along the top where it has one. One too long for the room is cut
+    /// off, with an ellipsis for what is missing.
+    pub fn set_window_title(&mut self, title: &str) {
+        if title != self.window_title {
+            title.clone_into(&mut self.window_title);
+            // Where the title is not shown, nothing changes.
+            self.stale |= self.position.has_title_bar();
         }
     }
 
@@ -360,21 +405,38 @@ impl Strip {
         self.places().part_at(x, y)
     }
 
-    /// How far across the tab at `index` the pixel column `x` is, as a part
-    /// of its width from 0 at its left edge to 1 at its right one, or `None`
-    /// for a tab that is not there or has no width. `x` may be outside the
-    /// tab.
-    pub fn across_tab(&self, index: usize, x: f64) -> Option<f64> {
-        let (left, width) = self.places().span(Button::Tab(index))?;
-        (width > 0).then(|| (x - f64::from(left)) / f64::from(width))
+    /// How far along the tab at `index` the pixel at (x, y) is, as a part
+    /// of its length from 0 at its first edge to 1 at its last one: left to
+    /// right where the tabs are in a bar, and top to bottom where they are
+    /// in a list. `None` for a tab that is not there or has no length. The
+    /// pixel may be outside the tab.
+    pub fn across_tab(&self, index: usize, x: f64, y: f64) -> Option<f64> {
+        self.places().across(index, x, y)
     }
 
-    /// Draws the strip with its top-left corner at the canvas's. Every
-    /// pixel of the strip is painted, and none below it.
+    /// The parts of the window that the strip paints every pixel of when it
+    /// is drawn, and nothing but those: the rest of the window is the
+    /// panes'.
+    pub fn regions(&self) -> [Option<Rect>; 2] {
+        self.places().regions()
+    }
+
+    /// Draws the strip on a canvas that has all of the window, with the
+    /// window's top-left corner at the canvas's. Every pixel of
+    /// [`Strip::regions`] is painted, and none outside them.
     pub fn draw(&mut self, canvas: &mut Canvas<'_>) {
         let places = self.places();
         let colors = Colors::of(&self.theme);
-        canvas.fill(0, 0, self.width, self.metrics.height, colors.bar);
+        for region in places.regions().into_iter().flatten() {
+            let Rect {
+                left,
+                top,
+                width,
+                height,
+            } = region;
+            canvas.fill(left, top, width, height, colors.bar);
+        }
+        self.draw_title(canvas, &places);
         for index in 0..self.tabs.len() {
             self.draw_tab(canvas, &places, &colors, index);
         }
@@ -389,7 +451,8 @@ impl Strip {
             tabs: self.tabs.len(),
             close_buttons: self.close_buttons,
         };
-        Places::new(self.metrics, self.width, contents)
+        let size = (self.width, self.height);
+        Places::in_window(self.position, self.metrics, size, contents)
     }
 
     /// The look of `button` if it is the one the pointer has hold of.
@@ -405,19 +468,47 @@ impl Strip {
         on(Button::Tab(index)) || on(Button::TabClose(index))
     }
 
-    /// How far down the strip its text starts, which is in the middle of
-    /// it. `None` for text taller than the strip, which would be painted
-    /// below it.
-    fn text_top(&self) -> Option<i32> {
+    /// How far down a bar of `height` pixels its text starts, which is in
+    /// the middle of it. `None` for text taller than the bar, which would
+    /// be painted below it.
+    fn text_top(&self, height: u32) -> Option<i32> {
         let (_, cell_height) = self.text.cell_size();
-        let space = self.metrics.height.checked_sub(cell_height)?;
+        let space = height.checked_sub(cell_height)?;
         Some((space / 2) as i32)
     }
 
+    /// Draws the title of the window in the slim bar along the top, if the
+    /// strip has one and there is room for any of the title.
+    fn draw_title(&mut self, canvas: &mut Canvas<'_>, places: &Places) {
+        let Some(room) = places.title() else {
+            return;
+        };
+        let Some(top) = self.text_top(room.height) else {
+            return;
+        };
+        let (cell_width, _) = self.text.cell_size();
+        let cols = (room.width / cell_width).min(u16::MAX.into()) as u16;
+        if cols == 0 {
+            return;
+        }
+        let (fg, bg) = (color(self.theme.strip_text), color(self.theme.strip));
+        let cells = self.line.start(&self.window_title, cols);
+        self.cells.clear();
+        self.cells
+            .extend(cells.iter().map(|cell| Cell { fg, bg, ..*cell }));
+        let top = room.top.saturating_add(top);
+        self.text.draw_cells(canvas, room.left, top, &self.cells);
+    }
+
     /// Draws the tab at `index`: what lies behind it, the line along the
-    /// top of the active one, the bars of its progress, colour and
+    /// edge of the active one, the bars of its progress, colour and
     /// activity, its number and title, and its button to close it where the
-    /// pointer is. A tab with no width is not drawn.
+    /// pointer is. A tab with no room is not drawn.
+    ///
+    /// The line of the active tab is along its top where the tabs are in a
+    /// bar, and along the edge that is toward the terminal where they are
+    /// in a list. The bar of the colour of a tab is along its bottom in a
+    /// bar and along the outer edge in a list.
     fn draw_tab(
         &mut self,
         canvas: &mut Canvas<'_>,
@@ -425,27 +516,49 @@ impl Strip {
         colors: &Colors,
         index: usize,
     ) {
-        let Some((left, width)) = places
-            .span(Button::Tab(index))
-            .filter(|&(_, width)| width > 0)
+        let Some(tab) = places
+            .rect(Button::Tab(index))
+            .filter(|tab| tab.width > 0 && tab.height > 0)
         else {
             return;
         };
+        let Rect {
+            left,
+            top: above,
+            width,
+            height,
+        } = tab;
         let metrics = self.metrics;
         let active = index == self.active;
+        let position = places.position();
         let shown = &self.tabs[index];
         let (behind, ink) = if active {
             (colors.tinted(shown.color), colors.text)
         } else {
             (colors.bar, colors.dimmed_text)
         };
-        // Where a bar of `thick` pixels is that lies `above` pixels above
-        // the bottom edge of the strip.
-        let bar_top = |thick: u32, above: u32| metrics.height.saturating_sub(thick + above) as i32;
+        // Where a bar of `thick` pixels is that lies `up` pixels above the
+        // bottom edge of the tab.
+        let bar_top =
+            |thick: u32, up: u32| above.saturating_add_unsigned(height.saturating_sub(thick + up));
+        // Where a bar of `thick` pixels is that is along the right edge of
+        // the tab.
+        let right_edge = |thick: u32| left.saturating_add_unsigned(width.saturating_sub(thick));
 
         if active {
-            canvas.fill(left, 0, width, metrics.height, behind);
-            canvas.fill(left, 0, width, metrics.marker, colors.indicator);
+            canvas.fill(left, above, width, height, behind);
+            match position {
+                Position::Top | Position::Bottom => {
+                    canvas.fill(left, above, width, metrics.marker, colors.indicator);
+                }
+                Position::Left => {
+                    let edge = right_edge(metrics.marker);
+                    canvas.fill(edge, above, metrics.marker, height, colors.indicator);
+                }
+                Position::Right => {
+                    canvas.fill(left, above, metrics.marker, height, colors.indicator);
+                }
+            }
         }
         if let Some(progress) = shown.progress {
             let part = match progress {
@@ -453,11 +566,17 @@ impl Strip {
                 Progress::Indeterminate => INDETERMINATE,
             };
             let reach = (u64::from(width) * part / 100) as u32;
-            canvas.fill(left, 0, reach, metrics.progress, colors.progress);
+            canvas.fill(left, above, reach, metrics.progress, colors.progress);
         }
         if let Some(color) = shown.color {
-            let top = bar_top(metrics.color_bar, 0);
-            canvas.fill(left, top, width, metrics.color_bar, color);
+            let thick = metrics.color_bar;
+            match position {
+                Position::Top | Position::Bottom => {
+                    canvas.fill(left, bar_top(thick, 0), width, thick, color);
+                }
+                Position::Left => canvas.fill(left, above, thick, height, color),
+                Position::Right => canvas.fill(right_edge(thick), above, thick, height, color),
+            }
         }
         // The tab that is shown has been looked at.
         if shown.activity && !active {
@@ -468,7 +587,8 @@ impl Strip {
             canvas.fill(from, top, across, metrics.activity, colors.activity);
         }
 
-        if let Some(top) = self.text_top() {
+        if let Some(down) = self.text_top(height) {
+            let top = above.saturating_add(down);
             // The title is cut off where its tab ends, or where its button
             // to close it starts.
             let end = places.title_end(index).unwrap_or(left);
@@ -519,21 +639,22 @@ impl Strip {
         index: usize,
         (behind, ink): (Rgb, Rgb),
     ) {
-        let Some((left, side)) = places.span(Button::TabClose(index)) else {
+        let Some(button) = places.rect(Button::TabClose(index)) else {
             return;
         };
         let metrics = self.metrics;
-        let top = metrics.close_top as i32;
         let look = self.look_of(Button::TabClose(index));
         if look.is_some() {
             // Darker than what lies behind it, which is the tab.
-            canvas.fill(left, top, side, side, darker(behind, look));
+            let Rect {
+                left,
+                top,
+                width,
+                height,
+            } = button;
+            canvas.fill(left, top, width, height, darker(behind, look));
         }
-        let inset = |length: u32| (length.saturating_sub(metrics.icon_size) / 2) as i32;
-        let (x, y) = (
-            left.saturating_add(inset(side)),
-            top.saturating_add(inset(side)),
-        );
+        let (x, y) = centred(button, metrics.icon_size);
         icons::draw(
             canvas,
             Icon::Close,
@@ -557,15 +678,14 @@ impl Strip {
         ];
         for (button, icon) in buttons {
             // Left out where there is no room.
-            let Some((left, width)) = places.span(button) else {
+            let Some(rect) = places.rect(button) else {
                 continue;
             };
             let behind = darker(colors.bar, self.look_of(button));
             if behind != colors.bar {
-                canvas.fill(left, 0, width, metrics.height, behind);
+                canvas.fill(rect.left, rect.top, rect.width, rect.height, behind);
             }
-            let inset = |length: u32| (length.saturating_sub(metrics.bar_icon) / 2) as i32;
-            let (x, y) = (left.saturating_add(inset(width)), inset(metrics.height));
+            let (x, y) = centred(rect, metrics.bar_icon);
             let (size, stroke) = (metrics.bar_icon, metrics.bar_stroke);
             icons::draw(canvas, icon, x, y, size, stroke, colors.icon);
         }
@@ -585,16 +705,14 @@ impl Strip {
             (Button::Close, Icon::Close),
         ];
         for (button, icon) in buttons {
-            let Some((left, width)) = places.span(button) else {
+            let Some(rect) = places.rect(button) else {
                 continue;
             };
             let (behind, ink) = self.window_button_colors(button);
             if behind != self.theme.strip {
-                canvas.fill(left, 0, width, metrics.height, behind);
+                canvas.fill(rect.left, rect.top, rect.width, rect.height, behind);
             }
-            // In the middle of the button, on whole pixels.
-            let inset = |length: u32| (length.saturating_sub(metrics.icon_size) / 2) as i32;
-            let (x, y) = (left.saturating_add(inset(width)), inset(metrics.height));
+            let (x, y) = centred(rect, metrics.icon_size);
             icons::draw(canvas, icon, x, y, metrics.icon_size, metrics.stroke, ink);
         }
     }
@@ -615,6 +733,16 @@ impl Strip {
             (_, Some(Look::Pressed)) => (ground.mix(ink, PRESSED_AMOUNT), ink),
         }
     }
+}
+
+/// Where the top-left corner is of a square of `side` pixels in the middle
+/// of `rect`, on whole pixels.
+fn centred(rect: Rect, side: u32) -> (i32, i32) {
+    let inset = |length: u32| (length.saturating_sub(side) / 2) as i32;
+    (
+        rect.left.saturating_add(inset(rect.width)),
+        rect.top.saturating_add(inset(rect.height)),
+    )
 }
 
 /// `rgb` as the colour of a cell.

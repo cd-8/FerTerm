@@ -923,6 +923,8 @@ impl Ui {
         if changes.window {
             self.view.set_options(setup.window_options());
             self.hide_on_focus_loss = setup.hide_on_focus_loss();
+            // The tab bar may have moved, and the grid with it.
+            self.fit_panes();
         }
         if changes.hotkey {
             // The old one goes first, since the new one may be the same key

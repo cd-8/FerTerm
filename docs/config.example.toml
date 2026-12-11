@@ -402,6 +402,19 @@ show_index = true
 # closes it: true or false. The tab can be closed by the middle button and
 # by close_tab all the same.
 close_button = true
+# Which edge of the window the tab bar is along: one of "top", "bottom",
+# "left" or "right". With "top" the tabs, the buttons that open a tab and
+# list the profiles, the one for the settings and the window buttons are in
+# one bar along the top. With the others the window buttons are in a slim
+# bar along the top that moves the window when it is dragged and shows the
+# title of the window, and the tabs are in a bar along the bottom, or in a
+# list of tabs 200 pixels wide down the left or the right side, with the
+# buttons that open a tab and list the profiles and the one for the settings
+# at the bottom of it. Tabs are clicked, dragged to put them in another
+# order, renamed with a double click, closed with the middle button and
+# given a menu with the right one in each place. A change is applied as soon
+# as the file is saved.
+position = "top"
 
 # What the mouse does in the panes, which is all the mouse does there that a
 # program does not ask for itself: a program that has asked to be told of the

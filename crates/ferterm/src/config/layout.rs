@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use super::profile::{OnExit, PROFILE};
 use super::schemes::Scheme;
 use super::settings::{
-    BellMode, Colors, CursorStyle, Dock, Font, Rgb, RightClick, Settings, Window,
+    BellMode, Colors, CursorStyle, Dock, Font, Rgb, RightClick, Settings, TabPosition, Window,
 };
 use crate::command::Mode;
 
@@ -300,6 +300,12 @@ const TABS: Keys = &[
         "close_button",
         Takes::Flag(|settings, shown| settings.tabs.close_button = shown),
     ),
+    (
+        "position",
+        Takes::Choice(&TabPosition::NAMES, |settings, choice| {
+            settings.tabs.position = TabPosition::ALL[choice];
+        }),
+    ),
 ];
 
 const MOUSE: Keys = &[
@@ -491,6 +497,7 @@ pub(super) mod tests {
                 "tabs",
                 "tabs.show_index",
                 "tabs.close_button",
+                "tabs.position",
                 "mouse",
                 "mouse.copy_on_select",
                 "mouse.right_click",
@@ -749,6 +756,24 @@ pub(super) mod tests {
         for (index, word) in words.iter().enumerate() {
             set(&mut settings, index);
             assert_eq!(settings.cursor.shape, CursorStyle::SHAPES[index], "{word}");
+        }
+    }
+
+    #[test]
+    fn every_tab_position_is_set_by_its_own_name() {
+        let all = every_key(ROOT);
+        let (_, takes) = all
+            .iter()
+            .find(|(path, _)| path.join(".") == "tabs.position")
+            .unwrap();
+        let Takes::Choice(words, set) = takes else {
+            panic!("`tabs.position` is not a choice");
+        };
+        assert_eq!(*words, TabPosition::NAMES);
+        let mut settings = Settings::default();
+        for (index, word) in words.iter().enumerate() {
+            set(&mut settings, index);
+            assert_eq!(settings.tabs.position, TabPosition::ALL[index], "{word}");
         }
     }
 

@@ -70,7 +70,7 @@ pub use path::state_dir;
 pub use schemes::Scheme;
 pub use settings::{
     Bell, BellMode, Binding, Colors, CursorStyle, Dock, Font, Mouse, Paste, Resolved, Rgb,
-    RightClick, Settings, Shell, Tabs,
+    RightClick, Settings, Shell, TabPosition, Tabs,
 };
 pub use warning::Warning;
 

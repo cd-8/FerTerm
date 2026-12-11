@@ -220,7 +220,7 @@ impl Default for Shell {
     }
 }
 
-/// What the tabs along the top of the window show.
+/// What the tabs of the window show, and where they are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tabs {
     /// Whether each tab shows its number, which is where it stands among
@@ -229,6 +229,8 @@ pub struct Tabs {
     pub show_index: bool,
     /// Whether the tab under the pointer shows a button to close it.
     pub close_button: bool,
+    /// Which edge of the window the tab bar is along.
+    pub position: TabPosition,
 }
 
 impl Default for Tabs {
@@ -236,6 +238,7 @@ impl Default for Tabs {
         Tabs {
             show_index: true,
             close_button: true,
+            position: TabPosition::default(),
         }
     }
 }
@@ -261,6 +264,36 @@ impl Default for Bell {
             flash_taskbar: true,
         }
     }
+}
+
+/// The edge of the window that its tab bar is along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabPosition {
+    /// Along the top, where the window buttons are too.
+    #[default]
+    Top,
+    /// Along the bottom, below the terminal, with a slim title bar along
+    /// the top for the window buttons.
+    Bottom,
+    /// A list of tabs down the left side, with a slim title bar along the
+    /// top.
+    Left,
+    /// A list of tabs down the right side, with a slim title bar along the
+    /// top.
+    Right,
+}
+
+impl TabPosition {
+    /// Every choice, in the order of [`TabPosition::NAMES`].
+    pub const ALL: [TabPosition; 4] = [
+        TabPosition::Top,
+        TabPosition::Bottom,
+        TabPosition::Left,
+        TabPosition::Right,
+    ];
+
+    /// What each choice is called in the config file.
+    pub const NAMES: [&'static str; 4] = ["top", "bottom", "left", "right"];
 }
 
 /// What the mouse does in the panes, as Tabby does it on Windows unless the
@@ -697,6 +730,15 @@ mod tests {
         assert_eq!(mouse.right_click, RightClick::Clipboard);
         assert!(!mouse.middle_click_paste);
         assert_eq!(mouse.word_separators, " ()[]{}'\"");
+    }
+
+    #[test]
+    fn the_tab_bar_is_along_the_top_unless_it_is_told_otherwise() {
+        assert_eq!(Settings::default().tabs.position, TabPosition::Top);
+        let names: HashSet<&str> = TabPosition::NAMES.into_iter().collect();
+        assert_eq!(names.len(), TabPosition::ALL.len());
+        assert_eq!(TabPosition::NAMES[0], "top");
+        assert_eq!(TabPosition::ALL[0], TabPosition::default());
     }
 
     #[test]

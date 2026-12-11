@@ -4,7 +4,8 @@ use ferterm_core::Size;
 
 use super::super::area::Area;
 use super::super::pane::PaneId;
-use super::super::strip::{Metrics, Part};
+pub use super::super::strip::Rect;
+use super::super::strip::{Insets, Metrics, Part, Position};
 
 /// The space left blank around the grid on a display at 100% scale, in
 /// pixels, so that text touches neither the edges of the window nor the
@@ -45,30 +46,20 @@ pub enum Edge {
 pub enum Target {
     /// An edge of the window, to resize it by.
     Edge(Edge),
-    /// A part of the strip along the top.
+    /// A part of the strip, wherever its tab bar is.
     Strip(Part),
     /// A pane: its cells, and the space around the grid where they are the
     /// nearest cells.
     Pane(PaneId),
-    /// What is left below the strip, which is no pane's: the cells of a
+    /// What is left beside the strip, which is no pane's: the cells of a
     /// line between panes, and all of it where no pane is shown.
     Between,
 }
 
-/// A rectangle of pixels of the window: `width` by `height` of them, the
-/// top-left one at (left, top).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub left: i32,
-    pub top: i32,
-    pub width: u32,
-    pub height: u32,
-}
-
 /// Where everything is in a window of one size, at one display scale, with
-/// cells of one size: the strip along the top, then the grid of cells with
-/// blank space around it. All of it is in pixels from the top-left corner of
-/// the window.
+/// cells of one size: the strip along the top and wherever else its tab bar
+/// is, then the grid of cells with blank space around it. All of it is in
+/// pixels from the top-left corner of the window.
 ///
 /// This is the one place that says where the grid starts and how many cells
 /// fit, so whatever paints cells or tells a place apart asks here.
@@ -77,13 +68,17 @@ pub struct Layout {
     width: u32,
     height: u32,
     strip: Metrics,
+    /// How much of the window the strip takes at each edge.
+    insets: Insets,
     cell_width: u32,
     cell_height: u32,
-    /// The blank space left of the grid and, at least, right of it.
+    /// The blank space left of the grid and, at least, right of it, which
+    /// is beside what the strip takes at the sides.
     pad_sides: u32,
-    /// The blank space between the strip and the grid.
+    /// The blank space between what the strip takes at the top and the grid.
     pad_top: u32,
-    /// The least blank space below the grid.
+    /// The least blank space below the grid, above what the strip takes at
+    /// the bottom.
     pad_bottom: u32,
     edge_reach: u32,
     corner_reach: u32,
@@ -93,14 +88,16 @@ pub struct Layout {
 
 impl Layout {
     /// The layout of a window of `width` by `height` pixels on a display of
-    /// the given scale, where 1.0 is 100%, with the strip `strip` describes
-    /// and cells of `cell` pixels, as (width, height).
+    /// the given scale, where 1.0 is 100%, with the strip `strip` describes,
+    /// its tab bar along the top, and cells of `cell` pixels, as (width,
+    /// height). [`Layout::along`] puts the tab bar elsewhere.
     pub fn new(width: u32, height: u32, scale: f64, strip: Metrics, cell: (u32, u32)) -> Layout {
         let pixels = |length: f64| (length * scale).round() as u32;
         Layout {
             width,
             height,
             strip,
+            insets: strip.insets(Position::Top),
             // A cell of no size could not be counted.
             cell_width: cell.0.max(1),
             cell_height: cell.1.max(1),
@@ -113,10 +110,36 @@ impl Layout {
         }
     }
 
-    /// How tall the strip is. It starts at the top of the window and is as
-    /// wide.
+    /// The same layout with the tab bar along the edge `position`.
+    pub fn along(self, position: Position) -> Layout {
+        Layout {
+            insets: self.strip.insets(position),
+            ..self
+        }
+    }
+
+    /// How tall the strip is where the tab bar is along the top: the strip
+    /// starts at the top of the window and is as wide.
+    #[cfg(test)]
     pub fn strip_height(&self) -> u32 {
-        self.strip.height
+        self.insets.top
+    }
+
+    /// The pixels that are not the strip's: the grid of cells, and the blank
+    /// space around it.
+    pub fn body(&self) -> Rect {
+        let Insets {
+            top,
+            bottom,
+            left,
+            right,
+        } = self.insets;
+        Rect {
+            left: to_place(left),
+            top: to_place(top),
+            width: self.width.saturating_sub(left + right),
+            height: self.height.saturating_sub(top + bottom),
+        }
     }
 
     /// How many whole cells fit in the window: the size the terminal shown
@@ -124,24 +147,24 @@ impl Layout {
     /// fits.
     pub fn grid_size(&self) -> Size {
         let fit = |pixels: u32, cell: u32| (pixels / cell).clamp(1, u32::from(u16::MAX)) as u16;
-        let across = self.width.saturating_sub(2 * self.pad_sides);
-        let around = self.above_grid() + self.pad_bottom;
-        let down = self.height.saturating_sub(around);
+        let beside = self.grid_left() + self.pad_sides + self.insets.right;
+        let across = self.width.saturating_sub(beside);
+        let down = self.height.saturating_sub(self.around_grid());
         Size::new(fit(across, self.cell_width), fit(down, self.cell_height))
     }
 
     /// The width and height in pixels of the smallest window that holds
     /// `grid` cells.
     pub fn size_for(&self, grid: Size) -> (u32, u32) {
-        let around = self.above_grid() + self.pad_bottom;
-        let width = span(grid.cols, self.cell_width).saturating_add(2 * self.pad_sides);
-        let height = span(grid.rows, self.cell_height).saturating_add(around);
+        let beside = self.grid_left() + self.pad_sides + self.insets.right;
+        let width = span(grid.cols, self.cell_width).saturating_add(beside);
+        let height = span(grid.rows, self.cell_height).saturating_add(self.around_grid());
         (width, height)
     }
 
     /// Where the left edge of column `col` of the grid is.
     pub fn col_left(&self, col: u16) -> i32 {
-        offset(self.pad_sides, col, self.cell_width)
+        offset(self.grid_left(), col, self.cell_width)
     }
 
     /// Where the top edge of row `row` of the grid is.
@@ -198,7 +221,7 @@ impl Layout {
             index as i32
         };
         (
-            along(x, self.pad_sides, self.cell_width),
+            along(x, self.grid_left(), self.cell_width),
             along(y, self.above_grid(), self.cell_height),
         )
     }
@@ -416,7 +439,7 @@ impl Layout {
             let index = pixel.saturating_sub(origin) / cell;
             index.min(u32::from(cells.saturating_sub(1))) as u16
         };
-        let col = along(x, self.pad_sides, self.cell_width, grid.cols);
+        let col = along(x, self.grid_left(), self.cell_width, grid.cols);
         let row = along(y, self.above_grid(), self.cell_height, grid.rows);
         (col, row)
     }
@@ -453,26 +476,43 @@ impl Layout {
         Some(edge)
     }
 
+    /// How far from the left of the window the grid starts.
+    fn grid_left(&self) -> u32 {
+        self.insets.left + self.pad_sides
+    }
+
     /// How far down the window the grid starts.
     fn above_grid(&self) -> u32 {
-        self.strip.height + self.pad_top
+        self.insets.top + self.pad_top
+    }
+
+    /// How much of the height of the window is not for the cells: what is
+    /// above the grid and the least that is below it.
+    fn around_grid(&self) -> u32 {
+        self.above_grid() + self.pad_bottom + self.insets.bottom
     }
 
     /// The two ways across the grid: along its columns, and down its rows.
     fn axes(&self) -> (Axis, Axis) {
         let grid = self.grid_size();
         let cols = Axis {
-            origin: self.pad_sides,
+            origin: self.grid_left(),
             cell: self.cell_width,
             cells: grid.cols,
-            ends: (0, self.width),
+            ends: (
+                self.insets.left,
+                self.width.saturating_sub(self.insets.right),
+            ),
             thick: self.line.min(self.cell_width),
         };
         let rows = Axis {
             origin: self.above_grid(),
             cell: self.cell_height,
             cells: grid.rows,
-            ends: (self.strip.height, self.height),
+            ends: (
+                self.insets.top,
+                self.height.saturating_sub(self.insets.bottom),
+            ),
             thick: self.line.min(self.cell_height),
         };
         (cols, rows)
@@ -595,6 +635,9 @@ fn offset(origin: u32, index: u16, cell: u32) -> i32 {
 fn span(cells: u16, cell: u32) -> u32 {
     u32::from(cells).saturating_mul(cell)
 }
+
+#[cfg(test)]
+mod positions;
 
 #[cfg(test)]
 mod tests {
