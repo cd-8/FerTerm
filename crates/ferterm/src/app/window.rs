@@ -47,7 +47,8 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::window::{
-    CursorIcon, Fullscreen, ResizeDirection, Window, WindowAttributes, WindowLevel,
+    CursorIcon, Fullscreen, ResizeDirection, UserAttentionType, Window, WindowAttributes,
+    WindowLevel,
 };
 
 use self::exposure::Exposure;
@@ -341,6 +342,15 @@ impl View {
         };
         window.set_fullscreen(fullscreen);
         self.keep_opacity();
+    }
+
+    /// Has the button of the window in the taskbar flash until the window has
+    /// the keyboard, without bringing the window to the front or taking the
+    /// keyboard from the program that has it. Nothing happens if the window
+    /// has the keyboard already.
+    pub fn request_attention(&self) {
+        self.window()
+            .request_user_attention(Some(UserAttentionType::Informational));
     }
 
     /// How many cells of text fit in the window: the grid its panes share.

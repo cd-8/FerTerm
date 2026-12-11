@@ -27,6 +27,10 @@ pub enum WindowRequest {
     /// is none: where the file is, and what an editor is, are not the
     /// session's to know.
     OpenSettings,
+    /// Draw the attention of the user to the window without bringing it to
+    /// the front: its button in the taskbar flashes until the window has the
+    /// keyboard.
+    Attention,
 }
 
 impl Session {

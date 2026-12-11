@@ -87,6 +87,54 @@ opacity = 1.0
 # keeps: a whole number from 0 to 100000. With 0 none are kept.
 lines = 10000
 
+[bell]
+# What happens in a pane when a program in it rings the bell (the BEL
+# character, which a shell sends when a completion has nothing to offer and
+# a program sends to say it wants you): one of "off", "visual" or "audible".
+# With "off" nothing happens in the pane. With "visual" the pane flashes
+# once, its background brightened for a moment. With "audible" the system's
+# default sound is played. However often a pane rings, it is told at most
+# five times a second.
+#
+# Whatever this says, a bell in a tab that is not shown puts the same mark on
+# that tab that any other output does, and flash_taskbar applies.
+mode = "off"
+# Whether the button of the window in the taskbar flashes when a bell comes
+# while the window does not have the keyboard, and when a tab that
+# toggle_notify_on_activity or toggle_notify_when_done is on for has
+# something to tell: true or false. It flashes until the window is in front.
+flash_taskbar = true
+
+[cursor]
+# The shape of the cursor of a shell: one of "block", "beam" or "underline".
+# A beam is a thin bar at the left edge of the cell. The cursor of a window
+# that does not have the keyboard, and of a pane that the keyboard is not
+# in, is always the outline of a block. A program that asks for a shape of
+# its own, as editors do, has it until it asks for the default again; it
+# then asks for what the shell had, and so it is the one set here. A request
+# for a blinking block, which is what a terminal has to begin with, cannot
+# be told from no request, so it gets the shape and the blink set here too.
+shape = "block"
+# Whether the cursor blinks, about twice a second, while the window has the
+# keyboard: true or false. It blinks for ten seconds after the last key
+# press or output, and then stays shown, and starts again with the next one,
+# so that an idle window costs nothing. A program that asks for a cursor
+# that blinks, or one that does not, has what it asks for.
+blink = true
+
+[paste]
+# Whether a paste of more than one line asks first: true or false. It asks
+# with a line at the bottom of the pane, "Paste 3 lines? Enter to paste, Esc
+# to cancel", and only where the program in the pane has not turned on
+# bracketed paste: such a program is told that the text is a paste and takes
+# it as one, but a shell that has not would run each line as a command.
+warn_on_multiline = true
+# Whether the blanks and line breaks at the end of what is pasted are left
+# off: true or false. A command that was copied with its line break at the
+# end then waits for Enter instead of running by itself. What is left of
+# the text is counted for warn_on_multiline.
+trim_trailing_whitespace = true
+
 [shell]
 # The program that runs in every pane: a string, either a path or a file
 # name to look for on the PATH. Empty means the platform's usual shell: on
@@ -522,6 +570,7 @@ scheme = "Tabby Default"
 #   toggle_last_tab close_other_tabs
 #   close_tabs_to_the_right close_tabs_to_the_left tab_menu
 #   choose_profile duplicate_tab restart_pane
+#   toggle_notify_on_activity toggle_notify_when_done
 #   increase_font_size decrease_font_size reset_font_size
 #   toggle_always_on_top toggle_fullscreen new_window
 #   command_palette choose_color_scheme open_settings
@@ -686,6 +735,34 @@ scheme = "Tabby Default"
 # again by Enter, or by any key for a profile that is a connection or a
 # port, as it says. A Telnet connection is made again, and a serial port is
 # opened again, in the same pane.
+#
+# toggle_notify_on_activity turns on or off, for the tab on show, being told
+# when something is printed in it while nobody is looking: the tab is not on
+# show, or the window does not have the keyboard. The tab is then marked as
+# it is by any output, and the button of the window in the taskbar flashes
+# (unless flash_taskbar under [bell] is off) until the window is in front.
+# Only the first output is told; the next is not until the tab has been
+# looked at, so a build that prints for an hour is one message. It is a
+# setting of the tab, off in a new tab, which its menu shows: the tab_menu
+# lists it as "Notify on activity", with a box that is ticked while it is
+# on. It has no keys: the palette and that menu have it. FerTerm shows no
+# message of the system's (a "toast") for it: that is a part of the system
+# that a program as small as this one does not take on, and a flashing
+# button and a marked tab say as much.
+#
+# toggle_notify_when_done is the same for a tab whose output has stopped: it
+# tells when the tab has printed something that nobody saw and has then been
+# quiet for 5 seconds, which is how a command that takes a while looks from
+# outside. A tab that is looked at before that has nothing to tell. It is
+# listed in the tab_menu as "Notify when done", and has no keys either.
+#
+# paste sends the text on the clipboard to the shell of the pane the
+# keyboard is in, and to the other panes of a tab that broadcasts. It is on
+# ctrl+shift+v and shift+insert in insert mode and on p in normal mode,
+# which goes on to insert mode. What is done to the text first is set under
+# [paste] above: the blanks and line breaks at its end are left off, and a
+# text of more than one line is asked about, with a line over the pane,
+# unless the program in the pane has turned on bracketed paste.
 #
 # close_pane closes the pane the keyboard is in and ends its shell. It is
 # on ctrl+shift+w in every mode. A tab goes with its last pane, and the

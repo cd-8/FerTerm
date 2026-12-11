@@ -890,7 +890,8 @@ fn an_outline_cursor_on_a_wide_character_is_two_cells_wide() {
     assert!(screen.is_untouched_outside(pair));
 }
 
-const HIGHLIGHTS: [HighlightKind; 8] = [
+const HIGHLIGHTS: [HighlightKind; 9] = [
+    HighlightKind::Flash,
     HighlightKind::Selection,
     HighlightKind::Match,
     HighlightKind::CurrentMatch,
@@ -908,7 +909,8 @@ fn every_highlight_is_stronger_than_the_one_before_it() {
     assert!(HIGHLIGHTS.is_sorted_by(|weaker, stronger| weaker < stronger));
     assert_eq!(HIGHLIGHTS.last(), Some(&HighlightKind::Chosen));
     let listed = |kind| match kind {
-        HighlightKind::Selection
+        HighlightKind::Flash
+        | HighlightKind::Selection
         | HighlightKind::Match
         | HighlightKind::CurrentMatch
         | HighlightKind::Hinted
@@ -950,6 +952,40 @@ fn selected_text_keeps_its_colour_on_a_tinted_background() {
     assert!(is_mostly(&colors, tinted), "the background is not tinted");
     assert!(colors.contains(&RED), "the text lost its colour");
     assert!(screen.is_untouched_outside(cell));
+}
+
+#[test]
+fn a_flash_moves_the_background_toward_the_text_and_keeps_the_text_as_it_is() {
+    let Some(mut renderer) = large_renderer() else {
+        return;
+    };
+    let cell = cells_at(&renderer, 1, 1, 1);
+    let flashed = BLUE.mix(renderer.theme().foreground, FLASH_AMOUNT);
+    assert_ne!(flashed, BLUE);
+
+    let cells = [colored('M', RED, BLUE)];
+    let screen = highlighted(&mut renderer, &cells, HighlightKind::Flash);
+    let colors = screen.colors(cell);
+    assert!(is_mostly(&colors, flashed), "the background is not moved");
+    assert!(colors.contains(&RED), "the text lost its colour");
+    assert!(screen.is_untouched_outside(cell));
+
+    // It shows on the background of a theme of any brightness: dark text
+    // on a light one is moved toward the dark text.
+    let light = Theme {
+        background: Rgb(250, 250, 250),
+        foreground: Rgb(20, 20, 20),
+        ..renderer.theme().clone()
+    };
+    let Some(fonts) = system_fonts() else {
+        return;
+    };
+    let mut renderer = Renderer::new(fonts, 48.0, light.clone()).unwrap();
+    let screen = highlighted(&mut renderer, &[Cell::default()], HighlightKind::Flash);
+    let colors = screen.colors(cell);
+    let moved = light.background.mix(light.foreground, FLASH_AMOUNT);
+    assert!(is_mostly(&colors, moved));
+    assert!(moved.contrast(light.foreground) < light.background.contrast(light.foreground));
 }
 
 #[test]

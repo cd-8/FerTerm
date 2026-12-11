@@ -394,6 +394,13 @@ impl Terminal {
         input::encode_paste(text, self.emulator.bracketed_paste())
     }
 
+    /// Whether the child asked for pasted text to be wrapped in markers
+    /// (`encode_paste` does so), which tells it a paste from typing. A child
+    /// that has not would take each line of a paste as a command typed.
+    pub fn bracketed_paste(&self) -> bool {
+        self.emulator.bracketed_paste()
+    }
+
     /// The bytes that tell the child of a mouse event. Empty when the child
     /// did not ask to be told of an event of this kind (see `mouse_reporting`,
     /// and `Off` asks for none), when the cell cannot be written in the form

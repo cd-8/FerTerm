@@ -12,8 +12,8 @@ use super::super::pane::PaneId;
 use super::layout::{Layout, Rect};
 use super::marks::{Mark, Marks};
 use super::painted::Painted;
-use super::{Overlay, PaneView};
-use crate::render::{Canvas, Renderer, Rgb, Theme};
+use super::{CursorLook, Overlay, PaneView};
+use crate::render::{Canvas, HighlightKind, Renderer, Rgb, Theme};
 
 /// What a draw paints with, which is the same for every pane of it: the
 /// pixels, where the cells are in them, what turns cells into pixels, and
@@ -96,6 +96,10 @@ pub struct Shown {
     zoomed: bool,
     /// The colours it was drawn in, if they were not the window's.
     theme: Option<Theme>,
+    /// How its cursor was drawn besides what its terminal said, and whether
+    /// it was flashed, as `PaneView::cursor` and `PaneView::flash` say.
+    look: CursorLook,
+    flash: bool,
     /// The overlay that was drawn over it.
     overlay: Overlay,
     /// The cursor the pixels show on its terminal's rows, if they show one:
@@ -118,6 +122,8 @@ impl Shown {
             broadcast: false,
             zoomed: false,
             theme: None,
+            look: CursorLook::default(),
+            flash: false,
             overlay: Overlay::default(),
             cursor: None,
             marks: Marks::default(),
@@ -142,6 +148,8 @@ impl Shown {
             || view.broadcast != self.broadcast
             || view.zoomed != self.zoomed
             || view.theme != self.theme.as_ref()
+            || view.cursor != self.look
+            || view.flash != self.flash
             || *view.overlay != self.overlay
     }
 
@@ -205,9 +213,10 @@ impl Shown {
             area,
             cols: area.cols.min(size.cols),
             rows: area.rows.min(size.rows),
-            all: moved || recoloured || size != self.size,
+            // A flash is on every cell, so all rows change with it.
+            all: moved || recoloured || size != self.size || view.flash != self.flash,
         };
-        let cursor = cursor_to_draw(terminal, view.overlay);
+        let cursor = cursor_to_draw(terminal, view.overlay, view.cursor);
         self.find_dirty_rows(&damage, view, cursor, extent, painter.scratch);
 
         let Painter {
@@ -244,7 +253,8 @@ impl Shown {
                 // From here on a patch is a cell of the row like any other.
                 let cells = view.overlay.patches.over(row, cells, &mut scratch.patched);
                 let (marks, row_marks) = (self.marks.row(row), &mut scratch.row_marks);
-                draw_marked(renderer, canvas, at, cells, marks, row_marks);
+                let flash = view.flash;
+                draw_marked(renderer, canvas, at, cells, (marks, flash), row_marks);
                 let cursor = cursor.filter(|cursor| cursor.row == row);
                 (cells, cursor.map(|cursor| (cursor.col, cursor.shape)))
             };
@@ -278,6 +288,8 @@ impl Shown {
         self.focused = view.focused;
         self.broadcast = view.broadcast;
         self.zoomed = view.zoomed;
+        self.look = view.cursor;
+        self.flash = view.flash;
         moved
     }
 
@@ -407,8 +419,10 @@ fn notice_row<'a>(text: &[Cell], cols: u16, cells: &'a mut Vec<Cell>) -> &'a [Ce
 
 /// The cursor to draw on the terminal's rows: the overlay's if it has one,
 /// or else the shell's if that is to be seen. Neither while there is a
-/// prompt, which has a cursor of its own.
-fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
+/// prompt, which has a cursor of its own. The shell's is drawn as `look`
+/// says: in a shape of its own, or not at all. The overlay's is always a
+/// block that is there.
+fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay, look: CursorLook) -> Option<Cursor> {
     if overlay.prompt.is_some() {
         return None;
     }
@@ -422,7 +436,14 @@ fn cursor_to_draw(terminal: &Terminal, overlay: &Overlay) -> Option<Cursor> {
         shape: CursorShape::Block,
         blinking,
     };
-    let shell = || Some(terminal.cursor()).filter(|cursor| cursor.visible);
+    let shell = || {
+        let cursor = terminal.cursor();
+        let shown = cursor.visible && !look.hidden;
+        shown.then(|| Cursor {
+            shape: look.shape.unwrap_or(cursor.shape),
+            ..cursor
+        })
+    };
     overlay.cursor.map(block).or_else(shell)
 }
 
@@ -436,13 +457,15 @@ fn fill(canvas: &mut Canvas<'_>, rect: Rect, color: Rgb) {
 /// pixels, as (x, y).
 ///
 /// A double-width character is highlighted whole, in the stronger of what
-/// its two cells are marked with. `scratch` is working memory.
+/// its two cells are marked with. With `flash`, a cell that is marked with
+/// nothing is flashed, which is the weakest of the highlights. `scratch` is
+/// working memory.
 fn draw_marked(
     renderer: &mut Renderer,
     canvas: &mut Canvas<'_>,
     at: impl Fn(u16) -> (i32, i32),
     cells: &[Cell],
-    marks: &[Mark],
+    (marks, flash): (&[Mark], bool),
     scratch: &mut Vec<Mark>,
 ) {
     // The marks as the cells show them: both halves of a character alike.
@@ -454,6 +477,11 @@ fn draw_marked(
         if cells[col].attrs.contains(Attrs::WIDE_SPACER) {
             let whole = shown[col - 1].max(shown[col]);
             shown[col - 1..=col].fill(whole);
+        }
+    }
+    if flash {
+        for mark in shown.iter_mut().filter(|mark| mark.is_none()) {
+            *mark = Some(HighlightKind::Flash);
         }
     }
 
