@@ -1244,6 +1244,12 @@ impl Session {
                 self.modal = None;
                 self.send_paste(&text);
             }
+            modal::Outcome::NewProfile
+            | modal::Outcome::EditProfile(_)
+            | modal::Outcome::SaveConnection(_)
+            | modal::Outcome::AskDeleteProfile(_)
+            | modal::Outcome::DeleteProfile(_)
+            | modal::Outcome::SaveProfile { .. } => self.modal = None,
         }
         // Whatever it was, the modal may show something else now.
         self.overlay_stale = true;

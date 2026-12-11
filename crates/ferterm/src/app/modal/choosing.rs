@@ -111,11 +111,11 @@ const UNTICKED: &str = "[ ]";
 
 /// How many cells are left blank before a row of the list, and between
 /// two of its columns.
-const INSET: u16 = 1;
-const GAP: u16 = 2;
+pub(super) const INSET: u16 = 1;
+pub(super) const GAP: u16 = 2;
 
 /// The fewest cells a column is shown in.
-const LEAST: u16 = 4;
+pub(super) const LEAST: u16 = 4;
 
 /// The widest the column of names gets, which no command's name is: the
 /// name of a file can be any length, and is cut short past this.
@@ -657,7 +657,7 @@ impl Columns {
 /// blanks if it is shorter. Every cell has `attrs`, and those of the
 /// characters numbered in `hits`, from 0 and in increasing order, are set
 /// apart as found.
-fn put(
+pub(super) fn put(
     cells: &mut Vec<Cell>,
     line: &mut Line,
     text: &str,
