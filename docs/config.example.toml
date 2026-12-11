@@ -434,9 +434,10 @@ word_separators = " ()[]{}'\""
 # Whether FerTerm opens with the tabs it was left with: true or false.
 #
 # What is remembered is the tabs in their order and the one that was shown,
-# each with the name and the colour you gave it, its panes as they were
-# divided and which of them had the focus or was zoomed. For each pane it is
-# the profile it ran, by its name, and the directory it was in; a
+# each with the name and the colour you gave it and whether it is pinned
+# (see toggle_pin_tab), its panes as they were divided and which of them had
+# the focus or was zoomed. For each pane it is the profile it ran, by its
+# name, and the directory it was in; a
 # connection that was made from the quick connect prompt is remembered by
 # what you typed to make it. The size and the place of the window, and
 # whether it was maximised, are remembered too. What was on the screen of a
@@ -839,16 +840,17 @@ scheme = "Tabby Default"
 # and "ctrl+<", which can be bound to the two in [keys.insert] and
 # [keys.normal] below; on a layout where < and > have keys of their own, the
 # keys are those written the way the notation above says.
+#
 # reopen_closed_tab opens again the tab that was closed last, in the place
-# it had in the row, and shows it. It comes back with its name and colour,
-# its panes divided as they were, the one that had the keyboard and the one
-# that was zoomed, and in each pane what ran there, in the directory it was
-# in: a profile, or a connection made from the list of choose_profile, is
-# started again. The panes are new, and what they showed is gone. The last
-# ten tabs that were closed are kept, each coming back in turn, until
-# FerTerm is closed, and a tab that went with the shell that ended is one of
-# them. It is on ctrl+shift+z in every mode, and does nothing when no tab
-# has been closed.
+# it had in the row, and shows it. It comes back with its name, its colour
+# and its pin (among the pinned tabs, if it was pinned), its panes divided as
+# they were, the one that had the keyboard and the one that was zoomed, and
+# in each pane what ran there, in the directory it was in: a profile, or a
+# connection made from the list of choose_profile, is started again. The
+# panes are new, and what they showed is gone. The last ten tabs that were
+# closed are kept, each coming back in turn, until FerTerm is closed, and a
+# tab that went with the shell that ended is one of them. It is on
+# ctrl+shift+z in every mode, and does nothing when no tab has been closed.
 #
 # toggle_notify_on_activity turns on or off, for the tab on show, being told
 # when something is printed in it while nobody is looking: the tab is not on

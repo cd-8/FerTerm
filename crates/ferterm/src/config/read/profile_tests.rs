@@ -1,7 +1,7 @@
 //! Tests of reading the profiles and the `[shell]` keys about them.
 
 use super::*;
-use crate::config::profile::{Connection, Place};
+use crate::config::profile::{Connection, LoginStep, Place};
 use crate::config::{Kind, OnExit, Profile, Serial, Shell};
 
 /// The settings of a text that must read without a warning.
@@ -726,5 +726,151 @@ fn a_warning_about_a_profile_the_app_cannot_use_names_it_and_its_line() {
     assert_eq!(
         warning.to_string(),
         "line 2: profiles: profile \"Work\": the host starts with a hyphen; the profile is ignored"
+    );
+}
+
+// --- Login scripts ---
+
+/// The text of a profile of `program` that has the `script` after it.
+fn scripted(script: &str) -> String {
+    format!("[[profiles]]\nname = \"Lab\"\nprogram = \"telnet.exe\"\n{script}\n")
+}
+
+fn step(expect: &str, send: &str, optional: bool) -> LoginStep {
+    LoginStep {
+        expect: expect.to_owned(),
+        send: send.to_owned(),
+        optional,
+    }
+}
+
+#[test]
+fn a_login_script_is_read_as_its_steps_in_the_order_written() {
+    let text = scripted(
+        r#"login_script = [
+    { expect = "Press any key", send = "\r", optional = true },
+    { expect = "login:", send = "admin\r" },
+    { expect = "", send = "ls\r", optional = false },
+]"#,
+    );
+    let found = profiles(&text);
+    assert_eq!(
+        found[0].login_script,
+        [
+            step("Press any key", "\r", true),
+            step("login:", "admin\r", false),
+            step("", "ls\r", false),
+        ]
+    );
+}
+
+#[test]
+fn a_login_script_can_be_written_as_tables_of_its_own_as_well() {
+    let text = scripted(
+        "[[profiles.login_script]]\nexpect = \"login:\"\nsend = \"me\\r\"\n\n\
+         [[profiles.login_script]]\nexpect = \"Password:\"\nsend = \"\\r\"\n",
+    );
+    // The tables of a script are those of the last profile.
+    let found = profiles(&text);
+    assert_eq!(
+        found[0].login_script,
+        [
+            step("login:", "me\r", false),
+            step("Password:", "\r", false)
+        ]
+    );
+}
+
+#[test]
+fn a_profile_without_a_login_script_has_none_and_an_empty_one_is_none_too() {
+    assert!(
+        profiles(&scripted(""))
+            .pop()
+            .unwrap()
+            .login_script
+            .is_empty()
+    );
+    let found = profiles(&scripted("login_script = []"));
+    assert!(found[0].login_script.is_empty());
+}
+
+#[test]
+fn a_step_without_expect_or_send_ignores_the_whole_script_and_says_which_is_missing() {
+    for (step, missing) in [
+        ("{ send = \"x\\r\" }", "expect"),
+        ("{ expect = \"x\" }", "send"),
+        ("{ optional = true }", "expect"),
+    ] {
+        let text = scripted(&format!(
+            "login_script = [{{ expect = \"a\", send = \"b\\r\" }}, {step}]"
+        ));
+        let (found, said) = read_profiles(&text);
+        // The profile is kept: it is the script that is not.
+        assert_eq!(found.len(), 1, "{step}");
+        assert!(found[0].login_script.is_empty(), "{step}");
+        let said = said.join("\n");
+        assert!(
+            said.contains(&format!("a step has no `{missing}`")),
+            "{said}"
+        );
+        assert!(said.contains("the whole script is ignored"), "{said}");
+    }
+}
+
+#[test]
+fn a_step_with_a_key_that_it_has_not_or_a_value_of_the_wrong_kind_ignores_the_whole_script() {
+    for step in [
+        "{ expect = \"a\", send = \"b\", wait = 5 }",
+        "{ expect = 1, send = \"b\" }",
+        "{ expect = \"a\", send = [\"b\"] }",
+        "{ expect = \"a\", send = \"b\", optional = \"yes\" }",
+        "\"login:\"",
+    ] {
+        let text = scripted(&format!("login_script = [{step}]"));
+        let (found, said) = read_profiles(&text);
+        assert_eq!(found.len(), 1, "{step}");
+        assert!(found[0].login_script.is_empty(), "{step}");
+        let said = said.join("\n");
+        assert!(
+            said.contains("the whole script is ignored"),
+            "{step}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_login_script_that_is_no_array_is_ignored_with_a_warning_and_the_profile_stays() {
+    for bad in [
+        "\"login:\"",
+        "5",
+        "{ expect = \"a\", send = \"b\" }",
+        "true",
+    ] {
+        let text = scripted(&format!("login_script = {bad}"));
+        let (found, said) = read_profiles(&text);
+        assert_eq!(found.len(), 1, "{bad}");
+        assert!(found[0].login_script.is_empty(), "{bad}");
+        assert_eq!(said.len(), 1, "{bad}: {said:?}");
+        assert!(
+            said[0].contains("login_script") && said[0].contains("an array of tables"),
+            "{bad}: {said:?}"
+        );
+    }
+}
+
+#[test]
+fn a_script_that_is_ignored_leaves_the_scripts_of_the_other_profiles_alone() {
+    let text = "[[profiles]]\nname = \"a\"\nprogram = \"x\"\n\
+                login_script = [{ expect = \"1\", send = \"2\" }]\n\n\
+                [[profiles]]\nname = \"b\"\nprogram = \"y\"\n\
+                login_script = [{ expect = \"3\" }]\n\n\
+                [[profiles]]\nname = \"c\"\nprogram = \"z\"\n\
+                login_script = [{ expect = \"5\", send = \"6\", optional = true }]\n";
+    let (found, said) = read_profiles(text);
+    let scripts: Vec<usize> = found.iter().map(|p| p.login_script.len()).collect();
+    assert_eq!(scripts, [1, 0, 1]);
+    assert!(
+        said.iter()
+            .any(|said| said.contains("a step has no `send`"))
     );
 }

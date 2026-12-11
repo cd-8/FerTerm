@@ -300,6 +300,89 @@ fn a_program_that_cannot_be_started_again_leaves_the_pane_as_it_is() {
     close(pane);
 }
 
+// Running another profile in place of the program.
+
+#[test]
+fn switching_runs_the_other_profile_in_place_and_keeps_what_the_pane_showed() {
+    let first = cmd(&["/d", "/k", "echo", "marker-first"], OnExit::Close);
+    let (mut pane, wakes) = started(&first);
+    wait_for_line(&mut pane, &wakes, "marker-first", 1);
+    let before = pane.terminal().lines();
+
+    let second = Profile {
+        name: "Second".to_owned(),
+        ..cmd(&["/d", "/k", "echo", "marker-second"], OnExit::Keep)
+    };
+    assert_eq!(pane.switch_to(&second), Ok(()));
+    assert_eq!(pane.profile(), Some(&second));
+    wait_for_line(&mut pane, &wakes, "marker-second", 1);
+    // What the first program printed is still there, above.
+    assert_eq!(times(&pane, "marker-first"), 1);
+    assert!(pane.terminal().lines().end > before.end);
+    assert!(!pane.has_ended());
+
+    // From then on it is a pane of the second: that is what it starts again,
+    // and what a pane made from it is started with.
+    assert_eq!(pane.restart(), Ok(()));
+    wait_for_line(&mut pane, &wakes, "marker-second", 2);
+    assert_eq!(times(&pane, "marker-first"), 1);
+    assert_eq!(pane.profile_here().unwrap().name, "Second");
+    close(pane);
+}
+
+#[test]
+fn switching_starts_the_other_program_in_the_folder_the_pane_is_in() {
+    let first = cmd(&["/d", "/k"], OnExit::Close);
+    let (mut pane, wakes) = started(&first);
+    let dir = std::env::temp_dir().canonicalize().unwrap();
+    let name = dir.file_name().unwrap().to_string_lossy().to_lowercase();
+    // The pane says that it is in the folder, where its profile has none.
+    pane.directory = Some(dir.clone());
+    let second = cmd(&["/d", "/k", "cd"], OnExit::Close);
+    assert_eq!(pane.switch_to(&second), Ok(()));
+    assert_eq!(pane.working_directory(), Some(dir));
+    pump_until(&mut pane, &wakes, "the directory", |pane| {
+        screen(pane).to_lowercase().contains(&name)
+    });
+    close(pane);
+}
+
+#[test]
+fn a_profile_that_cannot_be_started_leaves_the_pane_with_the_program_it_had() {
+    let first = cmd(&["/d", "/k", "echo", "marker-kept"], OnExit::Close);
+    let (mut pane, wakes) = started(&first);
+    wait_for_line(&mut pane, &wakes, "marker-kept", 1);
+    let broken = Profile {
+        name: "Broken".to_owned(),
+        ..Profile::program("ferterm-no-such-program.exe", Vec::new())
+    };
+    let why = pane.switch_to(&broken).unwrap_err();
+    assert!(why.contains("ferterm-no-such-program.exe"), "{why}");
+    assert_eq!(pane.profile(), Some(&first));
+    assert_eq!(times(&pane, "marker-kept"), 1);
+    assert!(!pane.has_ended());
+    close(pane);
+}
+
+#[test]
+fn a_pane_that_plays_a_recording_has_no_program_to_switch() {
+    let file = std::env::temp_dir().join("ferterm-switch-recording.cast");
+    std::fs::write(
+        &file,
+        format!("{}{}", super::tests::HEADER, super::tests::FOUR),
+    )
+    .unwrap();
+    let (sender, _wakes) = mpsc::channel();
+    let wake = move |id| {
+        let _ = sender.send(id);
+    };
+    let mut pane = Pane::replay(ID, &file, SIZE, SCROLLBACK, wake);
+    let why = pane.switch_to(&cmd(&[], OnExit::Close)).unwrap_err();
+    assert!(why.contains("recording"), "{why}");
+    close(pane);
+    let _ = std::fs::remove_file(&file);
+}
+
 #[test]
 fn what_a_pane_that_is_kept_says_names_the_code_in_the_way_windows_gives_it() {
     let program = Run::Program {

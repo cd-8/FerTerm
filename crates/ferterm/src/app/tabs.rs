@@ -716,7 +716,9 @@ impl Tabs {
         for (index, tab) in &gone {
             self.note_closed(*index, tab);
         }
-        gone.iter().flat_map(|(_, tab)| tab.splits.panes()).collect()
+        gone.iter()
+            .flat_map(|(_, tab)| tab.splits.panes())
+            .collect()
     }
 
     /// How many tabs are pinned, which are the first of the row, except

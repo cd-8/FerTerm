@@ -125,7 +125,12 @@ pub fn draw(
             fill(centred(cap_width), 0, cap_width, cap);
             fill(centred(body_width), cap, body_width, plate - cap);
             fill(0, plate, side, stroke);
-            fill(centred(stroke), plate + stroke, stroke, side - plate - stroke);
+            fill(
+                centred(stroke),
+                plate + stroke,
+                stroke,
+                side - plate - stroke,
+            );
         }
         Icon::Settings => cog(size, stroke, &mut fill),
     }
@@ -366,7 +371,6 @@ mod tests {
             assert_eq!(rows, mirrored, "at {size}");
         }
     }
-
 
     #[test]
     fn the_pin_is_a_cap_over_a_body_on_a_plate_with_a_needle_below() {

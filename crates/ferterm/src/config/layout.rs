@@ -722,6 +722,10 @@ pub(super) mod tests {
             "a colour written as \"#RRGGBB\""
         );
         assert_eq!(Takes::Rows(&[]).expected(), "an array of tables");
+        assert_eq!(
+            Takes::Steps(&[]).expected(),
+            "an array of tables with `expect` and `send` strings"
+        );
     }
 
     /// Each word of a choice sets the choice it names, and no other.

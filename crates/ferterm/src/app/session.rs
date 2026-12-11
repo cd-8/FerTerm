@@ -1343,6 +1343,7 @@ mod tests {
     use crate::command::Motion;
     use std::time::Instant;
 
+    mod arranging;
     mod extras;
     mod modal;
     mod mouse;

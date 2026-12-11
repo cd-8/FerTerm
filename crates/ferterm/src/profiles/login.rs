@@ -338,10 +338,7 @@ mod tests {
     fn text_that_is_cut_by_the_end_of_a_read_is_found_across_reads() {
         let (mut script, at) = begun(&[step("login:", "admin\r")]);
         let all = sends(&mut script, at, &[b"Welcome\r\nlo", b"g", b"in", b": "]);
-        assert_eq!(
-            all,
-            [said(&[]), said(&[]), said(&[]), said(&["admin\r"])]
-        );
+        assert_eq!(all, [said(&[]), said(&[]), said(&[]), said(&["admin\r"])]);
     }
 
     #[test]
@@ -362,7 +359,11 @@ mod tests {
     #[test]
     fn the_end_that_is_kept_never_cuts_a_character_in_two() {
         let (mut script, at) = begun(&[step("\u{e9}\u{e9}z", "x")]);
-        assert!(script.feed(at, "\u{e9}\u{e9}\u{e9}\u{e9}".as_bytes()).is_empty());
+        assert!(
+            script
+                .feed(at, "\u{e9}\u{e9}\u{e9}\u{e9}".as_bytes())
+                .is_empty()
+        );
         assert!(script.tail.len() < "\u{e9}\u{e9}z".len());
         assert_eq!(script.feed(at, b"z"), said(&["x"]));
     }
@@ -390,7 +391,11 @@ mod tests {
     #[test]
     fn an_escape_sequence_that_a_read_ends_in_is_taken_out_whole() {
         let (mut script, at) = begun(&[step("login:", "admin\r")]);
-        let all = sends(&mut script, at, &[b"\x1b", b"[1;3", b"2mlogin", b"\x1b[0", b"m:"]);
+        let all = sends(
+            &mut script,
+            at,
+            &[b"\x1b", b"[1;3", b"2mlogin", b"\x1b[0", b"m:"],
+        );
         let sent: Vec<_> = all.into_iter().flatten().collect();
         assert_eq!(sent, said(&["admin\r"]));
         // None of its bytes is text.
@@ -473,7 +478,14 @@ mod tests {
             step("Password:", "pw\r"),
         ];
         let (mut script, at) = begun(&steps);
-        let all = sends(&mut script, at, &[b"Are you sure you want to continue connecting? ", b"Password: "]);
+        let all = sends(
+            &mut script,
+            at,
+            &[
+                b"Are you sure you want to continue connecting? ",
+                b"Password: ",
+            ],
+        );
         assert_eq!(all, [said(&["yes\r"]), said(&["pw\r"])]);
         // Both in one read.
         let (mut script, at) = begun(&steps);
