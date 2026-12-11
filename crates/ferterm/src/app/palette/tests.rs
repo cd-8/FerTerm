@@ -317,7 +317,7 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
-    // `tab` is a word of twenty-seven names. Its letters are also, in their
+    // `tab` is a word of twenty-eight names. Its letters are also, in their
     // order, in what seventeen other commands do: as a word in the first nine
     // of them, the one with the shorter name first, and further and further
     // apart in the rest, down to the `t` of `List`, the `a` of `command`
@@ -352,6 +352,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "close_other_tabs",
             "reopen_closed_tab",
             "close_tabs_to_the_left",
+            "move_tab_to_new_window",
             "close_tabs_to_the_right",
             "quit",
             "play_recording",

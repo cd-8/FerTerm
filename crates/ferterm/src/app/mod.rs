@@ -866,6 +866,8 @@ impl Ui {
                 WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
                 WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
                 WindowRequest::Attention => self.view.request_attention(),
+                // Opened by the windows, once there are several.
+                WindowRequest::TabToNewWindow(_) => {}
                 WindowRequest::NewWindow => {
                     let started = window::relaunch::start(self.config.as_deref());
                     if let Err(error) = started {

@@ -20,9 +20,15 @@ pub enum WindowRequest {
     ToggleAlwaysOnTop,
     /// Have the window fill the screen it is on, or put it back.
     ToggleFullscreen,
-    /// Start the program again, to have a window of its own: the window is
-    /// no more a part of the session than the window that is asked for is.
+    /// Open another window of the program, with a session of its own and a
+    /// new tab of the usual profile: the window is no more a part of the
+    /// session than the window that is asked for is.
     NewWindow,
+    /// Move the tab at this place of the row into a window of its own, with
+    /// the shells of its panes running ([`Session::take_tab`]). The window
+    /// that is asked to has more than that tab: of a window with one tab
+    /// that is no request.
+    TabToNewWindow(usize),
     /// Open the config file in the user's editor, making it first if there
     /// is none: where the file is, and what an editor is, are not the
     /// session's to know.

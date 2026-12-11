@@ -413,6 +413,32 @@ impl Restored {
         let count = self.tabs.iter().map(|tab| tab.starts.len());
         count.sum::<usize>() as u32
     }
+
+    /// The same tabs with their panes numbered from `first` up, tab after
+    /// tab, as a tab that is opened again is ([`TabNote::renumbered`]): for
+    /// a window that is opened when others have panes with the numbers
+    /// that these have, which are no more than 0 up.
+    pub fn renumbered(&self, first: u32) -> Restored {
+        let mut next = first;
+        let mut tabs = Vec::with_capacity(self.tabs.len());
+        for note in &self.tabs {
+            let count = note.tab.shape.panes().len() as u32;
+            tabs.push(note.renumbered(next));
+            next += count;
+        }
+        Restored {
+            tabs,
+            active: self.active,
+            window: self.window,
+        }
+    }
+
+    /// The number that is one more than that of the last pane, which is
+    /// where the numbers of panes that are started from now on begin.
+    pub fn next_number(&self) -> u32 {
+        let panes = self.tabs.iter().flat_map(|note| note.tab.shape.panes());
+        panes.map(|pane| pane.0 + 1).max().unwrap_or(0)
+    }
 }
 
 /// The place of the pane with the focus among the panes of `tab`.

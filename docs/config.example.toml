@@ -644,7 +644,7 @@ scheme = "Tabby Default"
 #   toggle_broadcast_all reopen_closed_tab
 #   toggle_notify_on_activity toggle_notify_when_done
 #   increase_font_size decrease_font_size reset_font_size
-#   toggle_always_on_top toggle_fullscreen new_window
+#   toggle_always_on_top toggle_fullscreen new_window move_tab_to_new_window
 #   command_palette choose_color_scheme open_settings
 #   quit
 #

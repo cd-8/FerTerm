@@ -256,10 +256,10 @@ fn the_menu_of_a_tab_lists_what_can_be_done_to_it_and_a_choice_has_it_done() {
             "Move right",
             "Pin or unpin tab",
             "Duplicate tab",
+            "Move to new window",
             "Copy current path",
             "[ ] Notify on activity",
             "[ ] Notify when done",
-            "Split right",
         ]
     );
     press(&mut session, "end");

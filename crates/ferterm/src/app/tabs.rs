@@ -226,6 +226,18 @@ impl Tabs {
         }
     }
 
+    /// No tab at all, as the model is once its last pane has closed: for an
+    /// owner that is about to be given a tab by [`Tabs::attach`].
+    pub fn empty() -> Tabs {
+        Tabs {
+            tabs: Vec::new(),
+            active: 0,
+            last: None,
+            next_id: 0,
+            closed: Vec::new(),
+        }
+    }
+
     /// Divides the focused pane in two and puts `new` in the half that lies
     /// in `direction`, where it gets the focus, as in tmux: on the left or
     /// on the right of a line down the pane, or above or below a line
