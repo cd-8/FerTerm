@@ -111,7 +111,9 @@ flash_taskbar = true
 # that does not have the keyboard, and of a pane that the keyboard is not
 # in, is always the outline of a block. A program that asks for a shape of
 # its own, as editors do, has it until it asks for the default again; it
-# then asks for what the shell had, and so it is the one set here.
+# then asks for what the shell had, and so it is the one set here. A request
+# for a blinking block, which is what a terminal has to begin with, cannot
+# be told from no request, so it gets the shape and the blink set here too.
 shape = "block"
 # Whether the cursor blinks, about twice a second, while the window has the
 # keyboard: true or false. It blinks for ten seconds after the last key
