@@ -34,6 +34,8 @@
 //!   them in turn, typing in all of them at once.
 //! - `shape`: the tabs as plain values, to keep them for the next run, and
 //!   the tabs that were closed, to open them again.
+//! - `moving`: a tab taken out of one row, whole, and put in another: the
+//!   way it goes from one window to another.
 //!
 //! This file is the row of tabs, the focus of each, and the account of what
 //! an operation changed.
@@ -55,6 +57,7 @@
 //! [`Tabs::new_tab`] or [`Tabs::split`] starts it again.
 
 mod arrange;
+mod moving;
 mod shape;
 mod splits;
 mod watches;
@@ -68,6 +71,7 @@ use std::mem;
 
 use ferterm_core::Size;
 
+pub use self::moving::Detached;
 pub use self::shape::{Closed, Shape, TabShape};
 use self::splits::Splits;
 use super::area::Area;
@@ -728,12 +732,20 @@ impl Tabs {
         self.tabs.iter().filter(|tab| tab.pinned).count()
     }
 
-    /// Takes the tab at `index` out of the row. The active tab stays the
-    /// active one; if it is the one taken out, the tab after it takes its
-    /// place, or the tab before it if there is none after.
+    /// Takes the tab at `index` out of the row, as one that has closed: it
+    /// is noted as that. The active tab stays the active one; if it is the
+    /// one taken out, the tab after it takes its place, or the tab before it
+    /// if there is none after.
     fn remove_tab(&mut self, index: usize) -> Tab {
-        let tab = self.tabs.remove(index);
+        let tab = self.take_out(index);
         self.note_closed(index, &tab);
+        tab
+    }
+
+    /// Takes the tab at `index` out of the row, and sees to the rest as
+    /// [`Tabs::remove_tab`] does, but does not note it as closed.
+    fn take_out(&mut self, index: usize) -> Tab {
+        let tab = self.tabs.remove(index);
         if index < self.active {
             self.active -= 1;
         }
