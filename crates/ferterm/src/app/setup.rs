@@ -101,6 +101,9 @@ pub struct Changes {
     /// How many lines each pane keeps that have scrolled off its screen:
     /// for the panes that are opened from then on.
     pub scrollback: bool,
+    /// What the mouse does in the panes: whether it copies what it selects,
+    /// the right and the middle button, and the characters that end a word.
+    pub mouse: bool,
 }
 
 impl Changes {
@@ -485,6 +488,7 @@ impl Setup {
             hotkey: old.window.global_hotkey != new.window.global_hotkey,
             shell: old.shell != new.shell || old.profiles != new.profiles,
             scrollback: old.scrollback != new.scrollback,
+            mouse: old.mouse != new.mouse,
         };
         let carried = self.derived_warnings(|key| match key {
             FONT_FAMILY | FONT_FILE => !changes.fonts,
@@ -614,6 +618,11 @@ impl Setup {
     pub fn recordings_dir(&self) -> Option<PathBuf> {
         let named = self.settings.recordings_dir.clone();
         named.or_else(config::default_recordings_dir)
+    }
+
+    /// What the mouse does in the panes.
+    pub fn mouse(&self) -> &config::Mouse {
+        &self.settings.mouse
     }
 
     /// What the tabs along the top of the window show.
@@ -1595,6 +1604,27 @@ mod tests {
                 "[scrollback]\nlines = 500",
                 Changes {
                     scrollback: true,
+                    ..none
+                },
+            ),
+            (
+                "[mouse]\nright_click = \"paste\"",
+                Changes {
+                    mouse: true,
+                    ..none
+                },
+            ),
+            (
+                "[mouse]\nword_separators = \" /\"",
+                Changes {
+                    mouse: true,
+                    ..none
+                },
+            ),
+            (
+                "[mouse]\ncopy_on_select = false\nmiddle_click_paste = true",
+                Changes {
+                    mouse: true,
                     ..none
                 },
             ),

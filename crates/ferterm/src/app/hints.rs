@@ -94,6 +94,7 @@
 //! and there is always a key to take back, or else nothing to take.
 
 mod labels;
+mod pointed;
 mod scan;
 
 use std::borrow::Cow;
@@ -104,6 +105,7 @@ use std::ops::Range;
 use ferterm_core::{Cell, Point, Span, Terminal};
 
 use self::labels::Labels;
+pub use self::pointed::{Address, address_at};
 
 /// The keys that labels are made of unless a user has others: the home row,
 /// then the row above it, then the row below.
