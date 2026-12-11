@@ -131,6 +131,7 @@ pub const TAB_MENU: &[(&str, Command)] = &[
     ("Move right", Command::MoveTabRight),
     ("Pin or unpin tab", Command::TogglePinTab),
     ("Duplicate tab", Command::DuplicateTab),
+    ("Save as profile", Command::SaveProfile),
     ("Copy current path", Command::CopyCurrentPath),
     ("Notify on activity", Command::ToggleNotifyOnActivity),
     ("Notify when done", Command::ToggleNotifyWhenDone),

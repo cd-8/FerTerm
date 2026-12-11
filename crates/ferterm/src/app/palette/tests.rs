@@ -187,8 +187,8 @@ const FOUND_FIRST: &[(&str, &[&str])] = &[
             "enter_insert",
             "enter_normal",
             "enter_visual",
+            "edit_profile",
             "equalize_panes",
-            "enter_visual_line",
         ],
     ),
     // A word of names: the one that it starts first, and then the shortest.
