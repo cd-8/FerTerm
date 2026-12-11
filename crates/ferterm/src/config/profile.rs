@@ -90,7 +90,10 @@ pub struct Profile {
     /// blank.
     pub name: String,
     /// The group the profile is listed in, as "Work" or "Lab": profiles of a
-    /// group are listed together, under its name. `None` is no group.
+    /// group are listed together, under its name. `None` is no group. In a
+    /// profile that was read it has at least one character that is not a
+    /// blank, and none around it: a group that is empty or only blanks is
+    /// warned of and left out.
     pub group: Option<String>,
     pub kind: Kind,
     /// The executable of a program profile: a path, or a file name to
@@ -287,6 +290,8 @@ pub(super) fn only(kinds: &[Kind]) -> String {
 /// them.
 pub(super) const PROFILE: Keys = &[
     ("name", Takes::Text(|s, name| s.row().name = name)),
+    // As written: a group that is blank is told of, once the profile is read.
+    ("group", Takes::Text(|s, group| s.row().group = Some(group))),
     (
         "type",
         Takes::Choice(KINDS, |s, word| s.row().kind = Kind::ALL[word]),
@@ -480,6 +485,7 @@ mod tests {
             names,
             [
                 "name",
+                "group",
                 "type",
                 "program",
                 "args",
@@ -536,6 +542,7 @@ mod tests {
         // The keys of every kind are not among them.
         for name in [
             "name",
+            "group",
             "type",
             "tab_color",
             "color_scheme",

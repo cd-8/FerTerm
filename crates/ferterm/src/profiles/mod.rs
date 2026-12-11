@@ -77,6 +77,10 @@ pub use self::windows::{detect, serial_ports, ssh_program};
 /// A tab colour or any other: red, green and blue.
 pub type Rgb = [u8; 3];
 
+/// What stands between the group of a profile and its name where a list shows
+/// both: a single right-pointing angle quotation mark.
+const GROUP_MARK: char = '\u{203a}';
+
 /// How long a program has to have run for `reconnect` to start it again
 /// when it ends. One that ends sooner than this is more likely to end the
 /// same way the next time than to be given a lasting connection, and is
@@ -90,6 +94,9 @@ pub struct Profile {
     /// for what was not chosen from a list: the shell that a pane has when
     /// nothing else was asked for.
     pub name: String,
+    /// The group the config file lists it in, if it names one: the profiles
+    /// of a group are listed together, with the group before their names.
+    pub group: Option<String>,
     /// What runs.
     pub run: Run,
     /// The directory it starts in. `None` is the directory of the program
@@ -205,6 +212,7 @@ impl Profile {
     pub fn running(run: Run) -> Profile {
         Profile {
             name: String::new(),
+            group: None,
             run,
             directory: None,
             env: Vec::new(),
@@ -227,6 +235,16 @@ impl Profile {
         Profile {
             name: run.target(),
             ..Profile::running(run)
+        }
+    }
+
+    /// What it is called in a list: its name, with its group before it,
+    /// where it has one, as `Work › build`. A list that is typed into finds
+    /// the group too, as it is a part of this.
+    pub fn listed_as(&self) -> String {
+        match self.group.as_deref().map(str::trim) {
+            Some(group) if !group.is_empty() => format!("{group} {GROUP_MARK} {}", self.name),
+            _ => self.name.clone(),
         }
     }
 
@@ -395,6 +413,23 @@ mod tests {
         let profile = Profile::connecting(ssh);
         assert_eq!(profile.describe(), "ssh me@host:22");
         assert_eq!(profile.name, "me@host:22");
+    }
+
+    #[test]
+    fn a_list_shows_the_group_of_a_profile_before_its_name() {
+        let build = Profile {
+            name: "build".to_owned(),
+            ..Profile::program("ssh", Vec::new())
+        };
+        assert_eq!(build.listed_as(), "build");
+        let grouped = |group: &str| Profile {
+            group: Some(group.to_owned()),
+            ..build.clone()
+        };
+        assert_eq!(grouped("Work").listed_as(), "Work \u{203a} build");
+        // A group of blanks is none.
+        assert_eq!(grouped("  ").listed_as(), "build");
+        assert_eq!(grouped("").listed_as(), "build");
     }
 
     #[test]

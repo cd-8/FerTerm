@@ -59,8 +59,6 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-// The profile functions are used once the form that saves profiles is wired.
-#[allow(unused_imports)]
 pub use file::{
     create_from_example, delete_profile, profile_problems, reload, write_color_scheme,
     write_profile,
