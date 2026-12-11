@@ -101,6 +101,9 @@ pub struct Changes {
     /// How many lines each pane keeps that have scrolled off its screen:
     /// for the panes that are opened from then on.
     pub scrollback: bool,
+    /// What the bell does, how the cursor looks and what is done with a
+    /// paste: for the panes that are open as well.
+    pub signals: bool,
     /// What the mouse does in the panes: whether it copies what it selects,
     /// the right and the middle button, and the characters that end a word.
     pub mouse: bool,
@@ -488,6 +491,7 @@ impl Setup {
             hotkey: old.window.global_hotkey != new.window.global_hotkey,
             shell: old.shell != new.shell || old.profiles != new.profiles,
             scrollback: old.scrollback != new.scrollback,
+            signals: (old.bell, old.cursor, old.paste) != (new.bell, new.cursor, new.paste),
             mouse: old.mouse != new.mouse,
         };
         let carried = self.derived_warnings(|key| match key {
@@ -590,6 +594,14 @@ impl Setup {
         let written = self.settings.window.global_hotkey.as_deref().unwrap_or("");
         let message = format!("{written:?} cannot be a hotkey: {why}; there is none");
         self.warnings.push(warning(GLOBAL_HOTKEY, message));
+    }
+
+    /// What the bell of a pane does, how the cursor of a shell looks when
+    /// the shell asks for nothing of its own, and what is done with a paste
+    /// before it is sent.
+    pub fn signals(&self) -> (config::Bell, config::CursorStyle, config::Paste) {
+        let settings = &self.settings;
+        (settings.bell, settings.cursor, settings.paste)
     }
 
     /// How many lines that have scrolled off the top of its screen the
@@ -1689,6 +1701,48 @@ mod tests {
                 "[scrollback]\nlines = 500",
                 Changes {
                     scrollback: true,
+                    ..none
+                },
+            ),
+            (
+                "[bell]\nmode = \"visual\"",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[bell]\nflash_taskbar = false",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[cursor]\nshape = \"beam\"",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[cursor]\nblink = false",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[paste]\nwarn_on_multiline = false",
+                Changes {
+                    signals: true,
+                    ..none
+                },
+            ),
+            (
+                "[paste]\ntrim_trailing_whitespace = false",
+                Changes {
+                    signals: true,
                     ..none
                 },
             ),

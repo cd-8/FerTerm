@@ -17,9 +17,12 @@ use crate::render::Rgb;
 const NO_MODS: Mods = Mods::empty();
 
 /// The widths the two columns have for the built-in bindings of normal
-/// mode: those of `close_tabs_to_the_right` and of `ctrl+shift+pagedown`,
+/// mode: those of `toggle_notify_on_activity` and of `ctrl+shift+pagedown`,
 /// which `ctrl+shift+tab, g T` is as wide as.
-const NAME: usize = 23;
+const NAME: usize = 25;
+/// The width the column of names has in the menu of a tab, which is that of
+/// `Close tabs to the right`.
+const MENU_NAME: usize = 23;
 const KEYS: usize = 19;
 
 /// The built-in bindings of `mode`.
@@ -134,7 +137,7 @@ fn the_palette_opens_on_the_first_commands_with_nothing_typed() {
             row(
                 "enter_normal",
                 "",
-                "Go to normal mode to move over screen and scrollback"
+                "Go to normal mode to move over text and scrollback"
             ),
             row(
                 "enter_visual",
@@ -389,7 +392,7 @@ fn what_the_palette_shows_is_put_over_what_the_mode_beneath_it_shows() {
 
 #[test]
 fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name() {
-    // The row of `scroll_page_down`: the name column of 23 cells after a
+    // The row of `scroll_page_down`: the name column of 25 cells after a
     // blank, then the keys, which are 19 cells wide for every row, then
     // what it does, which is 34.
     let row_at = |cols: u16| -> String {
@@ -407,36 +410,36 @@ fn a_row_too_long_for_the_pane_loses_its_description_then_its_keys_then_its_name
         keys,
         "Scroll a page towards newer output",
     );
-    assert_eq!(whole.chars().count(), 81);
+    assert_eq!(whole.chars().count(), 83);
     assert_eq!(row_at(120), whole);
-    assert_eq!(row_at(81), whole);
+    assert_eq!(row_at(83), whole);
     // A cell short: the description ends in an ellipsis.
     let cut = row(
         "scroll_page_down",
         keys,
         "Scroll a page towards newer outp\u{2026}",
     );
-    assert_eq!(row_at(80), cut);
+    assert_eq!(row_at(82), cut);
     assert_eq!(
-        row_at(64),
+        row_at(66),
         row("scroll_page_down", keys, "Scroll a page to\u{2026}")
     );
     // Four cells are the fewest a description is shown in.
-    assert_eq!(row_at(51), row("scroll_page_down", keys, "Scr\u{2026}"));
+    assert_eq!(row_at(53), row("scroll_page_down", keys, "Scr\u{2026}"));
     let without = format!(" {:<NAME$}  {keys}", "scroll_page_down");
-    for cols in [50, 48, 45] {
+    for cols in [52, 50, 47] {
         assert_eq!(row_at(cols), without, "at {cols} columns");
     }
     // Then the keys are cut short, down to four cells, and go.
     assert_eq!(
-        row_at(41),
+        row_at(43),
         format!(" {:<NAME$}  ctrl+f, pagedo\u{2026}", "scroll_page_down")
     );
     assert_eq!(
-        row_at(30),
+        row_at(32),
         format!(" {:<NAME$}  ctr\u{2026}", "scroll_page_down")
     );
-    for cols in [29, 26, 24, 20, 17] {
+    for cols in [31, 26, 24, 20, 17] {
         assert_eq!(row_at(cols), name, "at {cols} columns");
     }
     // And at last the name is.
@@ -523,19 +526,19 @@ fn the_list_follows_the_size_of_the_pane() {
     assert_eq!(chosen(&shown(&mut choosing, &terminal), 60), [8]);
 
     // Four rows: the selected command is still selected, on the last row.
-    terminal.resize(Size::new(30, 4));
+    terminal.resize(Size::new(32, 4));
     assert_eq!(choosing.terminal_changed(&terminal), Outcome::Stay);
     let overlay = shown(&mut choosing, &terminal);
     assert_eq!(
         rows(&overlay),
         [
             ":",
-            " move_left                h, \u{2026}",
-            " move_down                j, \u{2026}",
-            " move_up                  k, \u{2026}"
+            " move_left                  h, \u{2026}",
+            " move_down                  j, \u{2026}",
+            " move_up                    k, \u{2026}"
         ]
     );
-    assert_eq!(chosen(&overlay, 30), [3]);
+    assert_eq!(chosen(&overlay, 32), [3]);
     assert_eq!(
         press(&mut choosing, Key::Enter),
         Outcome::Run(Command::Move(crate::command::Motion::Up))
@@ -1362,15 +1365,15 @@ fn the_list_of_colours_has_none_first_and_each_choice_is_its_colour() {
 #[test]
 fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
     let terminal = Terminal::new(Size::new(100, 14));
-    let mut choosing = Choosing::tab_menu(&bindings(Mode::Normal), &terminal);
+    let mut choosing = Choosing::tab_menu(&bindings(Mode::Normal), Watch::default(), &terminal);
     let rows = listed(&mut choosing, &terminal);
     assert_eq!(rows[0], "tab:");
+    // The name column is as wide as the longest name of the menu.
     assert_eq!(
         rows[1],
-        row(
-            "Rename tab",
-            "g r",
-            "Give the tab a name, or let its shell name it"
+        format!(
+            " {:<MENU_NAME$}  {:<KEYS$}  {RENAME_TAB}",
+            "Rename tab", "g r"
         )
     );
     assert_eq!(rows.len(), 1 + 10);
@@ -1387,6 +1390,8 @@ fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
         Command::MoveTabRight,
         Command::DuplicateTab,
         Command::CopyCurrentPath,
+        Command::ToggleNotifyOnActivity,
+        Command::ToggleNotifyWhenDone,
         Command::Split(Direction::Right),
         Command::Split(Direction::Down),
         Command::Split(Direction::Left),
@@ -1397,7 +1402,7 @@ fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
         Command::CloseTabsToTheLeft,
     ];
     for (place, command) in commands.into_iter().enumerate() {
-        let mut choosing = Choosing::tab_menu(&bindings(Mode::Normal), &terminal);
+        let mut choosing = Choosing::tab_menu(&bindings(Mode::Normal), Watch::default(), &terminal);
         for _ in 0..place {
             press(&mut choosing, Key::Down);
         }
@@ -1411,4 +1416,54 @@ fn the_menu_of_a_tab_runs_the_command_of_the_entry_chosen_and_shows_its_keys() {
         Outcome::Run(Command::CloseOtherTabs)
     );
     assert_eq!(press(&mut choosing, Key::Escape), Outcome::Leave);
+}
+
+/// The names of the entries that the menu of a tab lists, as they are shown.
+fn tab_menu_names(watch: Watch) -> Vec<String> {
+    let terminal = Terminal::new(Size::new(100, 30));
+    let mut choosing = Choosing::tab_menu(&bindings(Mode::Normal), watch, &terminal);
+    let rows = listed(&mut choosing, &terminal);
+    rows.iter()
+        .skip(1)
+        .map(|row| row.split("  ").next().unwrap().trim().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_menu_of_a_tab_shows_which_of_its_notifications_are_on_in_a_box_before_the_name() {
+    let mut watch = Watch::default();
+    let off = tab_menu_names(watch);
+    assert!(
+        off.contains(&"[ ] Notify on activity".to_owned()),
+        "{off:?}"
+    );
+    assert!(off.contains(&"[ ] Notify when done".to_owned()));
+
+    watch.toggle_on_activity();
+    let activity = tab_menu_names(watch);
+    assert!(activity.contains(&"[x] Notify on activity".to_owned()));
+    assert!(activity.contains(&"[ ] Notify when done".to_owned()));
+
+    watch.toggle_when_done();
+    watch.toggle_on_activity();
+    let done = tab_menu_names(watch);
+    assert!(done.contains(&"[ ] Notify on activity".to_owned()));
+    assert!(done.contains(&"[x] Notify when done".to_owned()));
+
+    // Nothing else of the menu has a box.
+    let boxes = done.iter().filter(|name| name.starts_with('[')).count();
+    assert_eq!(boxes, 2);
+}
+
+#[test]
+fn a_notification_is_found_by_its_name_whatever_the_box_says_and_chosen_as_a_command() {
+    let terminal = Terminal::new(Size::new(100, 14));
+    let mut watch = Watch::default();
+    watch.toggle_when_done();
+    let mut choosing = Choosing::tab_menu(&bindings(Mode::Normal), watch, &terminal);
+    type_text(&mut choosing, "when done");
+    assert_eq!(
+        press(&mut choosing, Key::Enter),
+        Outcome::Run(Command::ToggleNotifyWhenDone)
+    );
 }

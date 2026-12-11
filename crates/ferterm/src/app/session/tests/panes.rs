@@ -498,6 +498,8 @@ fn a_paste_from_normal_mode_goes_to_every_shell_too() {
     clipboard::set_text("echo pasted-bc-62\r").unwrap();
     press(&mut session, "ctrl+shift+space p");
     assert_eq!(session.mode(), Mode::Insert);
+    // The carriage return at the end of the paste is left off.
+    press(&mut session, "enter");
     for pane in 0..3 {
         wait_in(&mut session, &shells, pane, "pasted-bc-62");
     }

@@ -29,7 +29,7 @@ use std::io;
 use std::mem;
 use std::ops::RangeInclusive;
 
-use ferterm_core::{Size, Terminal};
+use ferterm_core::{CursorShape, Size, Terminal};
 
 use self::layout::Layout;
 pub use self::layout::{Edge, Rect, Target};
@@ -76,6 +76,25 @@ pub struct PaneView<'a> {
     /// along the sides of a pane that `broadcast` sets apart, which here
     /// is all four.
     pub zoomed: bool,
+    /// How the cursor of the pane's shell is drawn besides what the shell
+    /// asks for. Only the pane that the keyboard is in has it set: the
+    /// cursor of every other pane is an outline.
+    pub cursor: CursorLook,
+    /// The pane flashes: the background of all of its cells is moved
+    /// toward the colour of the text, as the pane's bell is told.
+    pub flash: bool,
+}
+
+/// How the cursor of a shell is drawn in the pane that the keyboard is in,
+/// where that is not as its terminal says. The default is as the terminal
+/// says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CursorLook {
+    /// The shape to draw in place of the one the terminal has, if any.
+    pub shape: Option<CursorShape>,
+    /// The cursor is not drawn at all, as it is in the dark half of a
+    /// blink.
+    pub hidden: bool,
 }
 
 /// What is shown over a terminal's own picture. Positions are viewport
@@ -768,6 +787,8 @@ pub(super) mod tests {
             focused: true,
             broadcast: false,
             zoomed: false,
+            cursor: CursorLook::default(),
+            flash: false,
         }
     }
 

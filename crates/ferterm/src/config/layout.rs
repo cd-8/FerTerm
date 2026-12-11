@@ -10,7 +10,9 @@ use std::path::PathBuf;
 
 use super::profile::{OnExit, PROFILE};
 use super::schemes::Scheme;
-use super::settings::{Colors, Dock, Font, Rgb, RightClick, Settings, Window};
+use super::settings::{
+    BellMode, Colors, CursorStyle, Dock, Font, Rgb, RightClick, Settings, Window,
+};
 use crate::command::Mode;
 
 /// The keys of one table, in the order the example file lists them.
@@ -129,6 +131,9 @@ pub(super) const ROOT: Keys = &[
     ("font", Takes::Table(FONT)),
     ("window", Takes::Table(WINDOW)),
     ("scrollback", Takes::Table(SCROLLBACK)),
+    ("bell", Takes::Table(BELL)),
+    ("cursor", Takes::Table(CURSOR)),
+    ("paste", Takes::Table(PASTE)),
     ("shell", Takes::Table(SHELL)),
     ("profiles", Takes::Rows(PROFILE)),
     ("hints", Takes::Table(HINTS)),
@@ -207,6 +212,43 @@ const SCROLLBACK: Keys = &[(
         settings.scrollback = lines as usize;
     }),
 )];
+
+const BELL: Keys = &[
+    (
+        "mode",
+        Takes::Choice(&BellMode::NAMES, |settings, choice| {
+            settings.bell.mode = BellMode::ALL[choice];
+        }),
+    ),
+    (
+        "flash_taskbar",
+        Takes::Flag(|settings, flash| settings.bell.flash_taskbar = flash),
+    ),
+];
+
+const CURSOR: Keys = &[
+    (
+        "shape",
+        Takes::Choice(&CursorStyle::SHAPE_NAMES, |settings, choice| {
+            settings.cursor.shape = CursorStyle::SHAPES[choice];
+        }),
+    ),
+    (
+        "blink",
+        Takes::Flag(|settings, blink| settings.cursor.blink = blink),
+    ),
+];
+
+const PASTE: Keys = &[
+    (
+        "warn_on_multiline",
+        Takes::Flag(|settings, warn| settings.paste.warn_on_multiline = warn),
+    ),
+    (
+        "trim_trailing_whitespace",
+        Takes::Flag(|settings, trim| settings.paste.trim_trailing_whitespace = trim),
+    ),
+];
 
 const SHELL: Keys = &[
     (
@@ -427,6 +469,15 @@ pub(super) mod tests {
                 "window.opacity",
                 "scrollback",
                 "scrollback.lines",
+                "bell",
+                "bell.mode",
+                "bell.flash_taskbar",
+                "cursor",
+                "cursor.shape",
+                "cursor.blink",
+                "paste",
+                "paste.warn_on_multiline",
+                "paste.trim_trailing_whitespace",
                 "shell",
                 "shell.program",
                 "shell.args",
@@ -617,6 +668,15 @@ pub(super) mod tests {
         );
         assert_eq!(expected("colors.cursor"), "a colour written as \"#RRGGBB\"");
         assert_eq!(expected("colors.scheme"), "the name of a colour scheme");
+        assert_eq!(
+            expected("bell.mode"),
+            "one of \"off\", \"visual\" or \"audible\""
+        );
+        assert_eq!(
+            expected("cursor.shape"),
+            "one of \"block\", \"beam\" or \"underline\""
+        );
+        assert_eq!(expected("cursor.blink"), "true or false");
         assert_eq!(expected("tabs.show_index"), "true or false");
         assert_eq!(
             expected("mouse.right_click"),
@@ -665,6 +725,30 @@ pub(super) mod tests {
         for (index, word) in words.iter().enumerate() {
             set(&mut settings, index);
             assert_eq!(settings.window.dock, Dock::ALL[index], "{word}");
+        }
+    }
+
+    /// Each word of a bell mode and of a cursor shape sets the one it names.
+    #[test]
+    fn every_bell_mode_and_cursor_shape_is_set_by_its_own_name() {
+        let all = every_key(ROOT);
+        let find = |path: &str| all.iter().find(|(key, _)| key.join(".") == path).unwrap().1;
+        let Takes::Choice(words, set) = find("bell.mode") else {
+            panic!("`bell.mode` is not a choice");
+        };
+        assert_eq!(*words, BellMode::NAMES);
+        let mut settings = Settings::default();
+        for (index, word) in words.iter().enumerate() {
+            set(&mut settings, index);
+            assert_eq!(settings.bell.mode, BellMode::ALL[index], "{word}");
+        }
+        let Takes::Choice(words, set) = find("cursor.shape") else {
+            panic!("`cursor.shape` is not a choice");
+        };
+        assert_eq!(*words, CursorStyle::SHAPE_NAMES);
+        for (index, word) in words.iter().enumerate() {
+            set(&mut settings, index);
+            assert_eq!(settings.cursor.shape, CursorStyle::SHAPES[index], "{word}");
         }
     }
 

@@ -36,6 +36,8 @@ struct Tile {
     focused: bool,
     broadcast: bool,
     zoomed: bool,
+    look: CursorLook,
+    flash: bool,
 }
 
 impl Tile {
@@ -52,6 +54,8 @@ impl Tile {
             focused: false,
             broadcast: false,
             zoomed: false,
+            look: CursorLook::default(),
+            flash: false,
         }
     }
 
@@ -63,6 +67,8 @@ impl Tile {
             focused: self.focused,
             broadcast: self.broadcast,
             zoomed: self.zoomed,
+            cursor: self.look,
+            flash: self.flash,
         }
     }
 
@@ -75,6 +81,8 @@ impl Tile {
             focused: self.focused,
             broadcast: self.broadcast,
             zoomed: self.zoomed,
+            cursor: self.look,
+            flash: self.flash,
         };
         (view, &mut self.terminal)
     }
@@ -205,6 +213,8 @@ fn alone_cells(tile: &mut Tile) -> Vec<u32> {
         focused: tile.focused,
         broadcast: tile.broadcast,
         zoomed: tile.zoomed,
+        cursor: tile.look,
+        flash: tile.flash,
     };
     frame.draw([(view, &mut tile.terminal)], &[]);
     cells_of(&frame, Area::of(size))
@@ -1510,4 +1520,150 @@ fn a_pane_that_is_set_apart_and_moves_takes_its_line_round_the_grid_with_it() {
     let left_only = set_apart(&frame, &[DOWN], &[LEFT, RIGHT], &[LEFT]);
     assert_eq!(count(&around(&frame, &[LEFT, RIGHT]), accent()), left_only);
     assert!(none(&area(&frame, 380..381, 35..211), accent()));
+}
+
+#[test]
+fn a_cursor_look_has_the_shell_cursor_in_another_shape_or_leaves_it_out() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    for tile in &mut tiles {
+        tile.print("text\r\non\r\nevery\r\nrow");
+    }
+    // A block in the first pane, where the keyboard is, at the second row.
+    tiles[0].print("\x1b[?25h\x1b[2;3H");
+    draw_tiles(&mut frame, &mut tiles);
+    let cell = |frame: &Screen, tiles: &[Tile]| cell_of(frame, tiles[0].area, 2, 1);
+    assert!(all(&cell(&frame, &tiles), cursor_color()));
+
+    /// Sets the look of the first pane and says which rows that repaints.
+    fn look(frame: &mut Screen, tiles: &mut [Tile], look: CursorLook) -> Vec<Vec<u16>> {
+        tiles[0].look = look;
+        mark_everything(frame);
+        assert!(tiles_are_stale(frame, tiles));
+        draw_tiles(frame, tiles);
+        assert!(!tiles_are_stale(frame, tiles));
+        repainted(frame, tiles)
+    }
+    let shaped = |shape| CursorLook {
+        shape: Some(shape),
+        hidden: false,
+    };
+
+    // A bar and an underline are lines in the cell, and a block fills it.
+    let moved = look(&mut frame, &mut tiles, shaped(CursorShape::Bar));
+    assert_eq!(moved, [vec![1], NONE, NONE, NONE]);
+    let bar = count(&cell(&frame, &tiles), cursor_color());
+    assert!(
+        bar > 0 && bar < cell(&frame, &tiles).len() / 2,
+        "the bar is {bar}"
+    );
+    let moved = look(&mut frame, &mut tiles, shaped(CursorShape::Underline));
+    assert_eq!(moved, [vec![1], NONE, NONE, NONE]);
+    let underline = count(&cell(&frame, &tiles), cursor_color());
+    assert!(underline > 0 && underline < cell(&frame, &tiles).len() / 2);
+    assert!(cell_of(&frame, tiles[0].area, 2, 1)[0] != cursor_color());
+    let moved = look(&mut frame, &mut tiles, shaped(CursorShape::Block));
+    assert_eq!(moved, [vec![1], NONE, NONE, NONE]);
+    assert!(all(&cell(&frame, &tiles), cursor_color()));
+
+    // The same look again is nothing to repaint.
+    assert!(!tiles_are_stale(&frame, &tiles));
+
+    // Hidden, the cursor is not drawn, and the text under it is.
+    let hidden = CursorLook {
+        shape: None,
+        hidden: true,
+    };
+    let moved = look(&mut frame, &mut tiles, hidden);
+    assert_eq!(moved, [vec![1], NONE, NONE, NONE]);
+    assert!(none(&cell(&frame, &tiles), cursor_color()));
+    // Shown again.
+    let moved = look(&mut frame, &mut tiles, CursorLook::default());
+    assert_eq!(moved, [vec![1], NONE, NONE, NONE]);
+    assert!(all(&cell(&frame, &tiles), cursor_color()));
+
+    // Whatever the look, a pane drawn from nothing in a picture of several
+    // is as it is alone.
+    for look in [shaped(CursorShape::Bar), hidden] {
+        tiles[0].look = look;
+        let (mut fresh, _) = frame_of(GRID).unwrap();
+        draw_tiles(&mut fresh, &mut tiles);
+        assert!(cells_of(&fresh, tiles[0].area) == alone_cells(&mut tiles[0]));
+    }
+}
+
+#[test]
+fn a_cursor_look_does_not_touch_the_cursor_of_the_overlay() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    tiles[0].overlay = cursor_at(3, 0);
+    tiles[0].look = CursorLook {
+        shape: Some(CursorShape::Bar),
+        hidden: true,
+    };
+    draw_tiles(&mut frame, &mut tiles);
+    assert!(all(&cell_of(&frame, tiles[0].area, 3, 0), cursor_color()));
+}
+
+#[test]
+fn a_flash_moves_every_cell_of_the_pane_toward_the_text_and_no_cell_of_another() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    for tile in &mut tiles {
+        tile.print("text");
+    }
+    draw_tiles(&mut frame, &mut tiles);
+    let calm = cells_of(&frame, tiles[1].area);
+    let flashed = highlight_color(&mut frame, HighlightKind::Flash);
+    assert!(flashed != background());
+
+    tiles[1].flash = true;
+    mark_everything(&mut frame);
+    assert!(tiles_are_stale(&frame, &tiles));
+    draw_tiles(&mut frame, &mut tiles);
+    assert!(!tiles_are_stale(&frame, &tiles));
+    // Every row of the pane, and nothing of the others.
+    assert_eq!(
+        repainted(&frame, &tiles),
+        [NONE, vec![0, 1, 2, 3], NONE, NONE]
+    );
+    // A blank cell is the flash colour, and a pane is as it would be alone.
+    assert!(all(&cell_of(&frame, tiles[1].area, 15, 3), flashed));
+    assert!(cells_of(&frame, tiles[1].area) == alone_cells(&mut tiles[1]));
+
+    // When it ends, the pane is as it was.
+    tiles[1].flash = false;
+    mark_everything(&mut frame);
+    assert!(tiles_are_stale(&frame, &tiles));
+    draw_tiles(&mut frame, &mut tiles);
+    assert_eq!(
+        repainted(&frame, &tiles),
+        [NONE, vec![0, 1, 2, 3], NONE, NONE]
+    );
+    assert!(cells_of(&frame, tiles[1].area) == calm);
+}
+
+#[test]
+fn a_flash_leaves_the_cells_that_are_highlighted_as_they_were() {
+    let Some((mut frame, _)) = frame_of(GRID) else {
+        return;
+    };
+    let mut tiles = quarters();
+    tiles[0].overlay = highlights([run(1, 2..=4, HighlightKind::Match)]);
+    tiles[0].print("one\r\ntwo three");
+    draw_tiles(&mut frame, &mut tiles);
+    let matched = cell_of(&frame, tiles[0].area, 3, 1);
+    tiles[0].flash = true;
+    draw_tiles(&mut frame, &mut tiles);
+    assert_eq!(cell_of(&frame, tiles[0].area, 3, 1), matched);
+    assert!(all(
+        &cell_of(&frame, tiles[0].area, 10, 3),
+        highlight_color(&mut frame, HighlightKind::Flash)
+    ));
 }
