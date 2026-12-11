@@ -40,15 +40,17 @@
 //! equally well the one with the shorter name comes first, and of those
 //! with names of one length, the one that was given first.
 //!
-//! # An entry made of what is typed
+//! # Entries made of what is typed
 //!
 //! A palette can be given a lead: a function of what is typed that may make
-//! an entry of it, which is then the first of the list, selected, whatever
-//! else is listed. A list of profiles has one that offers to connect to a
-//! host that was typed. The function is told how many entries are listed
-//! besides, for what is typed that might be a name as well as an address.
-//! The entry is not among those the palette was given: it is the one whose
-//! place [`Palette::chosen`] gives is the number of those.
+//! entries of it, which are then the first of the list, in the order it
+//! made them, the first selected, whatever else is listed. A list of
+//! profiles has one that offers to connect to a host that was typed, and
+//! another to keep it as a profile. The function is told how many entries
+//! are listed besides, for what is typed that might be a name as well as an
+//! address. The entries are not among those the palette was given: their
+//! places, which [`Palette::chosen`] gives, are the number of those and
+//! those after it.
 //!
 //! # The selection
 //!
@@ -87,9 +89,9 @@ pub struct Entry {
     pub keys: Vec<String>,
 }
 
-/// What makes an entry of what is typed, and of how many entries are listed
-/// besides, if there is one to make.
-pub type Lead = fn(&str, usize) -> Option<Entry>;
+/// What makes entries of what is typed, and of how many entries are listed
+/// besides, if there are any to make.
+pub type Lead = fn(&str, usize) -> Vec<Entry>;
 
 /// The entries of the command palette: one for every command there is, in
 /// the order of [`Command::ALL`], so that the entry at a place is of the
@@ -216,10 +218,10 @@ pub struct Row<'a> {
 #[derive(Clone, Debug)]
 pub struct Palette {
     entries: Vec<Entry>,
-    /// What makes the entry that leads the list, if one is made, and the
-    /// entry it made for what is typed now.
+    /// What makes the entries that lead the list, if any are made, and the
+    /// entries it made for what is typed now.
     lead: Option<Lead>,
-    led: Option<Entry>,
+    led: Vec<Entry>,
     /// What is typed.
     query: String,
     /// The entries that are listed for what is typed, in the order of the
@@ -237,8 +239,8 @@ pub struct Palette {
 /// An entry as it is listed.
 #[derive(Clone, Debug)]
 struct Listed {
-    /// Its index in `Palette::entries`, or the number of them for the entry
-    /// that the lead made.
+    /// Its index in `Palette::entries`, or the number of them and the place
+    /// among those the lead made after that, for an entry that it made.
     entry: usize,
     /// What is typed was found in its name, and otherwise in its
     /// description.
@@ -257,8 +259,8 @@ impl Palette {
         Palette::made(entries, None, height)
     }
 
-    /// As [`Palette::new`], with a lead that makes the first entry of the
-    /// list of what is typed, if it makes one.
+    /// As [`Palette::new`], with a lead that makes the first entries of the
+    /// list of what is typed, if it makes any.
     pub fn with_lead(entries: Vec<Entry>, height: usize, lead: Lead) -> Palette {
         Palette::made(entries, Some(lead), height)
     }
@@ -267,7 +269,7 @@ impl Palette {
         let mut palette = Palette {
             entries,
             lead,
-            led: None,
+            led: Vec::new(),
             query: String::new(),
             listed: Vec::new(),
             selected: 0,
@@ -409,24 +411,26 @@ impl Palette {
         self.listed = found.into_iter().map(|(_, listed)| listed).collect();
         self.led = self
             .lead
-            .and_then(|lead| lead(&self.query, self.listed.len()));
-        if self.led.is_some() {
-            let first = Listed {
-                entry: self.entries.len(),
-                in_name: false,
-                hits: Vec::new(),
-            };
-            self.listed.insert(0, first);
-        }
+            .map(|lead| lead(&self.query, self.listed.len()))
+            .unwrap_or_default();
+        let led = (0..self.led.len()).map(|place| Listed {
+            entry: self.entries.len() + place,
+            in_name: false,
+            hits: Vec::new(),
+        });
+        self.listed.splice(0..0, led);
         self.selected = 0;
         self.top = 0;
     }
 
     /// The entry at a place among those listed: one of those the palette
-    /// was given, or the one that the lead made.
+    /// was given, or one that the lead made.
     fn entry(&self, place: usize) -> Option<&Entry> {
-        // Only the lead's entry is listed past the end of the others.
-        self.entries.get(place).or(self.led.as_ref())
+        // Only the lead's entries are listed past the end of the others.
+        match place.checked_sub(self.entries.len()) {
+            Some(made) => self.led.get(made),
+            None => self.entries.get(place),
+        }
     }
 
     /// Scrolls the rows on show by the least that has the selected entry
