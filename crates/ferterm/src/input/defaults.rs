@@ -77,13 +77,18 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     (ANY,    "ctrl+shift+down",  "split_down"),
     (ANY,    "ctrl+shift+up",    "split_up"),
     (ANY,    "ctrl+shift+right", "split_right"),
-    // And the focus to the pane on that side. A program in the shell may
-    // have a use for these four: going from pane to pane is worth them, and
-    // a user who thinks otherwise unbinds them.
+    // And the focus to the pane on that side, by the letter or the arrow.
+    // A program in the shell may have a use for these eight: going from
+    // pane to pane is worth them, and a user who thinks otherwise unbinds
+    // them.
     (ANY,    "alt+h",            "focus_pane_left"),
     (ANY,    "alt+j",            "focus_pane_down"),
     (ANY,    "alt+k",            "focus_pane_up"),
     (ANY,    "alt+l",            "focus_pane_right"),
+    (ANY,    "alt+left",         "focus_pane_left"),
+    (ANY,    "alt+down",         "focus_pane_down"),
+    (ANY,    "alt+up",           "focus_pane_up"),
+    (ANY,    "alt+right",        "focus_pane_right"),
     // And the next and the previous in reading order, on the brackets that
     // point that way. On a keyboard where these need AltGr, which is
     // typing, they are for the user to bind otherwise.
@@ -366,6 +371,10 @@ mod tests {
         ("alt+j", Command::FocusPane(Direction::Down)),
         ("alt+k", Command::FocusPane(Direction::Up)),
         ("alt+l", Command::FocusPane(Direction::Right)),
+        ("alt+left", Command::FocusPane(Direction::Left)),
+        ("alt+down", Command::FocusPane(Direction::Down)),
+        ("alt+up", Command::FocusPane(Direction::Up)),
+        ("alt+right", Command::FocusPane(Direction::Right)),
     ];
 
     /// The chords that go to the next and the previous pane, move the lines
@@ -524,6 +533,10 @@ mod tests {
             (KeyPress::new(Key::Char('j'), Mods::ALT), FOCUS[1].1),
             (KeyPress::new(Key::Char('k'), Mods::ALT), FOCUS[2].1),
             (KeyPress::new(Key::Char('l'), Mods::ALT), FOCUS[3].1),
+            (KeyPress::new(Key::Left, Mods::ALT), FOCUS[4].1),
+            (KeyPress::new(Key::Down, Mods::ALT), FOCUS[5].1),
+            (KeyPress::new(Key::Up, Mods::ALT), FOCUS[6].1),
+            (KeyPress::new(Key::Right, Mods::ALT), FOCUS[7].1),
             (KeyPress::new(Key::Char(']'), Mods::ALT), ARRANGING[0].1),
             (KeyPress::new(Key::Char('['), Mods::ALT), ARRANGING[1].1),
             (KeyPress::new(Key::Char('H'), Mods::ALT), ARRANGING[2].1),
@@ -690,7 +703,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 63);
+        assert_eq!(taken.len(), 67);
 
         let named = [
             Key::Enter,
@@ -731,9 +744,10 @@ mod tests {
         // (the letters, the brackets, `=`, `-`, the digits) and once where it
         // is kept (space and Enter, F11 which Shift does not change, and the
         // Tab and page keys of the tabs, the keys that scroll and the arrows
-        // that split, which all have their Shift as a part of the chord, and
-        // Insert, which pastes).
-        assert_eq!(commands, 47 * 2 + 3 + 4 + 4 + 4 + 1);
+        // that split, which all have their Shift as a part of the chord, the
+        // arrows that move the focus, which are without it, and Insert,
+        // which pastes).
+        assert_eq!(commands, 47 * 2 + 3 + 4 + 4 + 4 + 4 + 1);
     }
 
     #[test]
@@ -905,11 +919,12 @@ mod tests {
         for mode in [Mode::Insert, Mode::Normal, Mode::Visual] {
             assert_bound(mode, FOCUS);
         }
-        // No other Alt chord is taken from the shell, and not these four
+        // No other Alt chord is taken from the shell, and not these eight
         // under another modifier.
-        let others = ["alt+b", "alt+f", "alt+d", "alt+.", "alt+enter", "alt+left"];
+        let others = ["alt+b", "alt+f", "alt+d", "alt+.", "alt+enter", "alt+home"];
         assert_unbound(Mode::Insert, &others);
         assert_unbound(Mode::Insert, &["ctrl+alt+j", "alt+super+l"]);
+        assert_unbound(Mode::Insert, &["ctrl+alt+left", "alt+shift+up"]);
     }
 
     /// The panes of a tab are read in turn, resized, zoomed and typed in

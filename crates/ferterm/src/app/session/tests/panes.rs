@@ -137,6 +137,8 @@ fn the_zoom_ends_when_the_keyboard_goes_to_another_pane_by_any_way() {
         // By direction, also where there is no pane to go to.
         ("alt+h", Some(0)),
         ("alt+l", Some(2)),
+        ("alt+left", Some(0)),
+        ("alt+right", Some(2)),
         // In turn.
         ("alt+]", Some(0)),
         ("alt+[", Some(1)),

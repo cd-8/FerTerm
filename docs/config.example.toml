@@ -703,12 +703,12 @@ scheme = "Tabby Default"
 #
 # focus_pane_left, focus_pane_down, focus_pane_up and focus_pane_right take
 # the keyboard to the pane on that side. They are on alt+h, j, k and l in
-# every mode, so in insert mode these four keys do not reach the shell. A
-# program that has a use for one of them gets it back when the key is
-# unbound in [keys.insert], as "alt+h" is in the example there. The panes
-# are reached all the same: from normal mode, where the four keys are
-# still bound, and by a click in one, which takes the keyboard there in
-# any mode.
+# every mode, and on alt with the arrow that points to that side, so in
+# insert mode these eight keys do not reach the shell. A program that has
+# a use for one of them gets it back when the key is unbound in
+# [keys.insert], as "alt+h" is in the example there. The panes are reached
+# all the same: from normal mode, where the keys are still bound, and by a
+# click in one, which takes the keyboard there in any mode.
 #
 # focus_next_pane and focus_previous_pane take the keyboard to the pane
 # after the one it is in, or before it, in reading order: the panes are
