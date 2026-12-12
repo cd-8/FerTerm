@@ -2,6 +2,8 @@
 
 A terminal emulator for Windows, written in Rust. It runs shells through ConPTY and draws its own window on the CPU. The layout and most features follow the Tabby terminal. The release build is a single executable of about 2.3 MB and uses no CPU while idle.
 
+![A window with three tabs and three split panes](docs/images/main.png)
+
 ## Features
 
 - Tabs and split panes. Panes can be zoomed, resized from the keyboard, and typed into all at once.
@@ -16,6 +18,20 @@ A terminal emulator for Windows, written in Rust. It runs shells through ConPTY 
 - Bell, notifications when a tab shows activity or goes quiet, and a warning before pasting several lines.
 - Global hotkey with an optional console docked to a screen edge, always on top, full screen and opacity.
 - Portable mode: a `data` folder next to `ferterm.exe` holds the config and the saved session.
+
+## Screenshots
+
+The settings page, with the built-in colour schemes:
+
+![Settings page showing the list of colour schemes](docs/images/settings.png)
+
+The profile list, with saved connections and detected shells:
+
+![Profile list with SSH and Telnet profiles and installed shells](docs/images/profiles.png)
+
+The command palette:
+
+![Command palette filtered to the split commands](docs/images/palette.png)
 
 ## Default keys
 
