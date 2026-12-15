@@ -80,6 +80,9 @@ pub struct Theme {
     /// and the tabs in its strip. They are there to be seen when looked for
     /// and not otherwise, so this wants to be near `background`.
     pub separator: Rgb,
+    /// The line along the tab that is shown, which joins it to the
+    /// terminal below it.
+    pub tab_line: Rgb,
     /// What marks the one of several that the keyboard is in: the lines
     /// along the focused pane, and the active tab in the strip.
     pub accent: Rgb,
@@ -121,6 +124,9 @@ impl Default for Theme {
             // The red Windows gives its own close button.
             close_hover: Rgb(0xC4, 0x2B, 0x1C),
             separator: Rgb(0x3A, 0x3A, 0x3A),
+            // The background, 111/255 of the way to the text, as a scheme's
+            // window has it worked out.
+            tab_line: Rgb(0x60, 0x60, 0x60),
             accent: Rgb(0x4C, 0x9A, 0xE8),
         }
     }

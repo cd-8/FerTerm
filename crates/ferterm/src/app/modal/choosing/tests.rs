@@ -1041,7 +1041,7 @@ fn moving_the_selection_changes_the_scheme_that_is_previewed() {
 #[test]
 fn what_is_typed_narrows_the_schemes_and_the_best_find_is_previewed() {
     let (mut choosing, terminal) = open_schemes(schemes::DEFAULT, 60, 12);
-    type_text(&mut choosing, "solar");
+    type_text(&mut choosing, "solarized");
     assert_eq!(previewed(&choosing), "Solarized Dark");
     press(&mut choosing, Key::Down);
     assert_eq!(previewed(&choosing), "Solarized Light");
@@ -1053,7 +1053,7 @@ fn what_is_typed_narrows_the_schemes_and_the_best_find_is_previewed() {
     assert_eq!(press(&mut choosing, Key::Enter), Outcome::Stay);
     assert_eq!(
         listed(&mut choosing, &terminal),
-        ["scheme: solarzzz", " no colour scheme is called that"]
+        ["scheme: solarizedzzz", " no colour scheme is called that"]
     );
 }
 

@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::config::chrome;
 
 fn named(name: &str) -> &'static Scheme {
     find(name).unwrap_or_else(|| panic!("no scheme is called {name}"))
@@ -267,11 +266,20 @@ fn contrast(one: Rgb, other: Rgb) -> f64 {
 #[test]
 fn the_window_of_every_scheme_can_be_told_from_its_terminal() {
     for scheme in ALL {
-        let chrome = chrome::derive(scheme.foreground, scheme.background, &scheme.ansi);
-        // The strip is the way from the background that Tabby makes it: more
-        // of what the scheme is, darker for a dark one and lighter for a
-        // light one. For a light one that has a white background that is
-        // no way at all.
+        let chrome = scheme.chrome();
+        assert_ne!(chrome.separator, scheme.background, "{}", scheme.name);
+        assert_ne!(chrome.tab_line, scheme.background, "{}", scheme.name);
+        // The strip's text can be read on the strip.
+        let contrast = contrast(chrome.strip_text, chrome.strip);
+        assert!(contrast >= 3.9, "{}: {contrast}", scheme.name);
+        if scheme.window.is_some() {
+            assert_ne!(chrome.strip, scheme.background, "{}", scheme.name);
+            continue;
+        }
+        // A strip that is worked out is the way from the background that
+        // Tabby makes it: more of what the scheme is, darker for a dark one
+        // and lighter for a light one. For a light one that has a white
+        // background that is no way at all.
         let brightness =
             |[red, green, blue]: Rgb| u32::from(red) + u32::from(green) + u32::from(blue);
         if scheme.is_dark() {
@@ -287,17 +295,13 @@ fn the_window_of_every_scheme_can_be_told_from_its_terminal() {
                 scheme.name
             );
         }
-        assert_ne!(chrome.separator, scheme.background, "{}", scheme.name);
-        // The strip's text can be read on the strip.
-        let contrast = contrast(chrome.strip_text, chrome.strip);
-        assert!(contrast >= 3.9, "{}: {contrast}", scheme.name);
     }
 }
 
 #[test]
 fn the_colours_that_mark_things_in_the_text_can_be_told_apart() {
     for scheme in ALL {
-        let chrome = chrome::derive(scheme.foreground, scheme.background, &scheme.ansi);
+        let chrome = scheme.chrome();
         let marks = [
             ("the background", scheme.background),
             ("the search match", chrome.search_match),
@@ -310,4 +314,65 @@ fn the_colours_that_mark_things_in_the_text_can_be_told_apart() {
             }
         }
     }
+}
+
+#[test]
+fn only_solar_has_a_window_of_its_own() {
+    for scheme in ALL {
+        assert_eq!(
+            scheme.window.is_some(),
+            scheme.name == "Solar",
+            "{}",
+            scheme.name
+        );
+    }
+}
+
+#[test]
+fn a_published_schemes_window_is_worked_out_from_it() {
+    let nord = named("Nord");
+    let worked_out = crate::config::chrome::derive(nord.foreground, nord.background, &nord.ansi);
+    assert_eq!(nord.chrome(), worked_out);
+}
+
+/// Solar is the tracker's look, so its colours are the look's. A few of them
+/// are spelled out here, so that a slip in the table shows.
+#[test]
+fn solar_is_the_trackers_look() {
+    let solar = named("Solar");
+    assert!(solar.is_dark());
+    // `--sky`, `--fg` and `--light`.
+    assert_eq!(solar.background, hex(0x0E1716));
+    assert_eq!(solar.foreground, hex(0xF3E9DC));
+    assert_eq!(solar.cursor, hex(0xFF882A));
+    // The patina, the warning and what is late.
+    assert_eq!(solar.ansi[6], hex(0x6FA894));
+    assert_eq!(solar.ansi[3], hex(0xF2C46D));
+    assert_eq!(solar.ansi[9], hex(0xFF9F8F));
+    // The sun marks the pane and the tab that are chosen.
+    let window = solar.chrome();
+    assert_eq!(window.accent, hex(0xFF882A));
+    assert_eq!(window.tab_line, hex(0xFF882A));
+    assert_eq!(window.current_match, hex(0xFF882A));
+    // The panels are raised over the sky, as in the look, and not sunk as
+    // a worked-out strip is.
+    let brightness = |[red, green, blue]: Rgb| u32::from(red) + u32::from(green) + u32::from(blue);
+    assert!(brightness(window.strip) > brightness(solar.background));
+}
+
+#[test]
+fn every_colour_of_solar_can_be_read_on_its_background() {
+    let solar = named("Solar");
+    // All but black, which is for a background of its own, as in most
+    // schemes.
+    for (entry, colour) in solar.ansi.iter().enumerate().skip(1) {
+        let contrast = contrast(*colour, solar.background);
+        assert!(contrast >= 4.5, "entry {entry}: {contrast}");
+    }
+    let window = solar.chrome();
+    // The sun, where it marks the strip and the panes.
+    assert!(contrast(window.accent, window.strip) >= 4.5);
+    assert!(contrast(window.accent, solar.background) >= 4.5);
+    // White on the close button under the pointer.
+    assert!(contrast([255; 3], window.close_hover) >= 3.0);
 }

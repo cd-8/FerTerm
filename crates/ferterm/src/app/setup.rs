@@ -1257,6 +1257,7 @@ fn colors_theme(colors: &Colors) -> Theme {
         strip_text,
         close_hover,
         separator,
+        tab_line,
         accent,
     } = colors.resolve();
     let rgb = |[red, green, blue]: config::Rgb| Rgb(red, green, blue);
@@ -1273,6 +1274,7 @@ fn colors_theme(colors: &Colors) -> Theme {
         strip_text: rgb(strip_text),
         close_hover: rgb(close_hover),
         separator: rgb(separator),
+        tab_line: rgb(tab_line),
         accent: rgb(accent),
     }
 }
@@ -2739,6 +2741,7 @@ mod tests {
         assert_eq!(theme.ansi[15], Rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(theme.strip, Rgb(0x0D, 0x0D, 0x0D));
         assert_eq!(theme.strip_text, Rgb(0x7A, 0x7A, 0x7A));
+        assert_eq!(theme.tab_line, Rgb(0x65, 0x65, 0x65));
         assert_eq!(theme.accent, theme.ansi[4]);
     }
 
@@ -2758,6 +2761,7 @@ mod tests {
             strip_text: Some([8, 0, 0xF0]),
             close_hover: Some([9, 0, 0xF0]),
             separator: Some([10, 0, 0xF0]),
+            tab_line: Some([13, 0, 0xF0]),
             accent: Some([11, 0, 0xF0]),
             ..Colors::default()
         };
@@ -2774,6 +2778,7 @@ mod tests {
             strip_text: Rgb(8, 0, 0xF0),
             close_hover: Rgb(9, 0, 0xF0),
             separator: Rgb(10, 0, 0xF0),
+            tab_line: Rgb(13, 0, 0xF0),
             accent: Rgb(11, 0, 0xF0),
         };
         assert_eq!(colors_theme(&colors), expected);

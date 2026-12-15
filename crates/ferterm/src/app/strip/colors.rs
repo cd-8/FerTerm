@@ -2,21 +2,18 @@
 //! from the theme.
 //!
 //! There is no colour of the strip that a user sets besides those of the
-//! theme: the dimmed text of the tabs that are not shown, the line along the
-//! top of the one that is, and the rest follow from the theme's foreground
-//! and background, so that they fit any scheme. [`Colors::of`] is the one
-//! place that says how.
+//! theme: the dimmed text of the tabs that are not shown and the rest follow
+//! from the theme's foreground and background, so that they fit any scheme.
+//! [`Colors::of`] is the one place that says how.
 
 use super::Look;
 use crate::render::{Rgb, Theme};
 
 /// How far from the background to the foreground, out of 255, the text of a
-/// tab that is not shown is, and the line along the top of the one that is.
-/// They are the shares that give the Tabby terminal's `#7a7a7a` and
-/// `#656565` for a foreground of `#cacaca` on a background of `#171717`,
-/// the colours it shows its tabs in by default.
+/// tab that is not shown is. It is the share that gives the Tabby
+/// terminal's `#7a7a7a` for a foreground of `#cacaca` on a background of
+/// `#171717`, the colour it shows those tabs in by default.
 const DIMMED_TEXT: u8 = 141;
-const INDICATOR: u8 = 111;
 
 /// How far, out of 255, the number of a tab is from the colour behind it to
 /// that of its title: 40%.
@@ -50,7 +47,7 @@ pub struct Colors {
     pub text: Rgb,
     /// The title of a tab that is not shown.
     pub dimmed_text: Rgb,
-    /// The line along the top of the tab that is shown.
+    /// The line along the top of the tab that is shown: the theme's.
     pub indicator: Rgb,
     /// What lies behind the tab that is shown, which has no colour of its
     /// own: that of the terminal below it.
@@ -71,7 +68,7 @@ impl Colors {
             bar: theme.strip,
             text: foreground,
             dimmed_text: background.mix(foreground, DIMMED_TEXT),
-            indicator: background.mix(foreground, INDICATOR),
+            indicator: theme.tab_line,
             background,
             activity: theme.strip.mix(foreground, ACTIVITY),
             progress: theme.ansi[4],
@@ -115,6 +112,7 @@ mod tests {
             background: Rgb(0x17, 0x17, 0x17),
             strip: Rgb(0x0d, 0x0d, 0x0d),
             strip_text: Rgb(0xca, 0xca, 0xca),
+            tab_line: Rgb(0x65, 0x65, 0x65),
             ..Theme::default()
         }
     }
@@ -144,6 +142,13 @@ mod tests {
     }
 
     #[test]
+    fn the_line_along_the_tab_is_the_themes() {
+        let mut theme = tabby();
+        theme.tab_line = Rgb(4, 5, 6);
+        assert_eq!(Colors::of(&theme).indicator, Rgb(4, 5, 6));
+    }
+
+    #[test]
     fn the_icons_are_three_quarters_of_the_way_from_the_strip_to_its_text() {
         let mut theme = tabby();
         theme.strip = Rgb(0, 0, 0);
@@ -153,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dimmed_text_and_the_line_lie_between_the_background_and_the_foreground() {
+    fn the_dimmed_text_lies_between_the_background_and_the_foreground() {
         // Whatever the scheme: a light one, a dark one, one with no contrast.
         let schemes = [
             (Rgb(0x20, 0x20, 0x20), Rgb(0xee, 0xee, 0xee)),
@@ -176,7 +181,6 @@ mod tests {
                     && channel(background.2, foreground.2, color.2)
             };
             assert!(between(colors.dimmed_text), "{background:?} {foreground:?}");
-            assert!(between(colors.indicator), "{background:?} {foreground:?}");
             // And the text of the tab that is shown is the foreground.
             assert_eq!(colors.text, foreground);
         }

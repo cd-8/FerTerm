@@ -74,8 +74,8 @@ fn the_colours_the_example_shows_are_the_ones_that_the_scheme_gives() {
         .lines()
         .filter(|line| !line.starts_with('#') && line.contains(" = \"#"))
         .collect();
-    // The twelve colours and the sixteen of the table.
-    assert_eq!(set.len(), 12 + 16);
+    // The thirteen colours and the sixteen of the table.
+    assert_eq!(set.len(), 13 + 16);
     assert_ne!(settings, Settings::default());
     assert_eq!(
         settings.colors.resolve(),

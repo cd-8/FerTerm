@@ -145,7 +145,7 @@ fn choosing_the_scheme_that_is_in_use_is_a_choice_too() {
 fn what_is_typed_narrows_the_list_and_shows_the_best_find() {
     let (mut session, _shells) = session();
     session.execute(CHOOSE);
-    for c in "solar".chars() {
+    for c in "solarized".chars() {
         session.key_press(Key::Char(c), NO_MODS);
     }
     assert_eq!(listed(&mut session), ["Solarized Dark", "Solarized Light"]);
@@ -154,6 +154,23 @@ fn what_is_typed_narrows_the_list_and_shows_the_best_find() {
     assert_eq!(shown(&session), "Solarized Light");
     press(&mut session, "enter");
     assert_eq!(session.take_kept_scheme().unwrap().name, "Solarized Light");
+    close(session);
+}
+
+#[test]
+fn solar_is_found_before_the_schemes_whose_names_begin_with_it() {
+    let (mut session, _shells) = session();
+    session.execute(CHOOSE);
+    for c in "solar".chars() {
+        session.key_press(Key::Char(c), NO_MODS);
+    }
+    assert_eq!(
+        listed(&mut session),
+        ["Solar", "Solarized Dark", "Solarized Light"]
+    );
+    assert_eq!(shown(&session), "Solar");
+    press(&mut session, "enter");
+    assert_eq!(session.take_kept_scheme().unwrap().name, "Solar");
     close(session);
 }
 

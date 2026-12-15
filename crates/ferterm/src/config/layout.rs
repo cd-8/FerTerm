@@ -366,6 +366,7 @@ const COLORS: Keys = &[
         Takes::Color(|colors| &mut colors.close_hover),
     ),
     ("separator", Takes::Color(|colors| &mut colors.separator)),
+    ("tab_line", Takes::Color(|colors| &mut colors.tab_line)),
     ("accent", Takes::Color(|colors| &mut colors.accent)),
     ("ansi", Takes::Table(ANSI)),
 ];
@@ -528,6 +529,7 @@ pub(super) mod tests {
                 "colors.strip_text",
                 "colors.close_hover",
                 "colors.separator",
+                "colors.tab_line",
                 "colors.accent",
                 "colors.ansi",
                 "colors.ansi.black",
@@ -594,13 +596,14 @@ pub(super) mod tests {
             colors.strip_text,
             colors.close_hover,
             colors.separator,
+            colors.tab_line,
             colors.accent,
         ];
         seen.extend(colors.ansi);
         seen.sort();
         let expected: Vec<Option<Rgb>> = (1..=count).map(|number| Some([number, 0, 0])).collect();
         assert_eq!(seen, expected);
-        assert_eq!(count, 28);
+        assert_eq!(count, 29);
     }
 
     #[test]

@@ -543,13 +543,15 @@ restore = true
 # The colours of the terminal and of the window around it.
 #
 # They come from a colour scheme, which gives the text, what lies behind it,
-# the cursor, the selection and the sixteen colours that programs ask for
-# by number. FerTerm works out the colours of the window from those, as
-# Tabby does: the strip, its text, the lines between panes, and the colours
-# that mark what a search or hint mode found. Every other key below sets one
-# colour in place of the scheme's own, and a colour that is not set is the
-# scheme's, which is why they are all commented out: take the # off a line
-# to set it, and put it back to have the scheme's again. They show the
+# the cursor, the selection and the sixteen colours that programs ask for by
+# number. FerTerm works out the colours of the window from those, as Tabby
+# does: the strip, its text, the lines between panes, and the colours that
+# mark what a search or hint mode found. Solar, sun orange on copper patina,
+# is made for the window as well: it has all of those of its own, and keeps
+# them when the text or its background is set. Every other key below sets
+# one colour in place of the scheme's own, and a colour that is not set is
+# the scheme's, which is why they are all commented out: take the # off a
+# line to set it, and put it back to have the scheme's again. They show the
 # colours of the scheme set below, the default. Each of them is a colour
 # written as "#RRGGBB": two hexadecimal digits each for red, green and blue.
 #
@@ -564,9 +566,9 @@ restore = true
 #   Cobalt2, Dracula, Everforest Dark Hard, GitHub Dark Default, GitHub
 #   Light Default, Gruvbox Dark, Gruvbox Light, Kanagawa Wave, Light Owl,
 #   Material, Monokai Classic, Monokai Remastered, Night Owl, Nightfox,
-#   Nord, One Half Dark, One Half Light, Rose Pine, Snazzy, Solarized
-#   Dark, Solarized Light, TokyoNight, TokyoNight Day, TokyoNight Storm,
-#   Tomorrow, Tomorrow Night, Ubuntu, Zenburn.
+#   Nord, One Half Dark, One Half Light, Rose Pine, Snazzy, Solar,
+#   Solarized Dark, Solarized Light, TokyoNight, TokyoNight Day,
+#   TokyoNight Storm, Tomorrow, Tomorrow Night, Ubuntu, Zenburn.
 scheme = "Tabby Default"
 # Text that asks for no colour of its own.
 # foreground = "#CACACA"
@@ -594,6 +596,8 @@ scheme = "Tabby Default"
 # close_hover = "#FF615A"
 # The lines between the panes of a window and between its tabs.
 # separator = "#252525"
+# The line along the top of the tab that is shown.
+# tab_line = "#656565"
 # What marks the pane and the tab that the keyboard is in.
 # accent = "#5DA9F6"
 

@@ -22,6 +22,7 @@
 //! | `strip`, the tab bar | the background, *more* by 0.25 and again by 0.25 | `--theme-bg-more-2` |
 //! | `strip_text` | the foreground *more* by 0.5, moved in lightness until it has a contrast of 4 against the strip, if it has less | `--theme-fg-more-2` |
 //! | `separator` | the background, 8% of the way to the foreground | `--theme-bg-less-2` |
+//! | `tab_line` | the background, 111/255 of the way to the foreground | none: the line Tabby's terminal draws along its tab is `#656565` with its default scheme, and this is the share that gives it |
 //! | `accent` | ANSI blue, entry 4 | `--bs-primary` |
 //! | `close_hover` | ANSI red, entry 1 | `--bs-danger` |
 //! | `hint` | ANSI magenta, entry 5 | `--bs-purple` |
@@ -42,6 +43,10 @@
 //!
 //! The selection is the other colour that follows from the scheme.
 //! [`selection_tint`] says how.
+//!
+//! A scheme can also give its window colours of its own, in place of all of
+//! these (see `Scheme::window`), as those FerTerm has from a look of its own
+//! do: they are made for the window as much as for the terminal.
 
 use super::settings::Rgb;
 
@@ -57,6 +62,10 @@ const DIMMED_STEP: f64 = 0.5;
 
 /// How far a separator is from the background towards the text, out of 1.
 const SEPARATOR_AMOUNT: f64 = 0.08;
+
+/// How far the line along the tab that is shown is from the background
+/// towards the text, out of 1.
+const TAB_LINE_AMOUNT: f64 = 111.0 / 255.0;
 
 /// The entries of the scheme that the colour of the hints is taken from,
 /// in the order they are tried in: the first that is not the colour of
@@ -75,6 +84,8 @@ pub struct Chrome {
     pub strip_text: Rgb,
     /// The lines between panes and between tabs.
     pub separator: Rgb,
+    /// The line along the tab that is shown.
+    pub tab_line: Rgb,
     /// What marks the pane and the tab that the keyboard is in.
     pub accent: Rgb,
     /// What lies behind the close button while the pointer is on it.
@@ -120,6 +131,7 @@ pub fn derive(foreground: Rgb, background: Rgb, ansi: &[Rgb; 16]) -> Chrome {
         strip: strip.to_rgb(),
         strip_text: strip_text.to_rgb(),
         separator: mix(background, foreground, SEPARATOR_AMOUNT),
+        tab_line: mix(background, foreground, TAB_LINE_AMOUNT),
         accent: ansi[4],
         close_hover: ansi[1],
         hint,
@@ -414,6 +426,28 @@ mod tests {
         // contrast of 4 against the tab bar.
         assert_eq!(chrome.strip_text, hex(0x7A7A7A));
         assert_eq!(chrome.separator, hex(0x252525));
+        // The line along its tab.
+        assert_eq!(chrome.tab_line, hex(0x656565));
+    }
+
+    #[test]
+    fn the_tab_line_lies_between_the_background_and_the_foreground() {
+        let ansi = [hex(0); 16];
+        // A light scheme, a dark one, and one with no contrast at all.
+        for (foreground, background) in [
+            (hex(0x202020), hex(0xEEEEEE)),
+            (hex(0xFFFFFF), hex(0x101010)),
+            (hex(0x556677), hex(0x556677)),
+        ] {
+            let line = derive(foreground, background, &ansi).tab_line;
+            for channel in 0..3 {
+                let (low, high) = (
+                    foreground[channel].min(background[channel]),
+                    foreground[channel].max(background[channel]),
+                );
+                assert!((low..=high).contains(&line[channel]), "{line:?}");
+            }
+        }
     }
 
     #[test]

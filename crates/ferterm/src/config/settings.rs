@@ -486,6 +486,8 @@ pub struct Colors {
     /// The lines between the panes of a window and between the tabs in its
     /// strip.
     pub separator: Option<Rgb>,
+    /// The line along the tab that is shown.
+    pub tab_line: Option<Rgb>,
     /// What marks the pane and the tab that the keyboard is in.
     pub accent: Option<Rgb>,
 }
@@ -515,6 +517,7 @@ impl Colors {
             strip_text: None,
             close_hover: None,
             separator: None,
+            tab_line: None,
             accent: None,
         }
     }
@@ -535,14 +538,18 @@ impl Colors {
     /// What follows from the text, its background and the sixteen colours
     /// follows from them as the file has set them. A file that gives
     /// another background gets a strip, lines between panes and a
-    /// selection that go with that background.
+    /// selection that go with that background. A scheme that has colours
+    /// of its own for the window keeps them whatever the file sets: they
+    /// are as much the scheme's as its text is.
     pub fn resolve(&self) -> Resolved {
         let scheme = self.scheme;
         let foreground = self.foreground.unwrap_or(scheme.foreground);
         let background = self.background.unwrap_or(scheme.background);
         let ansi: [Rgb; 16] =
             std::array::from_fn(|index| self.ansi[index].unwrap_or(scheme.ansi[index]));
-        let chrome = chrome::derive(foreground, background, &ansi);
+        let chrome = scheme
+            .window
+            .unwrap_or_else(|| chrome::derive(foreground, background, &ansi));
         Resolved {
             foreground,
             background,
@@ -558,6 +565,7 @@ impl Colors {
             strip_text: self.strip_text.unwrap_or(chrome.strip_text),
             close_hover: self.close_hover.unwrap_or(chrome.close_hover),
             separator: self.separator.unwrap_or(chrome.separator),
+            tab_line: self.tab_line.unwrap_or(chrome.tab_line),
             accent: self.accent.unwrap_or(chrome.accent),
         }
     }
@@ -579,6 +587,7 @@ pub struct Resolved {
     pub strip_text: Rgb,
     pub close_hover: Rgb,
     pub separator: Rgb,
+    pub tab_line: Rgb,
     pub accent: Rgb,
 }
 
@@ -652,9 +661,10 @@ mod tests {
             colors.strip_text,
             colors.close_hover,
             colors.separator,
+            colors.tab_line,
             colors.accent,
         ];
-        assert_eq!(all, [None; 12]);
+        assert_eq!(all, [None; 13]);
         assert_eq!(colors.ansi, [None; 16]);
     }
 
@@ -669,6 +679,7 @@ mod tests {
         // What follows from the scheme, as Tabby has it.
         assert_eq!(colors.strip, [0x0D, 0x0D, 0x0D]);
         assert_eq!(colors.strip_text, [0x7A, 0x7A, 0x7A]);
+        assert_eq!(colors.tab_line, [0x65, 0x65, 0x65]);
         assert_eq!(colors.accent, colors.ansi[4]);
         assert_eq!(colors.selection, [0x8F, 0x8F, 0x8F]);
     }
@@ -725,6 +736,29 @@ mod tests {
         assert_eq!(resolved.background, nord.background);
         assert_eq!(resolved.ansi, nord.ansi);
         assert_eq!(Colors::of(nord).resolve().cursor, nord.cursor);
+    }
+
+    #[test]
+    fn a_scheme_with_a_window_of_its_own_is_shown_in_it() {
+        let solar = schemes::find("solar").unwrap();
+        let own = solar.window.unwrap();
+        let resolved = Colors::of(solar).resolve();
+        assert_eq!(resolved.strip, own.strip);
+        assert_eq!(resolved.tab_line, own.tab_line);
+        assert_eq!(resolved.accent, own.accent);
+        assert_eq!(resolved.hint, own.hint);
+        // Its accent is its own and not its blue, as a worked-out one is.
+        assert_ne!(resolved.accent, solar.ansi[4]);
+        // Another background leaves the window as the scheme has it, and a
+        // colour that the file sets still takes the place of its own.
+        let colors = Colors {
+            background: Some([0x20, 0x30, 0x50]),
+            accent: Some([1, 2, 3]),
+            ..Colors::of(solar)
+        };
+        let set = colors.resolve();
+        assert_eq!(set.strip, own.strip);
+        assert_eq!(set.accent, [1, 2, 3]);
     }
 
     /// A window that is not asked to be anything else is the plain window
