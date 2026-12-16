@@ -7,7 +7,7 @@ use ferterm_core::{CursorShape, Size};
 
 use super::chrome;
 use super::profile::{OnExit, Profile};
-use super::schemes::{self, Scheme};
+use super::schemes::{self, Scheme, Sun};
 use crate::command::{Command, Mode};
 
 /// Everything a user can set.
@@ -490,6 +490,10 @@ pub struct Colors {
     pub tab_line: Option<Rgb>,
     /// What marks the pane and the tab that the keyboard is in.
     pub accent: Option<Rgb>,
+    /// Whether the scheme's sky is painted behind the text, for a scheme
+    /// that has one (see [`Scheme::sun`]). Off, its background is its colour
+    /// and nothing else, as any other scheme's is.
+    pub backdrop: bool,
 }
 
 impl Default for Colors {
@@ -519,6 +523,7 @@ impl Colors {
             separator: None,
             tab_line: None,
             accent: None,
+            backdrop: true,
         }
     }
 
@@ -540,7 +545,9 @@ impl Colors {
     /// another background gets a strip, lines between panes and a
     /// selection that go with that background. A scheme that has colours
     /// of its own for the window keeps them whatever the file sets: they
-    /// are as much the scheme's as its text is.
+    /// are as much the scheme's as its text is. So does its sky, which is
+    /// painted over whatever background is set, unless the file says that
+    /// there is to be none.
     pub fn resolve(&self) -> Resolved {
         let scheme = self.scheme;
         let foreground = self.foreground.unwrap_or(scheme.foreground);
@@ -567,6 +574,7 @@ impl Colors {
             separator: self.separator.unwrap_or(chrome.separator),
             tab_line: self.tab_line.unwrap_or(chrome.tab_line),
             accent: self.accent.unwrap_or(chrome.accent),
+            sun: scheme.sun.filter(|_| self.backdrop),
         }
     }
 }
@@ -589,6 +597,8 @@ pub struct Resolved {
     pub separator: Rgb,
     pub tab_line: Rgb,
     pub accent: Rgb,
+    /// The sun of the sky painted behind the text, if there is one.
+    pub sun: Option<Sun>,
 }
 
 /// One change to the built-in key bindings.
@@ -666,6 +676,7 @@ mod tests {
         ];
         assert_eq!(all, [None; 13]);
         assert_eq!(colors.ansi, [None; 16]);
+        assert!(colors.backdrop);
     }
 
     #[test]
@@ -682,6 +693,8 @@ mod tests {
         assert_eq!(colors.tab_line, [0x65, 0x65, 0x65]);
         assert_eq!(colors.accent, colors.ansi[4]);
         assert_eq!(colors.selection, [0x8F, 0x8F, 0x8F]);
+        // A published scheme has no sky.
+        assert_eq!(colors.sun, None);
     }
 
     #[test]
@@ -759,6 +772,34 @@ mod tests {
         let set = colors.resolve();
         assert_eq!(set.strip, own.strip);
         assert_eq!(set.accent, [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_scheme_with_a_sky_has_it_behind_any_background_unless_the_file_says_no() {
+        let solar = schemes::find("solar").unwrap();
+        assert!(solar.sun.is_some());
+        assert_eq!(Colors::of(solar).resolve().sun, solar.sun);
+        let another_background = Colors {
+            background: Some([0x20, 0x30, 0x50]),
+            ..Colors::of(solar)
+        };
+        assert_eq!(another_background.resolve().sun, solar.sun);
+        let without = Colors {
+            backdrop: false,
+            ..Colors::of(solar)
+        };
+        let resolved = without.resolve();
+        assert_eq!(resolved.sun, None);
+        // Everything else is as it was.
+        assert_eq!(
+            Resolved {
+                sun: solar.sun,
+                ..resolved
+            },
+            Colors::of(solar).resolve()
+        );
+        // And the setting stays with another scheme.
+        assert!(!without.with_scheme(schemes::DEFAULT).backdrop);
     }
 
     /// A window that is not asked to be anything else is the plain window

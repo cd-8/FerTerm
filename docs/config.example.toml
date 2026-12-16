@@ -548,10 +548,11 @@ restore = true
 # does: the strip, its text, the lines between panes, and the colours that
 # mark what a search or hint mode found. Solar, sun orange on copper patina,
 # is made for the window as well: it has all of those of its own, and keeps
-# them when the text or its background is set. Every other key below sets
-# one colour in place of the scheme's own, and a colour that is not set is
-# the scheme's, which is why they are all commented out: take the # off a
-# line to set it, and put it back to have the scheme's again. They show the
+# them when the text or its background is set, and it paints a sky behind
+# the text (see backdrop). Every other key below but backdrop sets one
+# colour in place of the scheme's own, and a colour that is not set is the
+# scheme's, which is why they are all commented out: take the # off a line
+# to set it, and put it back to have the scheme's again. They show the
 # colours of the scheme set below, the default. Each of them is a colour
 # written as "#RRGGBB": two hexadecimal digits each for red, green and blue.
 #
@@ -600,6 +601,13 @@ scheme = "Tabby Default"
 # tab_line = "#656565"
 # What marks the pane and the tab that the keyboard is in.
 # accent = "#5DA9F6"
+# Whether a scheme that paints a sky behind its text paints it: true or
+# false. Solar does, as the look it comes from does: a low sun in the
+# bottom-right corner breaking through haze, with film grain over all of
+# it, and the strip a panel over that sky. The sun is dimmed so that text
+# can be read over it. With backdrop = false the background is its colour
+# and nothing else, as for any other scheme.
+backdrop = true
 
 # The sixteen colours that programs ask for by number: eight colours, then
 # the bright variant of each. Each is a colour written as "#RRGGBB", and

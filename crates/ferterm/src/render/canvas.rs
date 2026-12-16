@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use super::color::Rgb;
+use super::sky::Sky;
 
 /// A pixel buffer owned by the caller, for the renderer to draw into.
 ///
@@ -15,12 +16,18 @@ use super::color::Rgb;
 /// Positions are in pixels from the top-left corner, x growing rightwards and
 /// y downwards. All drawing is clipped: positions may be negative or beyond
 /// the edges, and whatever falls outside the canvas is skipped.
+///
+/// A canvas may have a sky to paint in place of two colours: see
+/// [`Canvas::with_sky`].
 pub struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: usize,
     /// Rows that are both asked for and present in `pixels`, so that
     /// `width * height <= pixels.len()`.
     height: usize,
+    /// The sky painted in place of its colours, if any. It is the size of
+    /// the canvas.
+    sky: Option<&'a Sky>,
 }
 
 impl<'a> Canvas<'a> {
@@ -35,7 +42,22 @@ impl<'a> Canvas<'a> {
             pixels,
             width,
             height: rows_present.min(height as usize),
+            sky: None,
         }
+    }
+
+    /// Wraps a buffer as [`Canvas::new`] does, with a sky painted for a
+    /// picture of the same size, if there is one. Where the canvas is to be
+    /// filled with the colour the sky stands in for, it is painted with the
+    /// sky at that place instead, and where it is to be filled with the
+    /// colour of its panel, with the panel over the sky: everything drawn
+    /// on the theme's background and on its strip, then, which is drawn
+    /// over in the same way as on those colours. A sky painted for a
+    /// picture of another size is not used.
+    pub fn with_sky(pixels: &'a mut [u32], width: u32, height: u32, sky: Option<&'a Sky>) -> Self {
+        let mut canvas = Canvas::new(pixels, width, height);
+        canvas.sky = sky.filter(|sky| sky.size() == (width, height));
+        canvas
     }
 
     /// Fills the rectangle of `width` by `height` pixels whose top-left
@@ -57,9 +79,24 @@ impl<'a> Canvas<'a> {
         let Some((columns, rows)) = self.visible(rect) else {
             return;
         };
-        let pixel = to_pixel(color);
-        for row in rows {
-            self.row_mut(row, columns.clone()).fill(pixel);
+        match self.sky {
+            Some(sky) if color == sky.background() => {
+                for row in rows {
+                    let sky = sky.row(row, columns.clone());
+                    self.row_mut(row, columns.clone()).copy_from_slice(sky);
+                }
+            }
+            Some(sky) if color == sky.panel() => {
+                for row in rows {
+                    sky.paint_panel(row, columns.start, self.row_mut(row, columns.clone()));
+                }
+            }
+            _ => {
+                let pixel = to_pixel(color);
+                for row in rows {
+                    self.row_mut(row, columns.clone()).fill(pixel);
+                }
+            }
         }
     }
 
@@ -285,6 +322,78 @@ mod tests {
         let bitmap = [0, 0, 0, 0, 0, 0, 0, 0, 255];
         canvas.blend_coverage(-2, -2, 3, &bitmap, everywhere, RED);
         assert_eq!(touched(&pixels, 2), [(0, 0)]);
+    }
+
+    /// A sky for a canvas of `width` by `height`, which stands in for
+    /// `BACKGROUND` and has a panel of `PANEL`.
+    fn sky(width: u32, height: u32) -> Sky {
+        use super::super::sky::{Scene, Sun};
+        let color = Rgb(200, 120, 60);
+        let sun = Sun {
+            tint: color,
+            tint_deep: color,
+            light: color,
+            light_soft: color,
+            light_pale: color,
+            light_deep: color,
+            light_ember: color,
+        };
+        Sky::paint(Scene {
+            sun,
+            background: BACKGROUND,
+            panel: PANEL,
+            width,
+            height,
+            scale: 1.0,
+        })
+    }
+
+    const BACKGROUND: Rgb = Rgb(10, 20, 30);
+    const PANEL: Rgb = Rgb(40, 50, 60);
+
+    #[test]
+    fn a_canvas_with_a_sky_paints_it_in_place_of_the_background() {
+        let sky = sky(6, 4);
+        let mut pixels = [UNTOUCHED; 24];
+        let mut canvas = Canvas::with_sky(&mut pixels, 6, 4, Some(&sky));
+        canvas.fill(1, 1, 3, 2, BACKGROUND);
+        for (x, y) in touched(&pixels, 6) {
+            assert_eq!(pixels[y * 6 + x], sky.row(y, x..x + 1)[0]);
+        }
+        assert_eq!(touched(&pixels, 6).len(), 6);
+    }
+
+    #[test]
+    fn a_canvas_with_a_sky_paints_its_panel_in_place_of_the_panels_colour() {
+        let sky = sky(6, 4);
+        let mut pixels = [UNTOUCHED; 24];
+        Canvas::with_sky(&mut pixels, 6, 4, Some(&sky)).fill(0, 2, 6, 1, PANEL);
+        let mut panel = [0; 6];
+        sky.paint_panel(2, 0, &mut panel);
+        assert_eq!(pixels[12..18], panel);
+        assert_eq!(touched(&pixels, 6).len(), 6);
+    }
+
+    #[test]
+    fn a_canvas_with_a_sky_fills_other_colours_and_blends_over_the_sky() {
+        let sky = sky(6, 4);
+        let mut pixels = [UNTOUCHED; 24];
+        let mut canvas = Canvas::with_sky(&mut pixels, 6, 4, Some(&sky));
+        canvas.fill(0, 0, 6, 4, BACKGROUND);
+        canvas.fill(0, 0, 1, 1, RED);
+        let everywhere = canvas.bounds();
+        canvas.blend_coverage(1, 0, 1, &[128], everywhere, Rgb(255, 255, 255));
+        assert_eq!(pixels[0], 0x00FF_0000);
+        let behind = from_pixel(sky.row(0, 1..2)[0]);
+        assert_eq!(pixels[1], to_pixel(behind.mix(Rgb(255, 255, 255), 128)));
+    }
+
+    #[test]
+    fn a_sky_of_another_size_is_not_painted() {
+        let sky = sky(5, 4);
+        let mut pixels = [UNTOUCHED; 24];
+        Canvas::with_sky(&mut pixels, 6, 4, Some(&sky)).fill(0, 0, 6, 4, BACKGROUND);
+        assert!(pixels.iter().all(|&pixel| pixel == to_pixel(BACKGROUND)));
     }
 
     #[test]

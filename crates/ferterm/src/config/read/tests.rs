@@ -146,6 +146,7 @@ close_hover = "#191A1B"
 separator = "#1C1D1E"
 tab_line = "#252627"
 accent = "#1F2021"
+backdrop = false
 
 [colors.ansi]
 black = "#000001"
@@ -243,6 +244,7 @@ fn every_key_is_applied() {
             separator: Some([28, 29, 30]),
             tab_line: Some([37, 38, 39]),
             accent: Some([31, 32, 33]),
+            backdrop: false,
         },
         keys: vec![
             binding(Mode::Normal, "Z Z", None),
@@ -1049,7 +1051,7 @@ fn an_unknown_table_or_key_is_named_at_every_level() {
         [
             "line 1: colors.dim: unknown table, ignored; the known ones here are scheme, \
           foreground, background, cursor, selection, search_match, current_match, hint, strip, \
-          strip_text, close_hover, separator, tab_line, accent and ansi"
+          strip_text, close_hover, separator, tab_line, accent, backdrop and ansi"
         ]
     );
     assert_eq!(

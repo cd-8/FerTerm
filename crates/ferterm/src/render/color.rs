@@ -3,6 +3,8 @@
 
 use ferterm_core::Color;
 
+use super::sky::Sun;
+
 /// An opaque colour: red, green, blue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -86,6 +88,10 @@ pub struct Theme {
     /// What marks the one of several that the keyboard is in: the lines
     /// along the focused pane, and the active tab in the strip.
     pub accent: Rgb,
+    /// The sun of a look that paints a sky behind its text, which is the
+    /// background, with the strip a panel over it: see [`super::Sky`].
+    /// `None` paints the background and the strip in their colours.
+    pub sun: Option<Sun>,
 }
 
 impl Default for Theme {
@@ -128,6 +134,7 @@ impl Default for Theme {
             // window has it worked out.
             tab_line: Rgb(0x60, 0x60, 0x60),
             accent: Rgb(0x4C, 0x9A, 0xE8),
+            sun: None,
         }
     }
 }

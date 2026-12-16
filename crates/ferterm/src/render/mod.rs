@@ -42,6 +42,7 @@ mod canvas;
 mod color;
 mod fonts;
 mod glyphs;
+mod sky;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +50,7 @@ pub use canvas::Canvas;
 pub use color::{Rgb, Theme};
 pub use fonts::{Fonts, UnusedFonts};
 pub use glyphs::FontError;
+pub use sky::{Scene, Sky, Sun};
 
 use std::mem;
 

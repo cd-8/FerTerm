@@ -40,7 +40,7 @@ use crate::input::{KeyPress, Keymap};
 use crate::open;
 use crate::profiles::{self, Catalog, Detect, LoginStep, Profile, Run, Ssh, Telnet};
 use crate::pty::Shell;
-use crate::render::{Fonts, Rgb, Theme, UnusedFonts};
+use crate::render::{Fonts, Rgb, Sun, Theme, UnusedFonts};
 use crate::state;
 
 /// The keys of the config file that the warnings made here are about, each
@@ -1259,8 +1259,18 @@ fn colors_theme(colors: &Colors) -> Theme {
         separator,
         tab_line,
         accent,
+        sun,
     } = colors.resolve();
     let rgb = |[red, green, blue]: config::Rgb| Rgb(red, green, blue);
+    let sun = sun.map(|sun| Sun {
+        tint: rgb(sun.tint),
+        tint_deep: rgb(sun.tint_deep),
+        light: rgb(sun.light),
+        light_soft: rgb(sun.light_soft),
+        light_pale: rgb(sun.light_pale),
+        light_deep: rgb(sun.light_deep),
+        light_ember: rgb(sun.light_ember),
+    });
     Theme {
         foreground: rgb(foreground),
         background: rgb(background),
@@ -1276,6 +1286,7 @@ fn colors_theme(colors: &Colors) -> Theme {
         separator: rgb(separator),
         tab_line: rgb(tab_line),
         accent: rgb(accent),
+        sun,
     }
 }
 
@@ -2780,6 +2791,7 @@ mod tests {
             separator: Rgb(10, 0, 0xF0),
             tab_line: Rgb(13, 0, 0xF0),
             accent: Rgb(11, 0, 0xF0),
+            sun: None,
         };
         assert_eq!(colors_theme(&colors), expected);
         // All three parts of a colour, each in its place.
@@ -2788,6 +2800,55 @@ mod tests {
             ..Colors::default()
         };
         assert_eq!(colors_theme(&colors).cursor, Rgb(0x12, 0x34, 0x56));
+    }
+
+    #[test]
+    fn every_colour_of_a_sun_reaches_its_place_in_the_theme() {
+        let grey = |level| [level; 3];
+        let sun = schemes::Sun {
+            tint: grey(1),
+            tint_deep: grey(2),
+            light: grey(3),
+            light_soft: grey(4),
+            light_pale: grey(5),
+            light_deep: grey(6),
+            light_ember: grey(7),
+        };
+        let scheme = Box::leak(Box::new(config::Scheme {
+            sun: Some(sun),
+            ..schemes::DEFAULT.clone()
+        }));
+        let grey = |level| Rgb(level, level, level);
+        let expected = Sun {
+            tint: grey(1),
+            tint_deep: grey(2),
+            light: grey(3),
+            light_soft: grey(4),
+            light_pale: grey(5),
+            light_deep: grey(6),
+            light_ember: grey(7),
+        };
+        assert_eq!(colors_theme(&Colors::of(scheme)).sun, Some(expected));
+    }
+
+    #[test]
+    fn solar_paints_its_sky_unless_the_file_says_there_is_to_be_none() {
+        let solar = from_text("solar", "[colors]\nscheme = \"Solar\"\n").theme();
+        let sun = solar.sun.expect("Solar has a sky");
+        assert_eq!(sun.light, Rgb(0xFF, 0x88, 0x2A));
+        assert_eq!(sun.tint, Rgb(0x6F, 0xA8, 0x94));
+        let text = "[colors]\nscheme = \"Solar\"\nbackdrop = false\n";
+        let plain = from_text("solar-plain", text).theme();
+        assert_eq!(plain.sun, None);
+        assert_eq!(
+            Theme {
+                sun: Some(sun),
+                ..plain
+            },
+            solar
+        );
+        // A published scheme has no sky.
+        assert_eq!(scheme_theme(schemes::DEFAULT).sun, None);
     }
 
     #[test]

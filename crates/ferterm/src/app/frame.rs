@@ -41,7 +41,7 @@ use super::area::Area;
 use super::pane::PaneId;
 use super::strip::{Button, Look, Position, Strip, TabLook};
 pub use crate::render::HighlightKind;
-use crate::render::{Canvas, Fonts, Renderer, Theme};
+use crate::render::{Canvas, Fonts, Renderer, Scene, Sky, Theme};
 
 /// One pane as the picture should show it, apart from what is in its
 /// terminal.
@@ -186,6 +186,10 @@ pub struct Pixels<'a> {
 /// and at the bottom where no further cell fits. The panes share the grid:
 /// each has an area of it.
 ///
+/// A theme with a sun has a sky painted for its background, and its strip
+/// is a panel over that sky: the sky is painted when the frame is first
+/// drawn at a size, a scale and in a theme, and kept for the draws after.
+///
 /// The setters do nothing when given what the frame already has.
 pub struct Frame {
     /// Draws the terminals' text, and holds the theme.
@@ -227,6 +231,10 @@ pub struct Frame {
     scratch: Scratch,
     /// Which pixels the last draw painted.
     painted: Painted,
+    /// The sky of the theme, for a theme that has a sun, painted for the
+    /// picture as it was last drawn. It is painted again when the picture
+    /// has another size, scale or theme.
+    sky: Option<Sky>,
 }
 
 impl Frame {
@@ -264,6 +272,7 @@ impl Frame {
             flagging: Vec::new(),
             scratch: Scratch::new(),
             painted: Painted::new(),
+            sky: None,
         })
     }
 
@@ -508,11 +517,15 @@ impl Frame {
         // over.
         let all = self.stale || !current;
         self.painted.start(width, height);
+        if self.stale {
+            self.paint_sky();
+        }
+        let sky = self.sky.as_ref();
 
         if all || self.strip.is_stale() {
             // The strip paints its own parts of the picture and no other,
             // which is all that it notes as painted.
-            let mut canvas = Canvas::new(memory, width, height);
+            let mut canvas = Canvas::with_sky(memory, width, height, sky);
             self.strip.draw(&mut canvas);
             for region in self.strip.regions().into_iter().flatten() {
                 self.painted.add(region);
@@ -522,7 +535,7 @@ impl Frame {
         let theme = self.renderer.theme();
         let (background, plain, accent) = (theme.background, theme.separator, theme.accent);
         let layout = self.layout;
-        let mut canvas = Canvas::new(memory, width, height);
+        let mut canvas = Canvas::with_sky(memory, width, height, sky);
         let mut painter = Painter {
             renderer: &mut self.renderer,
             canvas: &mut canvas,
@@ -620,6 +633,31 @@ impl Frame {
         self.painted.rects()
     }
 
+    /// Paints the sky of the theme for the picture as it is, if the theme
+    /// has one and it is not the one painted already, and lets go of the
+    /// one there is if the theme has none.
+    fn paint_sky(&mut self) {
+        let theme = self.renderer.theme();
+        let Some(sun) = theme.sun else {
+            self.sky = None;
+            return;
+        };
+        let scene = Scene {
+            sun,
+            background: theme.background,
+            panel: theme.strip,
+            width: self.width,
+            height: self.height,
+            scale: self.scale,
+        };
+        if self.sky.as_ref().is_none_or(|sky| *sky.scene() != scene) {
+            // The one there is goes first, so that the two are never held
+            // at once.
+            self.sky = None;
+            self.sky = Some(Sky::paint(scene));
+        }
+    }
+
     /// Works out again where everything is, which is due when the size of
     /// the picture, the scale or the size of a cell has changed. Nothing
     /// that was painted can be kept then.
@@ -675,6 +713,7 @@ pub(super) mod tests {
     mod positions;
     mod restyle;
     mod scenes;
+    mod sky;
 
     /// A colour that nothing draws, so a pixel holding it was not repainted.
     pub const MARK: u32 = 0x00FE_01FD;

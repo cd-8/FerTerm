@@ -368,6 +368,10 @@ const COLORS: Keys = &[
     ("separator", Takes::Color(|colors| &mut colors.separator)),
     ("tab_line", Takes::Color(|colors| &mut colors.tab_line)),
     ("accent", Takes::Color(|colors| &mut colors.accent)),
+    (
+        "backdrop",
+        Takes::Flag(|settings, shown| settings.colors.backdrop = shown),
+    ),
     ("ansi", Takes::Table(ANSI)),
 ];
 
@@ -531,6 +535,7 @@ pub(super) mod tests {
                 "colors.separator",
                 "colors.tab_line",
                 "colors.accent",
+                "colors.backdrop",
                 "colors.ansi",
                 "colors.ansi.black",
                 "colors.ansi.red",

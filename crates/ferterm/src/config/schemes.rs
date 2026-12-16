@@ -9,7 +9,8 @@
 //! The colours of the window around the terminal are worked out from those
 //! of the scheme, in `chrome`, for every scheme that is published for other
 //! terminals: they have none for a window. A scheme that has some of its own
-//! gives them all, in [`Scheme::window`].
+//! gives them all, in [`Scheme::window`]. A scheme may also paint a sky
+//! behind its text, in [`Scheme::sun`].
 //!
 //! # Where the colours come from
 //!
@@ -31,7 +32,8 @@
 //! `proj-management/tracker-next`, with its diagram colours in
 //! `MermaidDiagram.tsx`), which has a page and its panels but no sixteen
 //! colours. Its entry says which colour is which of the look's, and which
-//! are made to go with them where the look has none.
+//! are made to go with them where the look has none. Its sun is that of
+//! the look's sky, whose colours are all the look's own.
 //!
 //! A scheme has no more than Windows Terminal's definition has, so the
 //! selection is the one thing some of them do without. Where the file says
@@ -67,6 +69,32 @@ pub struct Scheme {
     /// made for a window as well, or `None` for one whose window is worked
     /// out from the colours above, as every published scheme's is.
     pub window: Option<Chrome>,
+    /// The sun of a scheme that paints a sky behind its text, or `None` for
+    /// one whose background is its colour and nothing else, as every
+    /// published scheme's is.
+    pub sun: Option<Sun>,
+}
+
+/// The sun of a scheme that paints a sky behind its text, as the sun looks
+/// of the author's tracker do: a low sun in the bottom-right corner,
+/// breaking through haze over a sky with a glow of its own, and grain over
+/// all of it. The sky is the scheme's background, and these are the other
+/// colours it is painted in, under the tracker's names for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sun {
+    /// The sky's own glow, in the top-left corner, and the same deeper.
+    pub tint: Rgb,
+    pub tint_deep: Rgb,
+    /// The sun, to its centre.
+    pub light: Rgb,
+    /// Pale rays and haze.
+    pub light_soft: Rgb,
+    /// The palest haze.
+    pub light_pale: Rgb,
+    /// The sun's outer ring.
+    pub light_deep: Rgb,
+    /// Where the sun's glow fades into the sky.
+    pub light_ember: Rgb,
 }
 
 impl Scheme {
@@ -137,6 +165,7 @@ pub static ALL: &[Scheme] = &[
             0x313131, 0xF58C80, 0xDDF88F, 0xEEE5B2, 0xA5C7FF, 0xDDAAFF, 0xB7FFF9, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // Tabby: `DefaultColorSchemes.defaultLightColorScheme`. It has none
     // either.
@@ -151,6 +180,7 @@ pub static ALL: &[Scheme] = &[
             0x000000, 0xC82829, 0x718C00, 0xEAB700, 0x4271AE, 0x8959A8, 0x3E999F, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // Windows Terminal. Its definition has no selection; this one is what
     // the program showed before it had schemes: its selection tint
@@ -167,6 +197,7 @@ pub static ALL: &[Scheme] = &[
             0x767676, 0xE74856, 0x16C60C, 0xF9F1A5, 0x3B78FF, 0xB4009E, 0x61D6D6, 0xF2F2F2,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -180,6 +211,7 @@ pub static ALL: &[Scheme] = &[
             0x767676, 0xE06C75, 0x98C379, 0xE5C07B, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xABB2BF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -193,6 +225,7 @@ pub static ALL: &[Scheme] = &[
             0x000000, 0xDE3E35, 0x3F953A, 0xD2B67C, 0x2F5AF3, 0xA00095, 0x0184BC, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -206,6 +239,7 @@ pub static ALL: &[Scheme] = &[
             0x686868, 0xF07178, 0xAAD94C, 0xFFB454, 0x59C2FF, 0xD2A6FF, 0x95E6CB, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -219,6 +253,7 @@ pub static ALL: &[Scheme] = &[
             0x686868, 0xF07171, 0x86B300, 0xF2AE49, 0x399EE6, 0xA37ACC, 0x4CBF99, 0xD1D1D1,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -232,6 +267,7 @@ pub static ALL: &[Scheme] = &[
             0x686868, 0xF28779, 0xD5FF80, 0xFFD173, 0x73D0FF, 0xDFBFFF, 0x95E6CB, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -245,6 +281,7 @@ pub static ALL: &[Scheme] = &[
             0xACB0BE, 0xE7103F, 0x46B02F, 0xE49931, 0x3878F6, 0xEF95D7, 0x19A1A8, 0x6C6F85,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -258,6 +295,7 @@ pub static ALL: &[Scheme] = &[
             0x585B70, 0xF7AEC2, 0xC2ECBF, 0xFCD682, 0xAECCFC, 0xF398DA, 0xB1EAE1, 0xA6ADC8,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -271,6 +309,7 @@ pub static ALL: &[Scheme] = &[
             0x555555, 0xF40E17, 0x3BD01D, 0xEDC809, 0x5555FF, 0xFF55FF, 0x6AE3FA, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -284,6 +323,7 @@ pub static ALL: &[Scheme] = &[
             0x6272A4, 0xFF6E6E, 0x69FF94, 0xFFFFA5, 0xD6ACFF, 0xFF92DF, 0xA4FFFF, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -297,6 +337,7 @@ pub static ALL: &[Scheme] = &[
             0xA6B0A0, 0xF85552, 0x8DA101, 0xDFA000, 0x3A94C5, 0xDF69BA, 0x35A77C, 0xFFFBEF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -310,6 +351,7 @@ pub static ALL: &[Scheme] = &[
             0x656C76, 0xFFA198, 0x56D364, 0xE3B341, 0x79C0FF, 0xD2A8FF, 0x56D4DD, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -323,6 +365,7 @@ pub static ALL: &[Scheme] = &[
             0x393F46, 0xA40E26, 0x1A7F37, 0x633C01, 0x218BFF, 0xA475F9, 0x3192AA, 0x818B98,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -336,6 +379,7 @@ pub static ALL: &[Scheme] = &[
             0x928374, 0xFB4934, 0xB8BB26, 0xFABD2F, 0x83A598, 0xD3869B, 0x8EC07C, 0xEBDBB2,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -349,6 +393,7 @@ pub static ALL: &[Scheme] = &[
             0x928374, 0x9D0006, 0x79740E, 0xB57614, 0x076678, 0x8F3F71, 0x427B58, 0x3C3836,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -362,6 +407,7 @@ pub static ALL: &[Scheme] = &[
             0x727169, 0xE82424, 0x98BB6C, 0xE6C384, 0x7FB4CA, 0x938AA9, 0x7AA89F, 0xDCD7BA,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -375,6 +421,7 @@ pub static ALL: &[Scheme] = &[
             0x989FB1, 0xDE3D3B, 0x08916A, 0xDAAA01, 0x288ED7, 0xD6438A, 0x2AA298, 0xF0F0F0,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -388,6 +435,7 @@ pub static ALL: &[Scheme] = &[
             0x424242, 0xE83B3F, 0x7ABA3A, 0xBFAA00, 0x54A4F3, 0xAA4DBC, 0x26BBD1, 0xD9D9D9,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -401,6 +449,7 @@ pub static ALL: &[Scheme] = &[
             0x6E7066, 0xF92672, 0xA6E22E, 0xE6DB74, 0xFD971F, 0xAE81FF, 0x66D9EF, 0xFDFFF1,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -414,6 +463,7 @@ pub static ALL: &[Scheme] = &[
             0x625E4C, 0xF4005F, 0x98E024, 0xE0D561, 0x9D65FF, 0xF4005F, 0x58D1EB, 0xF6F6EF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -427,6 +477,7 @@ pub static ALL: &[Scheme] = &[
             0x575656, 0xEF5350, 0x22DA6E, 0xFFEB95, 0x82AAFF, 0xC792EA, 0x7FDBCA, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -440,6 +491,7 @@ pub static ALL: &[Scheme] = &[
             0x575860, 0xD16983, 0x8EBAA4, 0xE0C989, 0x86ABDC, 0xBAA1E2, 0x7AD5D6, 0xE4E4E5,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -453,6 +505,7 @@ pub static ALL: &[Scheme] = &[
             0x596377, 0xBF616A, 0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xB48EAD, 0x8FBCBB, 0xECEFF4,
         ]),
         window: None,
+        sun: None,
     },
     // Windows Terminal
     Scheme {
@@ -466,6 +519,7 @@ pub static ALL: &[Scheme] = &[
             0x5A6374, 0xE06C75, 0x98C379, 0xE5C07B, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xDCDFE4,
         ]),
         window: None,
+        sun: None,
     },
     // Windows Terminal
     Scheme {
@@ -479,6 +533,7 @@ pub static ALL: &[Scheme] = &[
             0x4F525D, 0xDF6C75, 0x98C379, 0xE4C07A, 0x61AFEF, 0xC577DD, 0x56B5C1, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -492,6 +547,7 @@ pub static ALL: &[Scheme] = &[
             0x6E6A86, 0xEB6F92, 0x31748F, 0xF6C177, 0x9CCFD8, 0xC4A7E7, 0xEBBCBA, 0xE0DEF4,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -505,6 +561,7 @@ pub static ALL: &[Scheme] = &[
             0x555555, 0xFC4346, 0x50FB7C, 0xF0FB8C, 0x49BAFF, 0xFC4CB4, 0x8BE9FE, 0xEDEDEC,
         ]),
         window: None,
+        sun: None,
     },
     // The tracker's Solar look: sun orange on copper patina. Its names for
     // the colours are those of the look's CSS (`--sky`, `--light`, ...).
@@ -549,6 +606,17 @@ pub static ALL: &[Scheme] = &[
             search_match: rgb(0xF2C46D),
             current_match: rgb(0xFF882A),
         }),
+        // The look's sky, in its own colours: `--tint`, `--tint-deep` and
+        // the `--light` ones.
+        sun: Some(Sun {
+            tint: rgb(0x6FA894),
+            tint_deep: rgb(0x3E6B5E),
+            light: rgb(0xFF882A),
+            light_soft: rgb(0xFFBA70),
+            light_pale: rgb(0xFFDAA8),
+            light_deep: rgb(0xD25824),
+            light_ember: rgb(0x964228),
+        }),
     },
     // Windows Terminal
     Scheme {
@@ -562,6 +630,7 @@ pub static ALL: &[Scheme] = &[
             0x073642, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3,
         ]),
         window: None,
+        sun: None,
     },
     // Windows Terminal
     Scheme {
@@ -575,6 +644,7 @@ pub static ALL: &[Scheme] = &[
             0x073642, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -588,6 +658,7 @@ pub static ALL: &[Scheme] = &[
             0x414868, 0xFF899D, 0x9FE044, 0xFABA4A, 0x8DB0FF, 0xC7A9FF, 0xA4DAFF, 0xC0CAF5,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -601,6 +672,7 @@ pub static ALL: &[Scheme] = &[
             0xA1A6C5, 0xFF4774, 0x5C8524, 0xA27629, 0x358AFF, 0xA463FF, 0x007EA8, 0x3760BF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -614,6 +686,7 @@ pub static ALL: &[Scheme] = &[
             0x4E5575, 0xFF899D, 0x9FE044, 0xFABA4A, 0x8DB0FF, 0xC7A9FF, 0xA4DAFF, 0xC0CAF5,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -627,6 +700,7 @@ pub static ALL: &[Scheme] = &[
             0x000000, 0xC82829, 0x718C00, 0xEAB700, 0x4271AE, 0x8959A8, 0x3E999F, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -640,6 +714,7 @@ pub static ALL: &[Scheme] = &[
             0x4C4C4C, 0xCC6666, 0xB5BD68, 0xF0C674, 0x81A2BE, 0xB294BB, 0x8ABEB7, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -653,6 +728,7 @@ pub static ALL: &[Scheme] = &[
             0x555753, 0xEF2929, 0x8AE234, 0xFCE94F, 0x729FCF, 0xAD7FA8, 0x34E2E2, 0xEEEEEC,
         ]),
         window: None,
+        sun: None,
     },
     // iTerm2-Color-Schemes
     Scheme {
@@ -666,6 +742,7 @@ pub static ALL: &[Scheme] = &[
             0x709080, 0xDCA3A3, 0xC3BF9F, 0xE0CF9F, 0x94BFF3, 0xEC93D3, 0x93E0E3, 0xFFFFFF,
         ]),
         window: None,
+        sun: None,
     },
 ];
 
