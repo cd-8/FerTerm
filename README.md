@@ -21,6 +21,10 @@ A terminal emulator for Windows, written in Rust. It runs shells through ConPTY 
 
 ## Screenshots
 
+The Solar colour scheme, which paints a low sun and film grain behind the text (`backdrop = false` under `[colors]` turns that off):
+
+![Three split panes in the Solar colour scheme, over a teal sky with an amber sun in the bottom-right corner](docs/images/solar.jpg)
+
 The settings page, with the built-in colour schemes:
 
 ![Settings page showing the list of colour schemes](docs/images/settings.png)
