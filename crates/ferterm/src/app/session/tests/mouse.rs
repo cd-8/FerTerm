@@ -1007,7 +1007,7 @@ fn nothing_stays_due_once_there_is_no_scrolling_left_to_do() {
     moved(&mut session, Some(LEFT), 2, 30, NO_MODS);
     let due = session.due().expect("the view is to scroll");
     // The window grows, and the pointer is inside the pane that is made.
-    session.resize(Size::new(80, 40));
+    resize(&mut session, Size::new(80, 40));
     session.mouse_tick(due);
     assert_eq!(
         session.due(),

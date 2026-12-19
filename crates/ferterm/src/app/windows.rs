@@ -150,7 +150,8 @@ impl Windows {
         if let Some(window) = setup.resumed_window() {
             view.restore_place(&window);
         }
-        let grid = view.grid_size();
+        // That of a tab without a git panel, as the first one is.
+        let (grid, _) = view.grid_sizes();
 
         let started = match (setup.recording(), first.take()) {
             (Some(file), _) => starter.pane(FIRST_PANE, grid, Source::Recording(file)),
@@ -279,7 +280,7 @@ impl Windows {
         let recordings = Recordings::new(setup.recordings_dir());
         let mut session = Session::empty(
             panes,
-            view.grid_size(),
+            view.grid_sizes().0,
             self.parts.keymap.clone(),
             font_px,
             setup.hint_alphabet(),
@@ -371,11 +372,10 @@ impl Windows {
         }
     }
 
-    /// The git panel of a window has news, and which window's it is, is for
-    /// each to see.
+    /// A git panel has news, and which window's it is, is for each to see.
     pub fn git_panel_news(&mut self) {
         for ui in &mut self.uis {
-            ui.follow_git_panel();
+            ui.take_git_panel_news();
         }
     }
 

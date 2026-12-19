@@ -330,9 +330,9 @@ fn a_line_resized_stays_where_it_is_in_proportion_when_the_window_is_resized() {
             .collect()
     };
     assert_eq!(widths(&mut session), [16, 24]);
-    session.resize(Size::new(81, 7));
+    resize(&mut session, Size::new(81, 7));
     assert_eq!(widths(&mut session), [32, 48]);
-    session.resize(Size::new(41, 7));
+    resize(&mut session, Size::new(41, 7));
     assert_eq!(widths(&mut session), [16, 24]);
     close(session);
 }

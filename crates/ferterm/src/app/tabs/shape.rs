@@ -148,6 +148,8 @@ impl Tab {
             // What a tab is asked to tell of is not remembered: it is off,
             // as it is in a new tab.
             watch: Default::default(),
+            // Nor is its git panel, which is a program that runs.
+            git_panel: None,
         })
     }
 }

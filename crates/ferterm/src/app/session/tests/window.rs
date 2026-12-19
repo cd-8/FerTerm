@@ -25,7 +25,6 @@ fn each_command_for_the_window_is_a_request_of_its_own() {
     for (command, request) in [
         (ALWAYS_ON_TOP, WindowRequest::ToggleAlwaysOnTop),
         (FULLSCREEN, WindowRequest::ToggleFullscreen),
-        (Command::ToggleGitPanel, WindowRequest::ToggleGitPanel),
         (NEW_WINDOW, WindowRequest::NewWindow),
         (OPEN_CONFIG_FILE, WindowRequest::OpenSettings),
     ] {

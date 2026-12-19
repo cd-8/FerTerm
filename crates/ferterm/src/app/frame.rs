@@ -468,6 +468,13 @@ impl Frame {
         self.layout.grid_size()
     }
 
+    /// What [`Frame::grid_size`] is without a side panel, and with one that
+    /// has `share` of the width, whichever there is now.
+    pub fn grid_sizes(&self, share: f32) -> (Size, Size) {
+        let without = self.layout.without_panel();
+        (without.grid_size(), without.with_panel(share).grid_size())
+    }
+
     /// The width and height in pixels of the smallest picture that holds
     /// `grid` cells along with the strip and the space around the cells.
     pub fn size_of(&self, grid: Size) -> (u32, u32) {

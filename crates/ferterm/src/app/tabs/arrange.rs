@@ -41,11 +41,12 @@
 //! with a key that is bound, are for the owner to say.
 
 use std::mem;
+use std::path::{Path, PathBuf};
 
 use ferterm_core::Size;
 
 use super::splits::Splits;
-use super::{Area, Change, PaneId, Tab, Tabs};
+use super::{Area, Change, PaneId, Tab, TabId, Tabs};
 use crate::command::Direction;
 
 impl Tabs {
@@ -134,6 +135,33 @@ impl Tabs {
         Change {
             layout: unzoomed || moved,
             ..Change::NONE
+        }
+    }
+
+    /// The git panel of the active tab, if it has one: the tab, and the
+    /// repository that the panel shows.
+    pub fn git_panel(&self) -> Option<(TabId, &Path)> {
+        let tab = self.tabs.get(self.active)?;
+        Some((tab.id, tab.git_panel.as_deref()?))
+    }
+
+    /// Gives the active tab a git panel for `repository`, or takes it away.
+    pub fn set_git_panel(&mut self, repository: Option<PathBuf>) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.git_panel = repository;
+        }
+    }
+
+    /// Whether the tab `id` is there and has a git panel.
+    pub fn has_git_panel(&self, id: TabId) -> bool {
+        let mut tabs = self.tabs.iter();
+        tabs.any(|tab| tab.id == id && tab.git_panel.is_some())
+    }
+
+    /// Takes the git panel away from the tab `id`, if it is there.
+    pub fn drop_git_panel(&mut self, id: TabId) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.git_panel = None;
         }
     }
 

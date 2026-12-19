@@ -8,6 +8,7 @@
 //! do itself: it leaves an [`Ask`] for [`Windows`](super::windows::Windows),
 //! which takes them after each event.
 
+use std::path::Path;
 use std::time::Instant;
 
 use winit::event::{ElementState, Ime, KeyEvent, WindowEvent};
@@ -20,6 +21,7 @@ use super::keys::{self, Input, mods_from};
 use super::recordings::Recordings;
 use super::session::{Session, WindowRequest};
 use super::setup::{Changes, Setup};
+use super::tabs::TabId;
 use super::window::{Options, Request, View};
 use super::{GATHER, SLICE, Starter, Wake, earlier, plain_spawner};
 use crate::command::{Command, Direction};
@@ -84,12 +86,15 @@ pub struct Ui {
     scheme: &'static Scheme,
     /// What the window has asked for and nobody has taken yet.
     asks: Vec<Ask>,
-    /// The git panel, while there is one. The view has room for it as long.
-    git_panel: Option<GitPanel>,
+    /// The git panels that run, each with the tab that has it. They follow
+    /// what the session says of its tabs: see [`Ui::follow_git_panels`].
+    git_panels: Vec<(TabId, GitPanel)>,
     /// The user works in the git panel, or did when the window was last in
     /// front: the keyboard goes back there when the window has it again,
     /// which the system gives to the window itself.
     in_git_panel: bool,
+    /// The tab whose git panel was last put on show, while it is.
+    git_panel_on_show: Option<TabId>,
     /// How the git panel wakes the event loop.
     proxy: EventLoopProxy<Wake>,
 }
@@ -137,6 +142,9 @@ impl Ui {
     ) -> Ui {
         view.set_title(session.title());
         view.set_close_buttons(setup.tabs().close_button);
+        // Before a tab with a git panel can come from another window.
+        let (grid, beside_panel) = view.grid_sizes();
+        session.resize(grid, beside_panel);
         Ui {
             session,
             view,
@@ -152,8 +160,9 @@ impl Ui {
             hide_on_focus_loss: primary && setup.hide_on_focus_loss(),
             scheme: setup.scheme(),
             asks: Vec::new(),
-            git_panel: None,
+            git_panels: Vec::new(),
             in_git_panel: false,
+            git_panel_on_show: None,
             proxy,
         }
     }
@@ -183,6 +192,8 @@ impl Ui {
 
     /// Draws the session in the window as both are now.
     pub fn draw(&mut self) {
+        // The tab can have changed since the window last followed it.
+        self.view.show_git_panel(self.session.git_panel().is_some());
         let (panes, separators) = self.session.scene(self.active);
         self.view.draw(panes, separators);
         // Whatever had changed is on the screen now.
@@ -274,7 +285,7 @@ impl Ui {
                 // Only a window that had the keyboard loses it: one that was
                 // opened behind another never had it to lose.
                 // One that lost it to its own git panel is still worked in.
-                let in_panel = self.git_panel.is_some() && self.view.is_in_front();
+                let in_panel = self.session.git_panel().is_some() && self.view.is_in_front();
                 if lost && self.hide_on_focus_loss && !in_panel {
                     self.view.hide();
                 }
@@ -312,9 +323,8 @@ impl Ui {
                 WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
                 WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
                 WindowRequest::Attention => self.view.request_attention(),
-                WindowRequest::ToggleGitPanel => self.toggle_git_panel(),
                 WindowRequest::FocusGitPanel => {
-                    if let Some(panel) = &self.git_panel {
+                    if let Some(panel) = self.git_panel() {
                         panel.focus();
                     }
                 }
@@ -328,13 +338,61 @@ impl Ui {
         }
     }
 
-    /// Takes the git panel away, or shows the repository that the focused
-    /// pane is in. A notice says why where that cannot be done.
-    fn toggle_git_panel(&mut self) {
-        if self.git_panel.is_some() {
-            self.close_git_panel();
-            return;
+    /// The git panel of the tab on show, if it has one that runs.
+    fn git_panel(&mut self) -> Option<&mut GitPanel> {
+        let (shown, _) = self.session.git_panel()?;
+        let mut panels = self.git_panels.iter_mut();
+        panels
+            .find(|(tab, _)| *tab == shown)
+            .map(|(_, panel)| panel)
+    }
+
+    /// Brings the git panels in line with the tabs: one whose tab is gone, or
+    /// has none any more, is ended, that of the tab on show is started if it
+    /// does not run, and no other is to be seen. The panel of a tab that came
+    /// from another window is started as any is, once its tab is on show.
+    fn follow_git_panels(&mut self) {
+        let shown = self.session.git_panel();
+        let shown = shown.map(|(tab, repository)| (tab, repository.to_owned()));
+        let tab = shown.as_ref().map(|(tab, _)| *tab);
+        // Before its panel goes out of sight, and the keyboard with it.
+        if self.git_panel_on_show != tab {
+            self.git_panel_on_show = tab;
+            self.take_keyboard();
         }
+        let session = &self.session;
+        self.git_panels
+            .retain(|(tab, _)| session.has_git_panel(*tab));
+        for (other, panel) in &mut self.git_panels {
+            if Some(*other) != tab {
+                panel.show(false);
+            }
+        }
+        self.view.show_git_panel(tab.is_some());
+        if let Some((tab, repository)) = shown
+            && self.git_panel().is_none()
+        {
+            match self.start_git_panel(&repository) {
+                Ok(panel) => self.git_panels.push((tab, panel)),
+                // The tab has none now, which is all there is to follow.
+                Err(why) => {
+                    self.session.git_panel_ended(tab, why);
+                    self.view.show_git_panel(false);
+                }
+            }
+        }
+        if let (Some(bounds), Some(panel)) = (self.view.git_panel_bounds(), self.git_panel()) {
+            panel.place(bounds);
+            panel.show(true);
+        }
+    }
+
+    /// Starts a git panel for `repository` in this window.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if that cannot be done.
+    fn start_git_panel(&self, repository: &Path) -> Result<GitPanel, String> {
         let proxy = self.proxy.clone();
         let wake = move || {
             // Fails only once the event loop is gone, when nobody is left
@@ -342,27 +400,8 @@ impl Ui {
             let _ = proxy.send_event(Wake::GitPanel);
         };
         let host = self.view.handle();
-        let started = self.session.repository().and_then(|repository| {
-            let host = host.ok_or("the git panel cannot be shown on this system")?;
-            GitPanel::start(host, &repository, wake)
-        });
-        match started {
-            Ok(panel) => {
-                self.git_panel = Some(panel);
-                self.view.show_git_panel(true);
-                self.fit_panes();
-            }
-            Err(why) => self.session.notify(vec![why]),
-        }
-    }
-
-    /// Ends the git panel and gives the panes its room, and the keyboard if
-    /// it had it.
-    fn close_git_panel(&mut self) {
-        self.take_keyboard();
-        self.git_panel = None;
-        self.view.show_git_panel(false);
-        self.fit_panes();
+        let host = host.ok_or("the git panel cannot be shown on this system")?;
+        GitPanel::start(host, repository, wake)
     }
 
     /// Takes the keyboard out of the git panel, if it is there.
@@ -378,31 +417,39 @@ impl Ui {
     /// brings the window to the front is told of after that, and says where
     /// the user goes on.
     fn follow_keyboard(&mut self) {
-        if let Some(panel) = self.git_panel.as_ref().filter(|_| self.in_git_panel)
-            && self.active
-        {
+        if self.active && self.in_git_panel {
             // Once. That it has it is seen when it does.
             self.in_git_panel = false;
-            panel.focus();
+            if let Some(panel) = self.git_panel() {
+                panel.focus();
+            }
         } else if !self.active && self.view.has_lent_keyboard() {
             self.in_git_panel = true;
         }
     }
 
-    /// Does what the git panel has told of, if there is one.
-    pub fn follow_git_panel(&mut self) {
-        let news = self.git_panel.as_ref().map(GitPanel::take_news);
-        for news in news.unwrap_or_default() {
+    /// Does what the git panels have told of.
+    pub fn take_git_panel_news(&mut self) {
+        let news = |(tab, panel): &(TabId, GitPanel)| {
+            let tab = *tab;
+            panel.take_news().into_iter().map(move |news| (tab, news))
+        };
+        let all: Vec<_> = self.git_panels.iter().flat_map(news).collect();
+        for (tab, news) in all {
             match news {
                 News::Ready => {}
                 News::Key(chord) => {
-                    if let Ok(press) = chord.parse() {
+                    // A press that was still on its way when another tab was
+                    // shown is not for that one.
+                    let shown = self.session.git_panel().map(|(shown, _)| shown);
+                    if let (true, Ok(press)) = (shown == Some(tab), chord.parse()) {
                         self.git_panel_key(press);
                     }
                 }
                 News::Ended => {
-                    self.close_git_panel();
-                    self.session.notify(vec!["FerGit has ended".to_owned()]);
+                    self.git_panels.retain(|(other, _)| *other != tab);
+                    let why = "FerGit has ended".to_owned();
+                    self.session.git_panel_ended(tab, why);
                 }
             }
         }
@@ -514,9 +561,9 @@ impl Ui {
     /// [`Ui::follow`]: the window can be asked to draw before that runs, and
     /// would then show terminals of the wrong size for a frame.
     pub fn fit_panes(&mut self) {
-        let grid = self.view.grid_size();
-        self.session.resize(grid);
-        if let (Some(panel), Some(bounds)) = (&mut self.git_panel, self.view.git_panel_bounds()) {
+        let (grid, beside_panel) = self.view.grid_sizes();
+        self.session.resize(grid, beside_panel);
+        if let (Some(bounds), Some(panel)) = (self.view.git_panel_bounds(), self.git_panel()) {
             panel.place(bounds);
         }
     }
@@ -560,6 +607,7 @@ impl Ui {
     /// for: the font size, which changes the grid, the title, the tabs and
     /// the mode.
     pub fn follow(&mut self) -> ControlFlow {
+        self.follow_git_panels();
         self.follow_keyboard();
         self.view.set_font_px(self.session.font_px());
         self.fit_panes();

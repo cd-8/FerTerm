@@ -1,8 +1,8 @@
 //! FerGit as a panel: the program that shows a git repository, run inside
 //! one of FerTerm's windows.
 //!
-//! FerGit is a process of its own, started for the panel and ended with it,
-//! so that what it costs is only there while the panel is. It is given the
+//! FerGit is a process of its own for each panel, started for it and ended with
+//! it, so that what it costs is only there while the panel is. It is given the
 //! native window to put its own in and the repository to show, and then the
 //! two talk in lines of text over its standard input and output:
 //!
@@ -10,6 +10,8 @@
 //! to FerGit      bounds <x> <y> <width> <height>    where the panel is, in
 //!                                                   pixels of the window
 //!                focus                              take the keyboard
+//!                hide                               another tab is on show
+//!                show                               this one is again
 //! from FerGit    ready                              the panel shows something
 //!                key <chord>                        a key press that is not
 //!                                                   FerGit's, as `ctrl+shift+g`
@@ -63,6 +65,8 @@ pub struct GitPanel {
     news: Receiver<News>,
     /// Where it was last told to be.
     bounds: Option<Bounds>,
+    /// Whether it is on show, which it is until it is told otherwise.
+    shown: bool,
 }
 
 impl GitPanel {
@@ -117,6 +121,7 @@ impl GitPanel {
             lines: Some(lines),
             news,
             bounds: None,
+            shown: true,
         })
     }
 
@@ -130,6 +135,13 @@ impl GitPanel {
                 height,
             } = bounds;
             self.tell(format!("bounds {x} {y} {width} {height}"));
+        }
+    }
+
+    /// Puts the panel on show, or out of sight, where it goes on as it is.
+    pub fn show(&mut self, shown: bool) {
+        if std::mem::replace(&mut self.shown, shown) != shown {
+            self.tell(if shown { "show" } else { "hide" }.to_owned());
         }
     }
 

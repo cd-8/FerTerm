@@ -142,6 +142,11 @@ impl Layout {
         Layout { panel, ..self }
     }
 
+    /// The same layout without a side panel.
+    pub fn without_panel(self) -> Layout {
+        Layout { panel: 0, ..self }
+    }
+
     /// The width that the panes and the side panel share.
     fn shared_width(&self) -> u32 {
         self.width

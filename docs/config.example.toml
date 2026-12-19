@@ -1031,7 +1031,8 @@ backdrop = true
 # every mode, so in insert mode that key does not reach the shell.
 #
 # toggle_git_panel shows the git repository that the pane with the keyboard
-# is in, in FerGit, beside the panes, and takes it away again. It is on
+# is in, in FerGit, beside the panes, and takes it away again. Each tab has
+# its own, or none, so that tabs can show different repositories. It is on
 # ctrl+shift+g in every mode. The keyboard stays in the pane: focus_pane_right
 # from the last pane moves it into the panel, and focus_pane_left back. The
 # line between the two is moved by dragging it, or by resize_pane_left and

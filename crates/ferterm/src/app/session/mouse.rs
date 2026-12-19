@@ -756,7 +756,8 @@ impl Session {
             let last = i32::from(cells.saturating_sub(1));
             value.clamp(0, last) as u16
         };
-        (along(at.col, self.grid.cols), along(at.row, self.grid.rows))
+        let grid = self.shared_grid();
+        (along(at.col, grid.cols), along(at.row, grid.rows))
     }
 
     /// The cells that the pane `id` takes, if it is on show.

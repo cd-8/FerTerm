@@ -531,15 +531,17 @@ impl View {
     }
 
     /// Makes room for the git panel right of the panes, or gives the panes
-    /// its room back. [`View::grid_size`] changes with that.
+    /// its room back: which of [`View::grid_sizes`] they have.
     pub fn show_git_panel(&mut self, shown: bool) {
-        self.frame.set_panel(shown.then_some(self.git_panel_share));
-        let _ = self.follow_pointer();
+        if shown != self.frame.panel_line().is_some() {
+            self.frame.set_panel(shown.then_some(self.git_panel_share));
+            let _ = self.follow_pointer();
+        }
     }
 
     /// Moves the line of the git panel by `cols` cells, to the right for a
     /// number that is greater than 0, as far as there is room.
-    /// [`View::grid_size`] changes with that.
+    /// [`View::grid_sizes`] change with that.
     pub fn move_git_panel_line(&mut self, cols: i32) {
         if let Some(line) = self.frame.panel_line() {
             let by = f64::from(cols) * f64::from(self.frame.cell_size().0);
@@ -595,9 +597,10 @@ impl View {
         embed::is_in_front(self.window())
     }
 
-    /// How many cells of text fit in the window: the grid its panes share.
-    pub fn grid_size(&self) -> Size {
-        self.frame.grid_size()
+    /// How many cells of text fit in the window, which is the grid its panes
+    /// share: in a tab without a git panel, and beside one.
+    pub fn grid_sizes(&self) -> (Size, Size) {
+        self.frame.grid_sizes(self.git_panel_share)
     }
 
     /// Tells the view that the window has changed size.
