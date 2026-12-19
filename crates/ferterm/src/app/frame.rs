@@ -206,6 +206,8 @@ pub struct Frame {
     scale: f64,
     /// The window is maximised, and so has no edges to resize it by.
     maximized: bool,
+    /// The part of the width that the side panel takes, if there is one.
+    panel: Option<f32>,
     /// The size of the picture, in pixels.
     width: u32,
     height: u32,
@@ -262,6 +264,7 @@ impl Frame {
             font_px,
             scale,
             maximized: false,
+            panel: None,
             width: 0,
             height: 0,
             stale: true,
@@ -342,6 +345,22 @@ impl Frame {
             self.strip.set_position(position);
             self.lay_out();
         }
+    }
+
+    /// Gives a side panel `share` of the width, right of the grid, or takes
+    /// it away. [`Frame::grid_size`] changes with that. The frame paints the
+    /// panel blank: what it shows is another window's, put at
+    /// [`Frame::panel_window`].
+    pub fn set_panel(&mut self, share: Option<f32>) {
+        if share != self.panel {
+            self.panel = share;
+            self.lay_out();
+        }
+    }
+
+    /// Where the window goes that the side panel shows, if there is one.
+    pub fn panel_window(&self) -> Option<Rect> {
+        self.panel.map(|_| self.layout.panel_window(self.maximized))
     }
 
     /// Tells the strip the title of the window, which it shows in the slim
@@ -545,6 +564,11 @@ impl Frame {
         };
         if all {
             painter.fill(layout.body(), background);
+            if self.panel.is_some() {
+                let (line, inside) = layout.panel();
+                painter.fill(inside, background);
+                painter.fill(line, plain);
+            }
             // Nothing of any pane or line is in the pixels now.
             self.panes.clear();
             self.separators.clear();
@@ -665,7 +689,11 @@ impl Frame {
         self.strip.set_size(self.width, self.height);
         let (strip, cell) = (self.strip.metrics(), self.renderer.cell_size());
         let layout = Layout::new(self.width, self.height, self.scale, strip, cell);
-        self.layout = layout.along(self.strip.position());
+        let layout = layout.along(self.strip.position());
+        self.layout = match self.panel {
+            Some(share) => layout.with_panel(share),
+            None => layout,
+        };
         self.stale = true;
     }
 
