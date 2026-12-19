@@ -34,6 +34,21 @@ pub fn take_keyboard(window: &Window) {
     }
 }
 
+/// Whether a window inside `window` has the keyboard, and the user works in
+/// it.
+#[cfg(windows)]
+pub fn has_lent_keyboard(window: &Window) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsChild;
+
+    // SAFETY: the calls have no conditions: a window that is gone, or none at
+    // all, is inside no other. A window inside this one shares what has the
+    // keyboard with it, so this thread is told of it.
+    is_in_front(window)
+        && handle(window).is_some_and(|own| unsafe { IsChild(own as HWND, GetFocus()) } != 0)
+}
+
 /// Whether the window is the one the user works in, be it in a window
 /// inside it.
 #[cfg(windows)]
@@ -52,6 +67,11 @@ pub fn handle(_window: &Window) -> Option<isize> {
 
 #[cfg(not(windows))]
 pub fn take_keyboard(_window: &Window) {}
+
+#[cfg(not(windows))]
+pub fn has_lent_keyboard(_window: &Window) -> bool {
+    false
+}
 
 #[cfg(not(windows))]
 pub fn is_in_front(window: &Window) -> bool {

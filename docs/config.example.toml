@@ -708,9 +708,13 @@ backdrop = true
 # that side. They are on ctrl+shift+h, j, k and l in every mode, and on
 # ctrl+shift with the arrow that points to that side. The new half starts
 # what the pane runs, which is its profile, in the directory that pane is
-# in: the one its shell says it is in (a shell that writes OSC 7 or
-# OSC 9;9 in its prompt does, as PowerShell can be set up to), and else
-# the one the pane was started in. A file that says split_horizontal or
+# in: the one its shell says it is in, and else the one the pane was
+# started in. PowerShell, and the Bash of Git and of MSYS2, are started so
+# that they say it, with nothing to set up: Bash by PROMPT_COMMAND, unless
+# that is set already, and PowerShell by a command that puts a prompt around
+# yours, unless it is given arguments of its own other than -NoLogo,
+# -NoProfile, -NoExit and -Login. Any other shell does if it writes OSC 7 or
+# OSC 9;9 in its prompt. A file that says split_horizontal or
 # split_vertical, as split_down and split_right were called before, is read
 # as it was meant.
 #
@@ -1029,11 +1033,13 @@ backdrop = true
 # toggle_git_panel shows the git repository that the pane with the keyboard
 # is in, in FerGit, beside the panes, and takes it away again. It is on
 # ctrl+shift+g in every mode. The keyboard stays in the pane: focus_pane_right
-# from the last pane moves it into the panel, and focus_pane_left back. FerGit
-# is a program of its own, which is looked for beside FerTerm and then on the
-# PATH. The repository is the one of the directory that the shell says it is
-# in, or else of the one the pane was started in, and a pane that is connected
-# to another machine has none.
+# from the last pane moves it into the panel, and focus_pane_left back. The
+# line between the two is moved by dragging it, or by resize_pane_left and
+# resize_pane_right, in the panel or in a pane that has no other pane beside
+# it. FerGit is a program of its own, which is looked for beside FerTerm and
+# then on the PATH. The repository is the one of the directory that the shell says it is
+# in (see split_left), or else of the one the pane was started in, when the
+# panel is opened, and a pane that is connected to another machine has none.
 #
 # new_window opens another window, a little down and to the right of this
 # one, with a new tab as new_tab opens it. The windows are one program: they
@@ -1130,10 +1136,10 @@ backdrop = true
 #
 # copy_current_path puts the directory that the pane is in on the clipboard
 # and says which in a notice, as Tabby's "Copy current path" does. That is
-# the directory its shell says it is in (a shell that writes OSC 7 or
-# OSC 9;9 in its prompt does), and else the one the pane was started in
-# if its profile has a directory. If there is none, a notice says so. It
-# has no key: the palette has it, and so does the menu of a tab.
+# the directory its shell says it is in (see split_left for which do), and
+# else the one the pane was started in if its profile has a directory. If
+# there is none, a notice says so. It has no key: the palette has it, and so
+# does the menu of a tab.
 #
 # save_output writes all the text of the pane to a file, as Tabby's "Export
 # to file" does: scrollback and screen as a pane copies them, a line that

@@ -137,6 +137,13 @@ impl Tabs {
         }
     }
 
+    /// Whether there is a line between panes that [`Tabs::resize_pane`] is to
+    /// move for `direction`, be there room to move it or not.
+    pub fn has_line_to_move(&self, direction: Direction, grid: Size) -> bool {
+        let tab = self.tabs.get(self.active);
+        tab.is_some_and(|tab| tab.splits.has_line_to_move(tab.focused, direction, grid))
+    }
+
     /// Moves the line `separator` of the active tab, which is one of those
     /// that [`Tabs::layout`] has for `grid`, to where a pointer at the cell
     /// (column, row) `to` drags it, as far as the panes on either side of

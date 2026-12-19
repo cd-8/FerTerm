@@ -86,6 +86,10 @@ pub struct Ui {
     asks: Vec<Ask>,
     /// The git panel, while there is one. The view has room for it as long.
     git_panel: Option<GitPanel>,
+    /// The user works in the git panel, or did when the window was last in
+    /// front: the keyboard goes back there when the window has it again,
+    /// which the system gives to the window itself.
+    in_git_panel: bool,
     /// How the git panel wakes the event loop.
     proxy: EventLoopProxy<Wake>,
 }
@@ -149,6 +153,7 @@ impl Ui {
             scheme: setup.scheme(),
             asks: Vec::new(),
             git_panel: None,
+            in_git_panel: false,
             proxy,
         }
     }
@@ -211,8 +216,9 @@ impl Ui {
             WindowEvent::MouseInput { state, button, .. } => {
                 // A click outside the git panel takes the keyboard out of it,
                 // which the system leaves to the window to do.
-                if self.git_panel.is_some() && state == ElementState::Pressed {
-                    self.view.take_keyboard();
+                // Its line can be moved from either side.
+                if state == ElementState::Pressed && !self.view.is_on_git_panel_line() {
+                    self.take_keyboard();
                 }
                 match self.view.mouse_button(button, state) {
                     // The close button asks for what the system asks for.
@@ -312,6 +318,10 @@ impl Ui {
                         panel.focus();
                     }
                 }
+                WindowRequest::MoveGitPanelLine(cols) => {
+                    self.view.move_git_panel_line(cols);
+                    self.fit_panes();
+                }
                 WindowRequest::NewWindow => self.asks.push(Ask::NewWindow),
                 WindowRequest::TabToNewWindow(tab) => self.asks.push(Ask::TabToNewWindow(tab)),
             }
@@ -349,10 +359,34 @@ impl Ui {
     /// Ends the git panel and gives the panes its room, and the keyboard if
     /// it had it.
     fn close_git_panel(&mut self) {
-        self.view.take_keyboard();
+        self.take_keyboard();
         self.git_panel = None;
         self.view.show_git_panel(false);
         self.fit_panes();
+    }
+
+    /// Takes the keyboard out of the git panel, if it is there.
+    fn take_keyboard(&mut self) {
+        self.in_git_panel = false;
+        self.view.take_keyboard();
+    }
+
+    /// Keeps track of whether the user works in the git panel, and gives it
+    /// the keyboard back if the window got it by coming to the front again.
+    ///
+    /// For when every event that was waiting has been handled: a click that
+    /// brings the window to the front is told of after that, and says where
+    /// the user goes on.
+    fn follow_keyboard(&mut self) {
+        if let Some(panel) = self.git_panel.as_ref().filter(|_| self.in_git_panel)
+            && self.active
+        {
+            // Once. That it has it is seen when it does.
+            self.in_git_panel = false;
+            panel.focus();
+        } else if !self.active && self.view.has_lent_keyboard() {
+            self.in_git_panel = true;
+        }
     }
 
     /// Does what the git panel has told of, if there is one.
@@ -380,8 +414,10 @@ impl Ui {
     fn git_panel_key(&mut self, press: KeyPress) {
         match self.session.command_of(press) {
             None => {}
-            Some(Command::FocusPane(Direction::Left)) => self.view.take_keyboard(),
+            Some(Command::FocusPane(Direction::Left)) => self.take_keyboard(),
             Some(Command::FocusPane(_)) => {}
+            // The only line that the panel has.
+            Some(Command::ResizePane(direction)) => self.session.move_git_panel_line(direction),
             Some(command) => {
                 // What these do is seen from the panel. Any other is about
                 // the panes, or is shown in one to be answered there.
@@ -394,7 +430,7 @@ impl Ui {
                         | Command::ResetFontSize
                 );
                 if !stays {
-                    self.view.take_keyboard();
+                    self.take_keyboard();
                 }
                 self.session.execute(command);
             }
@@ -524,6 +560,7 @@ impl Ui {
     /// for: the font size, which changes the grid, the title, the tabs and
     /// the mode.
     pub fn follow(&mut self) -> ControlFlow {
+        self.follow_keyboard();
         self.view.set_font_px(self.session.font_px());
         self.fit_panes();
         self.view.set_title(self.session.title());

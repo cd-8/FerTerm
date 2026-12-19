@@ -358,6 +358,25 @@ impl Frame {
         }
     }
 
+    /// Moves the line of the side panel to `x`, in pixels from the left of
+    /// the window, or as near to it as there is room for, and returns the
+    /// share of the width that the panel has then. `None` without a panel.
+    pub fn move_panel_line(&mut self, x: f64) -> Option<f32> {
+        self.panel?;
+        self.set_panel(Some(self.layout.panel_share_at(x)));
+        // Not more than it was given: a line that is moved back from where
+        // it stopped moves at once.
+        let (line, _) = self.layout.panel();
+        self.panel = Some(self.layout.panel_share_at(f64::from(line.left)));
+        self.panel
+    }
+
+    /// How far from the left of the window the line of the side panel is, in
+    /// pixels, if there is one.
+    pub fn panel_line(&self) -> Option<i32> {
+        self.panel.map(|_| self.layout.panel().0.left)
+    }
+
     /// Where the window goes that the side panel shows, if there is one.
     pub fn panel_window(&self) -> Option<Rect> {
         self.panel.map(|_| self.layout.panel_window(self.maximized))

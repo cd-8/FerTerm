@@ -25,6 +25,9 @@ pub enum WindowRequest {
     ToggleGitPanel,
     /// Give the git panel the keyboard, if there is one.
     FocusGitPanel,
+    /// Move the line between the panes and the git panel, if there is one,
+    /// by so many cells: to the right, or to the left for less than 0.
+    MoveGitPanelLine(i32),
     /// Open another window of the program, with a session of its own and a
     /// new tab of the usual profile: the window is no more a part of the
     /// session than the window that is asked for is.

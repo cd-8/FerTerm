@@ -59,6 +59,9 @@ pub enum Target {
     /// What is left beside the strip, which is no pane's: the cells of a
     /// line between panes, and all of it where no pane is shown.
     Between,
+    /// The line between the panes and the side panel, and a little of the
+    /// blank space left of it, to move the line by.
+    PanelLine,
 }
 
 /// Where everything is in a window of one size, at one display scale, with
@@ -128,17 +131,30 @@ impl Layout {
     /// `share` of the width that the strip leaves. Ask for it after
     /// [`Layout::along`], which says what that is.
     pub fn with_panel(self, share: f32) -> Layout {
-        let room = self
-            .width
-            .saturating_sub(self.insets.left + self.insets.right);
+        let room = self.shared_width();
         let (least, beside) = (self.panel_min, self.beside_panel_min);
         let panel = if room < least + beside {
             room / 2
         } else {
-            let wanted = (f64::from(room) * f64::from(share)) as u32;
+            let wanted = (f64::from(room) * f64::from(share)).round() as u32;
             wanted.clamp(least, room - beside)
         };
         Layout { panel, ..self }
+    }
+
+    /// The width that the panes and the side panel share.
+    fn shared_width(&self) -> u32 {
+        self.width
+            .saturating_sub(self.insets.left + self.insets.right)
+    }
+
+    /// The share of the width that a side panel takes whose line is at `x`,
+    /// in pixels from the left of the window. How much of that it is given,
+    /// [`Layout::with_panel`] says.
+    pub fn panel_share_at(&self, x: f64) -> f32 {
+        let room = f64::from(self.shared_width().max(1));
+        let end = f64::from(self.width.saturating_sub(self.insets.right));
+        ((end - x) / room).clamp(0.0, 1.0) as f32
     }
 
     /// The pixels of the side panel: the line that sets it off from the
@@ -485,6 +501,7 @@ impl Layout {
         let edge = if maximized { None } else { self.edge_at(x, y) };
         let below_edges = || match strip(x, y) {
             Some(part) => Target::Strip(part),
+            None if self.on_panel_line(x) => Target::PanelLine,
             None => {
                 let (col, row) = self.cell_near(x, y);
                 let mut panes = panes.into_iter();
@@ -493,6 +510,15 @@ impl Layout {
             }
         };
         Some(edge.map_or_else(below_edges, Target::Edge))
+    }
+
+    /// Whether the column of pixels `x` is of the line of the side panel, or
+    /// near enough to it on the side of the panes to mean it. What is right
+    /// of it is the window in the panel, which hears of the pointer itself.
+    fn on_panel_line(&self, x: u32) -> bool {
+        let (line, _) = self.panel();
+        let end = u32::try_from(line.left).unwrap_or(0) + line.width;
+        self.panel > 0 && x < end && x + self.edge_reach >= end - line.width
     }
 
     /// The cell of the grid that the pixel at (x, y) is in, as (column,
@@ -787,6 +813,41 @@ mod tests {
         assert_eq!(width(1000, 0.9), 760);
         assert_eq!(width(400, 0.9), 200);
         assert_eq!(width(0, 0.5), 0);
+    }
+
+    #[test]
+    fn the_line_of_a_side_panel_goes_where_it_is_dragged_as_far_as_there_is_room() {
+        let layout = layout(1200, 800).with_panel(0.5);
+        let dragged = |x: f64| {
+            let moved = layout.with_panel(layout.panel_share_at(x));
+            moved.panel().0.left
+        };
+        for x in [240, 333, 600, 777, 880] {
+            assert_eq!(dragged(f64::from(x)), x);
+        }
+        assert_eq!((dragged(-50.0), dragged(100.0)), (240, 240));
+        assert_eq!((dragged(1000.0), dragged(5000.0)), (880, 880));
+    }
+
+    #[test]
+    fn the_line_of_a_side_panel_is_taken_hold_of_from_the_side_of_the_panes() {
+        let layout = layout(1200, 800).with_panel(0.5);
+        let at = |x: f64| target(&layout, x, 400.0, false);
+        assert_eq!(at(594.0), Some(Target::Between));
+        assert_eq!(at(595.0), Some(Target::PanelLine));
+        assert_eq!(at(600.0), Some(Target::PanelLine));
+        assert_eq!(at(601.0), Some(Target::Between));
+        // The strip is above it, and the edges of the window come first.
+        assert!(matches!(
+            target(&layout, 600.0, 20.0, false),
+            Some(Target::Strip(_))
+        ));
+        assert_eq!(
+            target(&layout, 600.0, 799.0, false),
+            Some(Target::Edge(Edge::Bottom))
+        );
+        let without = super::tests::layout(1200, 800);
+        assert_eq!(target(&without, 1199.0, 400.0, true), Some(Target::Between));
     }
 
     #[test]

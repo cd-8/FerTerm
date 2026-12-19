@@ -7,7 +7,7 @@
 use std::env;
 use std::path::PathBuf;
 
-use super::{Session, WindowRequest};
+use super::{Session, WindowRequest, resize_step};
 use crate::command::{Command, Direction, Mode};
 use crate::git_panel::repository_of;
 use crate::input::KeyPress;
@@ -55,6 +55,18 @@ impl Session {
         self.change(|tabs, _| tabs.move_focus(direction));
         if direction == Direction::Right && self.tabs.focused() == before {
             self.ask_window(WindowRequest::FocusGitPanel);
+        }
+    }
+
+    /// Moves the line between the panes and the panel in `direction`, if the
+    /// window has a panel, as far as a key moves the line of a pane. The
+    /// line runs down, and is not moved up or down.
+    pub fn move_git_panel_line(&mut self, direction: Direction) {
+        let step = i32::from(resize_step(direction));
+        match direction {
+            Direction::Left => self.ask_window(WindowRequest::MoveGitPanelLine(-step)),
+            Direction::Right => self.ask_window(WindowRequest::MoveGitPanelLine(step)),
+            Direction::Up | Direction::Down => {}
         }
     }
 }

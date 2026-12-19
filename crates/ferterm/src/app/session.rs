@@ -587,7 +587,11 @@ impl Session {
             Command::TogglePaneZoom => self.change(|tabs, _| tabs.toggle_zoom()),
             Command::ResizePane(direction) => {
                 let (grid, cells) = (self.grid, resize_step(direction));
-                self.change(|tabs, _| tabs.resize_pane(direction, grid, cells));
+                if self.tabs.has_line_to_move(direction, grid) {
+                    self.change(|tabs, _| tabs.resize_pane(direction, grid, cells));
+                } else {
+                    self.move_git_panel_line(direction);
+                }
             }
             Command::EqualizePanes => self.change(|tabs, _| tabs.equalize()),
             Command::ToggleBroadcast => {
