@@ -229,7 +229,7 @@ impl Windows {
             eprintln!("ferterm: {line}");
         }
         session.notify(problems);
-        let mut ui = Ui::new(view, session, setup, true);
+        let mut ui = Ui::new(view, session, setup, true, windows.proxy.clone());
         windows.watch.ensure(setup);
         // The first picture is put in the window as it comes on the screen,
         // and not left for the system to ask for: until it is there, the
@@ -286,7 +286,7 @@ impl Windows {
             recordings,
         );
         self.equip(&mut session, setup);
-        Ok(Ui::new(view, session, setup, false))
+        Ok(Ui::new(view, session, setup, false, self.proxy.clone()))
     }
 
     /// Opens a window on the tabs that `restored` describes, which are those
@@ -368,6 +368,14 @@ impl Windows {
             .collect();
         if let Some(at) = hotkey_target(&windows) {
             self.uis[at].hotkey_pressed();
+        }
+    }
+
+    /// The git panel of a window has news, and which window's it is, is for
+    /// each to see.
+    pub fn git_panel_news(&mut self) {
+        for ui in &mut self.uis {
+            ui.follow_git_panel();
         }
     }
 

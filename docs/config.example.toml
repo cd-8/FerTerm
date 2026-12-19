@@ -693,7 +693,8 @@ backdrop = true
 #   toggle_broadcast_all reopen_closed_tab
 #   toggle_notify_on_activity toggle_notify_when_done
 #   increase_font_size decrease_font_size reset_font_size
-#   toggle_always_on_top toggle_fullscreen new_window move_tab_to_new_window
+#   toggle_always_on_top toggle_fullscreen toggle_git_panel
+#   new_window move_tab_to_new_window
 #   command_palette choose_color_scheme open_settings open_config_file
 #   quit
 #
@@ -1024,6 +1025,15 @@ backdrop = true
 # toggle_fullscreen shows the window over the whole of its screen, without
 # the border of the system, and puts it back as it was. It is on f11 in
 # every mode, so in insert mode that key does not reach the shell.
+#
+# toggle_git_panel shows the git repository that the pane with the keyboard
+# is in, in FerGit, beside the panes, and takes it away again. It is on
+# ctrl+shift+g in every mode. The keyboard stays in the pane: focus_pane_right
+# from the last pane moves it into the panel, and focus_pane_left back. FerGit
+# is a program of its own, which is looked for beside FerTerm and then on the
+# PATH. The repository is the one of the directory that the shell says it is
+# in, or else of the one the pane was started in, and a pane that is connected
+# to another machine has none.
 #
 # new_window opens another window, a little down and to the right of this
 # one, with a new tab as new_tab opens it. The windows are one program: they

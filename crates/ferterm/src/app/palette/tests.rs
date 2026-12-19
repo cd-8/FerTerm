@@ -318,7 +318,7 @@ fn a_command_is_found_by_what_it_does_when_its_name_does_not_say_it() {
 #[test]
 fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
     // `tab` is a word of twenty-eight names. Its letters are also, in their
-    // order, in what seventeen other commands do: as a word in the first nine
+    // order, in what eighteen other commands do: as a word in the first nine
     // of them, the one with the shorter name first, and further and further
     // apart in the rest, down to the `t` of `List`, the `a` of `command`
     // and the `b` of `by`.
@@ -369,6 +369,7 @@ fn what_is_found_by_its_name_comes_before_what_is_found_by_what_it_does() {
             "enter_normal",
             "scroll_to_top",
             "focus_pane_down",
+            "toggle_git_panel",
             "select_all",
             "command_palette",
         ]

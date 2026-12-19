@@ -275,6 +275,9 @@ pub enum Command {
     ToggleAlwaysOnTop,
     /// Show the window over the whole of its screen, or put it back.
     ToggleFullscreen,
+    /// Show the git repository that the pane is in beside the panes, or
+    /// take it away.
+    ToggleGitPanel,
     /// Open another window of the program, with a new tab, in this one process.
     NewWindow,
     /// Take the tab on show out of its window into a window of its own, with
@@ -442,6 +445,7 @@ command_names! {
 
     "toggle_always_on_top"  => ToggleAlwaysOnTop,
     "toggle_fullscreen"     => ToggleFullscreen,
+    "toggle_git_panel"      => ToggleGitPanel,
     "new_window"            => NewWindow,
     "move_tab_to_new_window" => MoveTabToNewWindow,
 
@@ -592,6 +596,7 @@ impl Command {
 
             ToggleAlwaysOnTop => "Keep the window on top of all others, or stop",
             ToggleFullscreen => "Make the window fill the screen, or put it back",
+            ToggleGitPanel => "Show this pane's git repository beside it, or stop",
             NewWindow => "Open another window of the program",
             MoveTabToNewWindow => "Move this tab into a window of its own",
 
@@ -785,6 +790,7 @@ mod tests {
                 "reset_font_size",
                 "toggle_always_on_top",
                 "toggle_fullscreen",
+                "toggle_git_panel",
                 "new_window",
                 "move_tab_to_new_window",
                 "command_palette",

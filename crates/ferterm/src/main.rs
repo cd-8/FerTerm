@@ -17,6 +17,7 @@ mod beep;
 mod clipboard;
 mod command;
 mod config;
+mod git_panel;
 mod hotkey;
 mod input;
 mod open;

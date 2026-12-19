@@ -20,6 +20,11 @@ pub enum WindowRequest {
     ToggleAlwaysOnTop,
     /// Have the window fill the screen it is on, or put it back.
     ToggleFullscreen,
+    /// Show the git panel beside the panes, or take it away. Which
+    /// repository it is for, [`Session::repository`] says.
+    ToggleGitPanel,
+    /// Give the git panel the keyboard, if there is one.
+    FocusGitPanel,
     /// Open another window of the program, with a session of its own and a
     /// new tab of the usual profile: the window is no more a part of the
     /// session than the window that is asked for is.

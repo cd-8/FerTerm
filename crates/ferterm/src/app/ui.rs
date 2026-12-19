@@ -11,7 +11,7 @@
 use std::time::Instant;
 
 use winit::event::{ElementState, Ime, KeyEvent, WindowEvent};
-use winit::event_loop::ControlFlow;
+use winit::event_loop::{ControlFlow, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::WindowId;
@@ -21,10 +21,11 @@ use super::recordings::Recordings;
 use super::session::{Session, WindowRequest};
 use super::setup::{Changes, Setup};
 use super::window::{Options, Request, View};
-use super::{GATHER, SLICE, Starter, earlier, plain_spawner};
-use crate::command::Command;
+use super::{GATHER, SLICE, Starter, Wake, earlier, plain_spawner};
+use crate::command::{Command, Direction};
 use crate::config::Scheme;
-use crate::input::Keymap;
+use crate::git_panel::{GitPanel, News};
+use crate::input::{KeyPress, Keymap};
 use crate::profiles::Catalog;
 use crate::render::Fonts;
 
@@ -83,6 +84,10 @@ pub struct Ui {
     scheme: &'static Scheme,
     /// What the window has asked for and nobody has taken yet.
     asks: Vec<Ask>,
+    /// The git panel, while there is one. The view has room for it as long.
+    git_panel: Option<GitPanel>,
+    /// How the git panel wakes the event loop.
+    proxy: EventLoopProxy<Wake>,
 }
 
 /// What the config file, read again, gives a window, besides the settings
@@ -118,8 +123,14 @@ pub fn options_of(asked: Options, primary: bool) -> Options {
 impl Ui {
     /// A window that shows `session` in `view`, as `setup` asks for a window
     /// to be. `primary` says whether it is the one that the program was
-    /// started with.
-    pub fn new(mut view: View, mut session: Session, setup: &Setup, primary: bool) -> Ui {
+    /// started with, and `proxy` is the way to wake the event loop.
+    pub fn new(
+        mut view: View,
+        mut session: Session,
+        setup: &Setup,
+        primary: bool,
+        proxy: EventLoopProxy<Wake>,
+    ) -> Ui {
         view.set_title(session.title());
         view.set_close_buttons(setup.tabs().close_button);
         Ui {
@@ -137,6 +148,8 @@ impl Ui {
             hide_on_focus_loss: primary && setup.hide_on_focus_loss(),
             scheme: setup.scheme(),
             asks: Vec::new(),
+            git_panel: None,
+            proxy,
         }
     }
 
@@ -196,6 +209,11 @@ impl Ui {
             }
             WindowEvent::CursorLeft { .. } => self.view.pointer_left(),
             WindowEvent::MouseInput { state, button, .. } => {
+                // A click outside the git panel takes the keyboard out of it,
+                // which the system leaves to the window to do.
+                if self.git_panel.is_some() && state == ElementState::Pressed {
+                    self.view.take_keyboard();
+                }
                 match self.view.mouse_button(button, state) {
                     // The close button asks for what the system asks for.
                     Some(Request::Close) => self.asks.push(Ask::Close),
@@ -249,7 +267,9 @@ impl Ui {
                 self.session.set_window_active(active);
                 // Only a window that had the keyboard loses it: one that was
                 // opened behind another never had it to lose.
-                if lost && self.hide_on_focus_loss {
+                // One that lost it to its own git panel is still worked in.
+                let in_panel = self.git_panel.is_some() && self.view.is_in_front();
+                if lost && self.hide_on_focus_loss && !in_panel {
                     self.view.hide();
                 }
             }
@@ -286,8 +306,97 @@ impl Ui {
                 WindowRequest::ToggleAlwaysOnTop => self.view.toggle_always_on_top(),
                 WindowRequest::ToggleFullscreen => self.view.toggle_fullscreen(),
                 WindowRequest::Attention => self.view.request_attention(),
+                WindowRequest::ToggleGitPanel => self.toggle_git_panel(),
+                WindowRequest::FocusGitPanel => {
+                    if let Some(panel) = &self.git_panel {
+                        panel.focus();
+                    }
+                }
                 WindowRequest::NewWindow => self.asks.push(Ask::NewWindow),
                 WindowRequest::TabToNewWindow(tab) => self.asks.push(Ask::TabToNewWindow(tab)),
+            }
+        }
+    }
+
+    /// Takes the git panel away, or shows the repository that the focused
+    /// pane is in. A notice says why where that cannot be done.
+    fn toggle_git_panel(&mut self) {
+        if self.git_panel.is_some() {
+            self.close_git_panel();
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let wake = move || {
+            // Fails only once the event loop is gone, when nobody is left
+            // to wake.
+            let _ = proxy.send_event(Wake::GitPanel);
+        };
+        let host = self.view.handle();
+        let started = self.session.repository().and_then(|repository| {
+            let host = host.ok_or("the git panel cannot be shown on this system")?;
+            GitPanel::start(host, &repository, wake)
+        });
+        match started {
+            Ok(panel) => {
+                self.git_panel = Some(panel);
+                self.view.show_git_panel(true);
+                self.fit_panes();
+            }
+            Err(why) => self.session.notify(vec![why]),
+        }
+    }
+
+    /// Ends the git panel and gives the panes its room, and the keyboard if
+    /// it had it.
+    fn close_git_panel(&mut self) {
+        self.view.take_keyboard();
+        self.git_panel = None;
+        self.view.show_git_panel(false);
+        self.fit_panes();
+    }
+
+    /// Does what the git panel has told of, if there is one.
+    pub fn follow_git_panel(&mut self) {
+        let news = self.git_panel.as_ref().map(GitPanel::take_news);
+        for news in news.unwrap_or_default() {
+            match news {
+                News::Ready => {}
+                News::Key(chord) => {
+                    if let Ok(press) = chord.parse() {
+                        self.git_panel_key(press);
+                    }
+                }
+                News::Ended => {
+                    self.close_git_panel();
+                    self.session.notify(vec!["FerGit has ended".to_owned()]);
+                }
+            }
+        }
+    }
+
+    /// A key press that was made in the git panel and is not FerGit's: it
+    /// runs the command that it is bound to, and is nothing if it is not
+    /// bound. To the left of the panel are the panes.
+    fn git_panel_key(&mut self, press: KeyPress) {
+        match self.session.command_of(press) {
+            None => {}
+            Some(Command::FocusPane(Direction::Left)) => self.view.take_keyboard(),
+            Some(Command::FocusPane(_)) => {}
+            Some(command) => {
+                // What these do is seen from the panel. Any other is about
+                // the panes, or is shown in one to be answered there.
+                let stays = matches!(
+                    command,
+                    Command::ToggleFullscreen
+                        | Command::ToggleAlwaysOnTop
+                        | Command::IncreaseFontSize
+                        | Command::DecreaseFontSize
+                        | Command::ResetFontSize
+                );
+                if !stays {
+                    self.view.take_keyboard();
+                }
+                self.session.execute(command);
             }
         }
     }
@@ -371,6 +480,9 @@ impl Ui {
     pub fn fit_panes(&mut self) {
         let grid = self.view.grid_size();
         self.session.resize(grid);
+        if let (Some(panel), Some(bounds)) = (&mut self.git_panel, self.view.git_panel_bounds()) {
+            panel.place(bounds);
+        }
     }
 
     /// Handles a key going down, repeats included.

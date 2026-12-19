@@ -35,6 +35,7 @@
 //! when the window is opened (`place`).
 
 mod dock;
+mod embed;
 mod exposure;
 mod icon;
 mod opacity;
@@ -64,6 +65,7 @@ use super::area::Area;
 use super::frame::{Edge, Frame, PaneView, Pixels, Rect, Target};
 use super::mouse::{Event, Place, PointerShape};
 use super::strip::{Position, TabLook};
+use crate::git_panel::Bounds;
 use crate::render::{Fonts, Theme};
 use crate::state;
 
@@ -92,6 +94,9 @@ const LINES_PER_NOTCH: f64 = 3.0;
 /// scale: about the height of the strip. Less than that is a tab moved
 /// along it, with a little to spare for a hand that does not keep to it.
 const TEAR_DISTANCE: f64 = 30.0;
+
+/// The part of the window's width that the git panel takes.
+const GIT_PANEL_SHARE: f32 = 0.45;
 
 /// What the window is asked to be, by the settings: where it is put, whether
 /// it is kept above the others, how much of it shows, and which edge its tab
@@ -518,6 +523,42 @@ impl View {
     pub fn request_attention(&self) {
         self.window()
             .request_user_attention(Some(UserAttentionType::Informational));
+    }
+
+    /// Makes room for the git panel right of the panes, or gives the panes
+    /// its room back. [`View::grid_size`] changes with that.
+    pub fn show_git_panel(&mut self, shown: bool) {
+        self.frame.set_panel(shown.then_some(GIT_PANEL_SHARE));
+        let _ = self.follow_pointer();
+    }
+
+    /// Where in the window the git panel is, if there is one.
+    pub fn git_panel_bounds(&self) -> Option<Bounds> {
+        let place = self.frame.panel_window()?;
+        Some(Bounds {
+            x: place.left,
+            y: place.top,
+            width: place.width,
+            height: place.height,
+        })
+    }
+
+    /// The number of the native window, for a program that puts a window of
+    /// its own in it. `None` where that cannot be done.
+    pub fn handle(&self) -> Option<isize> {
+        embed::handle(self.window())
+    }
+
+    /// Takes the keyboard back from a window inside this one, if one of
+    /// them has it.
+    pub fn take_keyboard(&self) {
+        embed::take_keyboard(self.window());
+    }
+
+    /// Whether the window is the one the user works in, be it in a window
+    /// inside it.
+    pub fn is_in_front(&self) -> bool {
+        embed::is_in_front(self.window())
     }
 
     /// How many cells of text fit in the window: the grid its panes share.

@@ -102,6 +102,7 @@
 
 mod arrange;
 mod extras;
+mod git_panel;
 mod mouse;
 mod moving;
 mod page;
@@ -580,7 +581,7 @@ impl Session {
             Command::PlayRecording => self.choose_recording(),
 
             Command::Split(direction) => self.split(direction),
-            Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
+            Command::FocusPane(direction) => self.move_focus(direction),
             Command::FocusNextPane => self.change(|tabs, _| tabs.focus_next()),
             Command::FocusPreviousPane => self.change(|tabs, _| tabs.focus_previous()),
             Command::TogglePaneZoom => self.change(|tabs, _| tabs.toggle_zoom()),
@@ -636,6 +637,7 @@ impl Session {
 
             Command::ToggleAlwaysOnTop => self.ask_window(WindowRequest::ToggleAlwaysOnTop),
             Command::ToggleFullscreen => self.ask_window(WindowRequest::ToggleFullscreen),
+            Command::ToggleGitPanel => self.ask_window(WindowRequest::ToggleGitPanel),
             Command::NewWindow => self.ask_window(WindowRequest::NewWindow),
             Command::MoveTabToNewWindow => self.ask_tab_to_new_window(),
             Command::OpenSettings => self.open_settings(),
@@ -1473,6 +1475,7 @@ mod tests {
 
     mod arranging;
     mod extras;
+    mod git_panel;
     mod modal;
     mod mouse;
     mod moving;
