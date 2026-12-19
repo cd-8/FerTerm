@@ -443,6 +443,12 @@ impl Splits {
         self.root.equalize()
     }
 
+    /// Whether [`Splits::resize`] has a line to move for `pane` and
+    /// `direction`, be there room to move it or not.
+    pub fn has_line_to_move(&self, pane: PaneId, direction: Direction, grid: Size) -> bool {
+        self.line_to_move(pane, direction, grid).is_some()
+    }
+
     /// The line to move to make `pane` larger or smaller to `direction`, as
     /// [`Splits::resize`] has it, among the lines of the layout for `grid`.
     fn line_to_move(&self, pane: PaneId, direction: Direction, grid: Size) -> Option<Area> {

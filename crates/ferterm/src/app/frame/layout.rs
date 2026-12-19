@@ -27,6 +27,11 @@ const CORNER_REACH: f64 = 12.0;
 /// How thick the line of a separator is at 100% scale.
 const LINE: f64 = 1.0;
 
+/// The least width of the side panel, and the least that it leaves the
+/// panes, at 100% scale. A window too narrow for both is shared evenly.
+const PANEL_MIN: f64 = 320.0;
+const BESIDE_PANEL_MIN: f64 = 240.0;
+
 /// An edge or a corner of the window: what moves when the window is resized
 /// by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +59,9 @@ pub enum Target {
     /// What is left beside the strip, which is no pane's: the cells of a
     /// line between panes, and all of it where no pane is shown.
     Between,
+    /// The line between the panes and the side panel, and a little of the
+    /// blank space left of it, to move the line by.
+    PanelLine,
 }
 
 /// Where everything is in a window of one size, at one display scale, with
@@ -84,6 +92,12 @@ pub struct Layout {
     corner_reach: u32,
     /// How thick the line of a separator is.
     line: u32,
+    /// How much of the width the side panel takes, which is between the
+    /// grid and what the strip takes at the right. 0 where there is none.
+    panel: u32,
+    /// The least width of it, and the least that it leaves the panes.
+    panel_min: u32,
+    beside_panel_min: u32,
 }
 
 impl Layout {
@@ -107,7 +121,81 @@ impl Layout {
             edge_reach: pixels(EDGE_REACH).max(1),
             corner_reach: pixels(CORNER_REACH).max(1),
             line: pixels(LINE).max(1),
+            panel: 0,
+            panel_min: pixels(PANEL_MIN),
+            beside_panel_min: pixels(BESIDE_PANEL_MIN),
         }
+    }
+
+    /// The same layout with a side panel right of the grid, which takes
+    /// `share` of the width that the strip leaves. Ask for it after
+    /// [`Layout::along`], which says what that is.
+    pub fn with_panel(self, share: f32) -> Layout {
+        let room = self.shared_width();
+        let (least, beside) = (self.panel_min, self.beside_panel_min);
+        let panel = if room < least + beside {
+            room / 2
+        } else {
+            let wanted = (f64::from(room) * f64::from(share)).round() as u32;
+            wanted.clamp(least, room - beside)
+        };
+        Layout { panel, ..self }
+    }
+
+    /// The same layout without a side panel.
+    pub fn without_panel(self) -> Layout {
+        Layout { panel: 0, ..self }
+    }
+
+    /// The width that the panes and the side panel share.
+    fn shared_width(&self) -> u32 {
+        self.width
+            .saturating_sub(self.insets.left + self.insets.right)
+    }
+
+    /// The share of the width that a side panel takes whose line is at `x`,
+    /// in pixels from the left of the window. How much of that it is given,
+    /// [`Layout::with_panel`] says.
+    pub fn panel_share_at(&self, x: f64) -> f32 {
+        let room = f64::from(self.shared_width().max(1));
+        let end = f64::from(self.width.saturating_sub(self.insets.right));
+        ((end - x) / room).clamp(0.0, 1.0) as f32
+    }
+
+    /// The pixels of the side panel: the line that sets it off from the
+    /// panes, and what is right of that. Both are empty without a panel.
+    pub fn panel(&self) -> (Rect, Rect) {
+        let body = self.body();
+        let line = self.line.min(self.panel);
+        let left = body.left.saturating_add_unsigned(body.width);
+        let part = |left, width| Rect {
+            left,
+            top: body.top,
+            width,
+            height: body.height,
+        };
+        let inside = left.saturating_add_unsigned(line);
+        (part(left, line), part(inside, self.panel - line))
+    }
+
+    /// Where in the side panel there is room for a window, which would be in
+    /// the way of the edges that this one is resized by: it is kept clear of
+    /// them, but for a window that is `maximized` and has none.
+    pub fn panel_window(&self, maximized: bool) -> Rect {
+        let (_, mut inside) = self.panel();
+        if !maximized && self.insets.right == 0 {
+            inside.width = inside.width.saturating_sub(self.edge_reach);
+        }
+        if !maximized && self.insets.bottom == 0 {
+            inside.height = inside.height.saturating_sub(self.edge_reach);
+        }
+        inside
+    }
+
+    /// How much of the width is taken right of the panes and the space
+    /// around them.
+    fn right_of_body(&self) -> u32 {
+        self.insets.right + self.panel
     }
 
     /// The same layout with the tab bar along the edge `position`.
@@ -125,15 +213,13 @@ impl Layout {
         self.insets.top
     }
 
-    /// The pixels that are not the strip's: the grid of cells, and the blank
-    /// space around it.
+    /// The pixels that are not the strip's nor the side panel's: the grid of
+    /// cells, and the blank space around it.
     pub fn body(&self) -> Rect {
         let Insets {
-            top,
-            bottom,
-            left,
-            right,
+            top, bottom, left, ..
         } = self.insets;
+        let right = self.right_of_body();
         Rect {
             left: to_place(left),
             top: to_place(top),
@@ -147,7 +233,7 @@ impl Layout {
     /// fits.
     pub fn grid_size(&self) -> Size {
         let fit = |pixels: u32, cell: u32| (pixels / cell).clamp(1, u32::from(u16::MAX)) as u16;
-        let beside = self.grid_left() + self.pad_sides + self.insets.right;
+        let beside = self.grid_left() + self.pad_sides + self.right_of_body();
         let across = self.width.saturating_sub(beside);
         let down = self.height.saturating_sub(self.around_grid());
         Size::new(fit(across, self.cell_width), fit(down, self.cell_height))
@@ -156,7 +242,7 @@ impl Layout {
     /// The width and height in pixels of the smallest window that holds
     /// `grid` cells.
     pub fn size_for(&self, grid: Size) -> (u32, u32) {
-        let beside = self.grid_left() + self.pad_sides + self.insets.right;
+        let beside = self.grid_left() + self.pad_sides + self.right_of_body();
         let width = span(grid.cols, self.cell_width).saturating_add(beside);
         let height = span(grid.rows, self.cell_height).saturating_add(self.around_grid());
         (width, height)
@@ -420,6 +506,7 @@ impl Layout {
         let edge = if maximized { None } else { self.edge_at(x, y) };
         let below_edges = || match strip(x, y) {
             Some(part) => Target::Strip(part),
+            None if self.on_panel_line(x) => Target::PanelLine,
             None => {
                 let (col, row) = self.cell_near(x, y);
                 let mut panes = panes.into_iter();
@@ -428,6 +515,15 @@ impl Layout {
             }
         };
         Some(edge.map_or_else(below_edges, Target::Edge))
+    }
+
+    /// Whether the column of pixels `x` is of the line of the side panel, or
+    /// near enough to it on the side of the panes to mean it. What is right
+    /// of it is the window in the panel, which hears of the pointer itself.
+    fn on_panel_line(&self, x: u32) -> bool {
+        let (line, _) = self.panel();
+        let end = u32::try_from(line.left).unwrap_or(0) + line.width;
+        self.panel > 0 && x < end && x + self.edge_reach >= end - line.width
     }
 
     /// The cell of the grid that the pixel at (x, y) is in, as (column,
@@ -501,7 +597,7 @@ impl Layout {
             cells: grid.cols,
             ends: (
                 self.insets.left,
-                self.width.saturating_sub(self.insets.right),
+                self.width.saturating_sub(self.right_of_body()),
             ),
             thick: self.line.min(self.cell_width),
         };
@@ -688,6 +784,88 @@ mod tests {
         let any = Layout::new(0, 0, scale, Metrics::new(scale), cell);
         let (width, height) = any.size_for(grid);
         Layout::new(width, height, scale, Metrics::new(scale), cell)
+    }
+
+    #[test]
+    fn a_side_panel_takes_its_width_from_the_grid_and_nothing_else() {
+        let plain = layout(1200, 800);
+        let shared = plain.with_panel(0.5);
+        let (line, inside) = shared.panel();
+        assert_eq!((line.left, line.width), (600, 1));
+        assert_eq!((inside.left, inside.width), (601, 599));
+        assert_eq!(
+            (inside.top, inside.height),
+            (plain.body().top, plain.body().height)
+        );
+        assert_eq!(shared.body().width, 600);
+        assert_eq!(shared.grid_size().rows, plain.grid_size().rows);
+        // 600 pixels without the space at either side, in cells of 9.
+        assert_eq!(shared.grid_size().cols, 63);
+        assert_eq!(shared.size_for(shared.grid_size()).0, 30 + 63 * 9 + 600);
+
+        // Without one there are no pixels of it.
+        let (line, inside) = plain.panel();
+        assert_eq!((line.width, inside.width), (0, 0));
+    }
+
+    #[test]
+    fn a_side_panel_leaves_room_for_the_panes_and_has_room_itself() {
+        let width = |window: u32, share: f32| {
+            let (line, inside) = layout(window, 600).with_panel(share).panel();
+            line.width + inside.width
+        };
+        assert_eq!(width(1000, 0.1), 320);
+        assert_eq!(width(1000, 0.9), 760);
+        assert_eq!(width(400, 0.9), 200);
+        assert_eq!(width(0, 0.5), 0);
+    }
+
+    #[test]
+    fn the_line_of_a_side_panel_goes_where_it_is_dragged_as_far_as_there_is_room() {
+        let layout = layout(1200, 800).with_panel(0.5);
+        let dragged = |x: f64| {
+            let moved = layout.with_panel(layout.panel_share_at(x));
+            moved.panel().0.left
+        };
+        for x in [240, 333, 600, 777, 880] {
+            assert_eq!(dragged(f64::from(x)), x);
+        }
+        assert_eq!((dragged(-50.0), dragged(100.0)), (240, 240));
+        assert_eq!((dragged(1000.0), dragged(5000.0)), (880, 880));
+    }
+
+    #[test]
+    fn the_line_of_a_side_panel_is_taken_hold_of_from_the_side_of_the_panes() {
+        let layout = layout(1200, 800).with_panel(0.5);
+        let at = |x: f64| target(&layout, x, 400.0, false);
+        assert_eq!(at(594.0), Some(Target::Between));
+        assert_eq!(at(595.0), Some(Target::PanelLine));
+        assert_eq!(at(600.0), Some(Target::PanelLine));
+        assert_eq!(at(601.0), Some(Target::Between));
+        // The strip is above it, and the edges of the window come first.
+        assert!(matches!(
+            target(&layout, 600.0, 20.0, false),
+            Some(Target::Strip(_))
+        ));
+        assert_eq!(
+            target(&layout, 600.0, 799.0, false),
+            Some(Target::Edge(Edge::Bottom))
+        );
+        let without = super::tests::layout(1200, 800);
+        assert_eq!(target(&without, 1199.0, 400.0, true), Some(Target::Between));
+    }
+
+    #[test]
+    fn a_window_in_the_side_panel_leaves_the_edges_to_resize_by() {
+        let layout = layout(1200, 800).with_panel(0.5);
+        let (_, inside) = layout.panel();
+        let window = layout.panel_window(false);
+        assert_eq!((window.left, window.top), (inside.left, inside.top));
+        assert_eq!(
+            (window.width, window.height),
+            (inside.width - 5, inside.height - 5)
+        );
+        assert_eq!(layout.panel_window(true), inside);
     }
 
     #[test]

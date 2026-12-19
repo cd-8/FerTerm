@@ -102,6 +102,7 @@
 
 mod arrange;
 mod extras;
+mod git_panel;
 mod mouse;
 mod moving;
 mod page;
@@ -190,6 +191,9 @@ pub struct Session {
     /// The cells that the panes on show share, and the lines `tabs` lays
     /// out between them in a grid of that size.
     grid: Size,
+    /// The cells that they share in a tab that has a git panel, which takes
+    /// its room from them.
+    grid_beside_panel: Size,
     separators: Vec<Area>,
     keymap: Keymap,
     /// Normal mode in the focused pane, with its cursor, its selection and
@@ -341,6 +345,8 @@ impl Session {
             tabs,
             panes,
             grid,
+            // Until the window says what it is, with [`Session::resize`].
+            grid_beside_panel: grid,
             separators: Vec::new(),
             keymap,
             normal: None,
@@ -580,13 +586,17 @@ impl Session {
             Command::PlayRecording => self.choose_recording(),
 
             Command::Split(direction) => self.split(direction),
-            Command::FocusPane(direction) => self.change(|tabs, _| tabs.move_focus(direction)),
+            Command::FocusPane(direction) => self.move_focus(direction),
             Command::FocusNextPane => self.change(|tabs, _| tabs.focus_next()),
             Command::FocusPreviousPane => self.change(|tabs, _| tabs.focus_previous()),
             Command::TogglePaneZoom => self.change(|tabs, _| tabs.toggle_zoom()),
             Command::ResizePane(direction) => {
-                let (grid, cells) = (self.grid, resize_step(direction));
-                self.change(|tabs, _| tabs.resize_pane(direction, grid, cells));
+                let (grid, cells) = (self.shared_grid(), resize_step(direction));
+                if self.tabs.has_line_to_move(direction, grid) {
+                    self.change(|tabs, _| tabs.resize_pane(direction, grid, cells));
+                } else {
+                    self.move_git_panel_line(direction);
+                }
             }
             Command::EqualizePanes => self.change(|tabs, _| tabs.equalize()),
             Command::ToggleBroadcast => {
@@ -636,6 +646,7 @@ impl Session {
 
             Command::ToggleAlwaysOnTop => self.ask_window(WindowRequest::ToggleAlwaysOnTop),
             Command::ToggleFullscreen => self.ask_window(WindowRequest::ToggleFullscreen),
+            Command::ToggleGitPanel => self.toggle_git_panel(),
             Command::NewWindow => self.ask_window(WindowRequest::NewWindow),
             Command::MoveTabToNewWindow => self.ask_tab_to_new_window(),
             Command::OpenSettings => self.open_settings(),
@@ -660,7 +671,7 @@ impl Session {
     /// The panes are given their new cells and their terminals the sizes of
     /// those, as they are by the keys that move a line.
     pub fn drag_separator(&mut self, separator: Area, to: (u16, u16)) -> Area {
-        let grid = self.grid;
+        let grid = self.shared_grid();
         let mut now = separator;
         self.change(|tabs, _| {
             let (change, area) = tabs.drag_separator(grid, separator, to);
@@ -807,22 +818,40 @@ impl Session {
         )
     }
 
-    /// Says how many cells the window has for its panes. Those on show are
+    /// Says how many cells the window has for its panes: `grid`, or
+    /// `beside_panel` in a tab that has a git panel. Those on show are
     /// laid out in them again, and their terminals and shells are given the
     /// sizes that come of it. A pane that a small grid has no room for is
     /// not shown, and keeps the size it has.
     ///
     /// The panes of the other tabs are left as they are until their tab is
-    /// shown. Does nothing if `grid` is the grid there is.
-    pub fn resize(&mut self, grid: Size) {
-        if grid != self.grid {
-            self.grid = grid;
-            self.lay_out();
-            self.terminal_changed();
-            // A pane that plays a recording says in its title whether it
-            // has room for all of it.
-            self.titles_stale = true;
+    /// shown: both are told at once, so that those of a tab get the size they
+    /// are to have as it is, and no other on the way. Does nothing if the
+    /// cells of the tab on show are those it has.
+    pub fn resize(&mut self, grid: Size, beside_panel: Size) {
+        let before = self.shared_grid();
+        (self.grid, self.grid_beside_panel) = (grid, beside_panel);
+        if self.shared_grid() != before {
+            self.room_changed();
         }
+    }
+
+    /// The cells that the panes on show share.
+    fn shared_grid(&self) -> Size {
+        if self.tabs.git_panel().is_some() {
+            self.grid_beside_panel
+        } else {
+            self.grid
+        }
+    }
+
+    /// Follows a change of [`Session::shared_grid`] in the tab on show.
+    fn room_changed(&mut self) {
+        self.lay_out();
+        self.terminal_changed();
+        // A pane that plays a recording says in its title whether it
+        // has room for all of it.
+        self.titles_stale = true;
     }
 
     /// Whether the picture of a terminal on show may have changed since
@@ -1170,7 +1199,7 @@ impl Session {
     /// room for it, or has room for only one of the two, or its shell
     /// cannot be started, which is noted on stderr.
     fn start(&mut self, new: PaneId, divided: Option<PaneId>, source: Source<'_>) -> bool {
-        let layout = self.tabs.layout(self.grid);
+        let layout = self.tabs.layout(self.shared_grid());
         // Of two halves it has no room for, the model shows the one above
         // or on the left, and that can be the new pane.
         let beside = divided.is_none_or(|pane| layout.area(pane).is_some());
@@ -1195,7 +1224,7 @@ impl Session {
     /// and gives each the size of its cells. Due when the model says its
     /// layout changed, and when the grid has.
     fn lay_out(&mut self) {
-        let layout = self.tabs.layout(self.grid);
+        let layout = self.tabs.layout(self.shared_grid());
         let failed = self.start_waiting(&layout.panes);
         self.panes.show(&layout.panes);
         self.separators.clear();
@@ -1473,6 +1502,7 @@ mod tests {
 
     mod arranging;
     mod extras;
+    mod git_panel;
     mod modal;
     mod mouse;
     mod moving;
@@ -1610,6 +1640,12 @@ mod tests {
 
     /// Presses the keys that type `text`, which must need no Shift, and then
     /// Enter.
+    /// Gives the window `grid` cells for its panes, whether or not the tab on
+    /// show has a git panel.
+    fn resize(session: &mut Session, grid: Size) {
+        session.resize(grid, grid);
+    }
+
     fn type_line(session: &mut Session, text: &str) {
         for c in text.chars() {
             session.key_press(Key::Char(c), NO_MODS);
@@ -2251,14 +2287,14 @@ mod tests {
             press(&mut session, "j");
         }
         assert_eq!(cursor(&mut session), Some((0, 20)));
-        session.resize(Size::new(80, 10));
+        resize(&mut session, Size::new(80, 10));
         assert_eq!(pane(&session).terminal().size(), Size::new(80, 10));
         assert_eq!(top_row(&session), "line-11");
         assert_eq!(cursor(&mut session), Some((0, 9)));
 
         // The size it has is no change at all.
         session.take_changed();
-        session.resize(Size::new(80, 10));
+        resize(&mut session, Size::new(80, 10));
         assert!(!session.take_changed());
         close(session);
     }
@@ -2413,7 +2449,7 @@ mod tests {
         // What the shell prints leaves it up, and so does a window of
         // another size.
         print(&mut session, "some output\r\n");
-        session.resize(Size::new(60, 20));
+        resize(&mut session, Size::new(60, 20));
         assert_eq!(notice(&mut session), said);
 
         // A line typed without a look at the window arrives whole: its
@@ -2932,7 +2968,7 @@ mod tests {
         assert_eq!(focused(&mut session), Some(1));
 
         // And in three columns for two side by side.
-        session.resize(Size::new(3, 4));
+        resize(&mut session, Size::new(3, 4));
         session.execute(Command::Split(Left));
         assert_eq!(drawn(&mut session), ["2|1", "2|1", "---", "000"]);
         assert_eq!(focused(&mut session), Some(2));
@@ -2993,7 +3029,7 @@ mod tests {
 
         // Two rows are a pane and a line, with no row left for a second
         // pane: the first has them both.
-        session.resize(Size::new(21, 2));
+        resize(&mut session, Size::new(21, 2));
         assert_eq!(drawn(&mut session), ["000000000000000000000"; 2]);
         assert_eq!(pane_of(&mut session, 1).terminal().size(), Size::new(21, 3));
         // The pane that is not shown still has the keyboard.
@@ -3002,7 +3038,7 @@ mod tests {
         press(&mut session, "ctrl+shift+space");
         assert_eq!(session.mode(), Mode::Normal);
 
-        session.resize(SMALL);
+        resize(&mut session, SMALL);
         assert_eq!(drawn(&mut session), both);
         assert_eq!(focused(&mut session), Some(1));
         close(session);
@@ -3239,7 +3275,7 @@ mod tests {
         // The window changes size: only what is on show follows, and the
         // rest when it is shown.
         let larger = Size::new(100, 30);
-        session.resize(larger);
+        resize(&mut session, larger);
         assert_eq!(pane_of(&mut session, 1).terminal().size(), larger);
         assert_eq!(pane_of(&mut session, 0).terminal().size(), GRID);
         session.execute(Command::PreviousTab);

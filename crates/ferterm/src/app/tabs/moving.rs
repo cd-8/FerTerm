@@ -65,10 +65,10 @@ impl Tabs {
     ///
     /// Does nothing, and gives the tab back, if a pane of it is held here
     /// already: a pane is in one tab only.
-    pub fn attach(&mut self, tab: Detached, index: usize) -> Result<Change, Detached> {
+    pub fn attach(&mut self, tab: Detached, index: usize) -> Result<Change, Box<Detached>> {
         let held = tab.panes().into_iter().any(|pane| self.tab_of(pane).is_some());
         if held {
-            return Err(tab);
+            return Err(Box::new(tab));
         }
         Ok(self.place(tab.0, index))
     }
@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(row(&to), before);
         // The tab is given back as it was, and can go in where it fits.
         let mut elsewhere = Tabs::new(pane(30));
-        assert!(elsewhere.attach(refused.unwrap_err(), 0).is_ok());
+        assert!(elsewhere.attach(*refused.unwrap_err(), 0).is_ok());
         assert_eq!(row(&elsewhere), [0, 30]);
     }
 }

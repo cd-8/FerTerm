@@ -35,6 +35,7 @@
 //! when the window is opened (`place`).
 
 mod dock;
+mod embed;
 mod exposure;
 mod icon;
 mod opacity;
@@ -64,6 +65,7 @@ use super::area::Area;
 use super::frame::{Edge, Frame, PaneView, Pixels, Rect, Target};
 use super::mouse::{Event, Place, PointerShape};
 use super::strip::{Position, TabLook};
+use crate::git_panel::Bounds;
 use crate::render::{Fonts, Theme};
 use crate::state;
 
@@ -92,6 +94,10 @@ const LINES_PER_NOTCH: f64 = 3.0;
 /// scale: about the height of the strip. Less than that is a tab moved
 /// along it, with a little to spare for a hand that does not keep to it.
 const TEAR_DISTANCE: f64 = 30.0;
+
+/// The part of the window's width that the git panel takes until its line is
+/// moved.
+const GIT_PANEL_SHARE: f32 = 0.45;
 
 /// What the window is asked to be, by the settings: where it is put, whether
 /// it is kept above the others, how much of it shows, and which edge its tab
@@ -209,6 +215,9 @@ pub struct View {
     /// The size and place that the window last had of its own, and whether
     /// it fills the screen: what is kept for the next run.
     place: Tracker,
+    /// The part of the width that the git panel takes, or took when it was
+    /// last there.
+    git_panel_share: f32,
 }
 
 impl View {
@@ -279,6 +288,7 @@ impl View {
             options,
             always_on_top: options.always_on_top,
             place: Tracker::default(),
+            git_panel_share: GIT_PANEL_SHARE,
         };
         view.track();
         Ok(view)
@@ -520,9 +530,77 @@ impl View {
             .request_user_attention(Some(UserAttentionType::Informational));
     }
 
-    /// How many cells of text fit in the window: the grid its panes share.
-    pub fn grid_size(&self) -> Size {
-        self.frame.grid_size()
+    /// Makes room for the git panel right of the panes, or gives the panes
+    /// its room back: which of [`View::grid_sizes`] they have.
+    pub fn show_git_panel(&mut self, shown: bool) {
+        if shown != self.frame.panel_line().is_some() {
+            self.frame.set_panel(shown.then_some(self.git_panel_share));
+            let _ = self.follow_pointer();
+        }
+    }
+
+    /// Moves the line of the git panel by `cols` cells, to the right for a
+    /// number that is greater than 0, as far as there is room.
+    /// [`View::grid_sizes`] change with that.
+    pub fn move_git_panel_line(&mut self, cols: i32) {
+        if let Some(line) = self.frame.panel_line() {
+            let by = f64::from(cols) * f64::from(self.frame.cell_size().0);
+            self.put_git_panel_line(f64::from(line) + by);
+        }
+    }
+
+    /// Moves the line of the git panel to `x`, in pixels from the left.
+    fn put_git_panel_line(&mut self, x: f64) {
+        if let Some(share) = self.frame.move_panel_line(x) {
+            self.git_panel_share = share;
+        }
+    }
+
+    /// Whether the pointer is where it can take hold of the line of the git
+    /// panel.
+    pub fn is_on_git_panel_line(&self) -> bool {
+        self.pointer.over() == Some(Target::PanelLine)
+    }
+
+    /// Where in the window the git panel is, if there is one.
+    pub fn git_panel_bounds(&self) -> Option<Bounds> {
+        let place = self.frame.panel_window()?;
+        Some(Bounds {
+            x: place.left,
+            y: place.top,
+            width: place.width,
+            height: place.height,
+        })
+    }
+
+    /// The number of the native window, for a program that puts a window of
+    /// its own in it. `None` where that cannot be done.
+    pub fn handle(&self) -> Option<isize> {
+        embed::handle(self.window())
+    }
+
+    /// Takes the keyboard back from a window inside this one, if one of
+    /// them has it.
+    pub fn take_keyboard(&self) {
+        embed::take_keyboard(self.window());
+    }
+
+    /// Whether a window inside this one has the keyboard, and the user works
+    /// in it.
+    pub fn has_lent_keyboard(&self) -> bool {
+        embed::has_lent_keyboard(self.window())
+    }
+
+    /// Whether the window is the one the user works in, be it in a window
+    /// inside it.
+    pub fn is_in_front(&self) -> bool {
+        embed::is_in_front(self.window())
+    }
+
+    /// How many cells of text fit in the window, which is the grid its panes
+    /// share: in a tab without a git panel, and beside one.
+    pub fn grid_sizes(&self) -> (Size, Size) {
+        self.frame.grid_sizes(self.git_panel_share)
     }
 
     /// Tells the view that the window has changed size.
@@ -646,6 +724,10 @@ impl View {
         self.pointer_at = Some(position);
         if let Some(dragged) = self.follow_pointer() {
             return Some(dragged);
+        }
+        // Wherever the line takes the pointer, the panes are not told.
+        if self.pointer.has_panel_line() {
+            return None;
         }
         let at = self.cell_under(position);
         self.pointer_place = at;
@@ -1030,6 +1112,9 @@ impl View {
     /// pointer has dragged, if it has.
     fn follow_pointer(&mut self) -> Option<Request> {
         let at = self.pointer_at;
+        if let Some(at) = at.filter(|_| self.pointer.has_panel_line()) {
+            self.put_git_panel_line(at.x);
+        }
         let target = at.and_then(|at| self.frame.target_at(at.x, at.y));
         self.pointer.moved(target);
         let frame = &self.frame;
@@ -1081,6 +1166,9 @@ impl View {
         let cursor = match (self.pointer.edge(), self.pane_cursor) {
             // A tab that is carried out of the window is held.
             _ if self.pointer.is_torn() => CursorIcon::Grabbing,
+            _ if self.pointer.has_panel_line() || self.is_on_git_panel_line() => {
+                CursorIcon::ColResize
+            }
             (Some(edge), _) => direction(edge).into(),
             (None, Some(shape)) if in_panes => icon(shape),
             (None, _) => CursorIcon::Default,

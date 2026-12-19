@@ -67,7 +67,7 @@ the program.
 Double-click the package: there is nothing to answer, only Windows
 Installer's progress window. Or, without a window and with a log:
 
-    $msi = (Resolve-Path target\installer\FerTerm-0.1.0-x64.msi).Path
+    $msi = (Resolve-Path target\installer\FerTerm-0.2.0-x64.msi).Path
     Start-Process msiexec.exe -Wait -ArgumentList '/i', "`"$msi`"", '/qn', '/l*v', "`"$env:TEMP\ferterm-install.log`""
 
 A package replaces the FerTerm that is installed when that one is older or of

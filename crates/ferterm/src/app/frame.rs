@@ -206,6 +206,8 @@ pub struct Frame {
     scale: f64,
     /// The window is maximised, and so has no edges to resize it by.
     maximized: bool,
+    /// The part of the width that the side panel takes, if there is one.
+    panel: Option<f32>,
     /// The size of the picture, in pixels.
     width: u32,
     height: u32,
@@ -262,6 +264,7 @@ impl Frame {
             font_px,
             scale,
             maximized: false,
+            panel: None,
             width: 0,
             height: 0,
             stale: true,
@@ -342,6 +345,41 @@ impl Frame {
             self.strip.set_position(position);
             self.lay_out();
         }
+    }
+
+    /// Gives a side panel `share` of the width, right of the grid, or takes
+    /// it away. [`Frame::grid_size`] changes with that. The frame paints the
+    /// panel blank: what it shows is another window's, put at
+    /// [`Frame::panel_window`].
+    pub fn set_panel(&mut self, share: Option<f32>) {
+        if share != self.panel {
+            self.panel = share;
+            self.lay_out();
+        }
+    }
+
+    /// Moves the line of the side panel to `x`, in pixels from the left of
+    /// the window, or as near to it as there is room for, and returns the
+    /// share of the width that the panel has then. `None` without a panel.
+    pub fn move_panel_line(&mut self, x: f64) -> Option<f32> {
+        self.panel?;
+        self.set_panel(Some(self.layout.panel_share_at(x)));
+        // Not more than it was given: a line that is moved back from where
+        // it stopped moves at once.
+        let (line, _) = self.layout.panel();
+        self.panel = Some(self.layout.panel_share_at(f64::from(line.left)));
+        self.panel
+    }
+
+    /// How far from the left of the window the line of the side panel is, in
+    /// pixels, if there is one.
+    pub fn panel_line(&self) -> Option<i32> {
+        self.panel.map(|_| self.layout.panel().0.left)
+    }
+
+    /// Where the window goes that the side panel shows, if there is one.
+    pub fn panel_window(&self) -> Option<Rect> {
+        self.panel.map(|_| self.layout.panel_window(self.maximized))
     }
 
     /// Tells the strip the title of the window, which it shows in the slim
@@ -428,6 +466,13 @@ impl Frame {
     /// cell each way, even when not one fits.
     pub fn grid_size(&self) -> Size {
         self.layout.grid_size()
+    }
+
+    /// What [`Frame::grid_size`] is without a side panel, and with one that
+    /// has `share` of the width, whichever there is now.
+    pub fn grid_sizes(&self, share: f32) -> (Size, Size) {
+        let without = self.layout.without_panel();
+        (without.grid_size(), without.with_panel(share).grid_size())
     }
 
     /// The width and height in pixels of the smallest picture that holds
@@ -545,6 +590,11 @@ impl Frame {
         };
         if all {
             painter.fill(layout.body(), background);
+            if self.panel.is_some() {
+                let (line, inside) = layout.panel();
+                painter.fill(inside, background);
+                painter.fill(line, plain);
+            }
             // Nothing of any pane or line is in the pixels now.
             self.panes.clear();
             self.separators.clear();
@@ -665,7 +715,11 @@ impl Frame {
         self.strip.set_size(self.width, self.height);
         let (strip, cell) = (self.strip.metrics(), self.renderer.cell_size());
         let layout = Layout::new(self.width, self.height, self.scale, strip, cell);
-        self.layout = layout.along(self.strip.position());
+        let layout = layout.along(self.strip.position());
+        self.layout = match self.panel {
+            Some(share) => layout.with_panel(share),
+            None => layout,
+        };
         self.stale = true;
     }
 

@@ -425,7 +425,7 @@ fn commands_that_need_a_shell_say_so_of_the_page() {
 #[test]
 fn the_page_follows_the_size_of_its_pane() {
     let (mut session, _shells) = open_page();
-    session.resize(Size::new(40, 12));
+    resize(&mut session, Size::new(40, 12));
     let rows = shown(&session);
     assert_eq!(rows.len(), 12);
     assert!(rows.iter().all(|row| row.chars().count() <= 40));

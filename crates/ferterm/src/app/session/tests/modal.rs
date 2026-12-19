@@ -432,7 +432,7 @@ fn a_window_of_another_size_has_the_labels_found_again() {
     assert_eq!(labels(&mut session), ["a", "s"]);
     // Thirty columns: a terminal cuts its lines to the width it is
     // given, and the path was beyond that. The address is what is left.
-    session.resize(Size::new(30, 10));
+    resize(&mut session, Size::new(30, 10));
     assert_eq!(labels(&mut session), ["a"]);
     press(&mut session, "s");
     assert_eq!(clipboard(), "");
@@ -442,7 +442,7 @@ fn a_window_of_another_size_has_the_labels_found_again() {
     // No columns to speak of: nothing is left, and hint mode is over.
     press(&mut session, "ctrl+shift+f");
     assert_eq!(labels(&mut session), ["a"]);
-    session.resize(Size::new(3, 10));
+    resize(&mut session, Size::new(3, 10));
     assert!(nothing_is_up(&mut session));
     assert!(session.takes_text());
     close(session);
@@ -815,13 +815,13 @@ fn the_list_has_the_rows_of_the_window_it_is_in() {
     let (mut session, _shells) = session();
     press(&mut session, "ctrl+shift+p");
     assert_eq!(listed(&mut session).len(), 10);
-    session.resize(Size::new(40, 4));
+    resize(&mut session, Size::new(40, 4));
     assert_eq!(listed(&mut session).len(), 3);
-    session.resize(Size::new(40, 1));
+    resize(&mut session, Size::new(40, 1));
     assert_eq!(patches(&mut session), [":"]);
     press(&mut session, "q u i t");
     assert_eq!(patches(&mut session), [":quit"]);
-    session.resize(GRID);
+    resize(&mut session, GRID);
     assert_eq!(listed(&mut session), ["quit"]);
     close(session);
 }

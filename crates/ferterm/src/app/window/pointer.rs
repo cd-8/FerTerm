@@ -110,6 +110,9 @@ pub struct Pointer {
     /// than a tab is dragged along it, and is to leave the window if it is
     /// let go of where it is.
     torn: bool,
+    /// The left button went down on the line of the side panel and has not
+    /// come up.
+    on_panel_line: bool,
     /// The tab the middle button went down on and has not come up from.
     held_middle: Option<usize>,
     /// Which mouse buttons went down in a pane or between the panes and
@@ -145,6 +148,7 @@ impl Pointer {
         self.held = None;
         self.doubled = false;
         self.torn = false;
+        self.on_panel_line = false;
         self.down_in_panes[slot(MouseButton::Left)] = false;
         let before = self.grip_press.take();
         let before_tab = self.tab_press.take();
@@ -174,6 +178,10 @@ impl Pointer {
                 }
             }
             Target::Edge(edge) => Some(Action::Resize(edge)),
+            Target::PanelLine => {
+                self.on_panel_line = true;
+                None
+            }
             Target::Pane(_) | Target::Between => self.pane_pressed(MouseButton::Left, now, place),
         }
     }
@@ -225,6 +233,12 @@ impl Pointer {
             .find(|&button| self.down_in_panes[slot(button)])
     }
 
+    /// Whether the left button went down on the line of the side panel and
+    /// is still down: the line goes where the pointer does.
+    pub fn has_panel_line(&self) -> bool {
+        self.on_panel_line
+    }
+
     /// What the pointer is over: `None` while it is outside the window.
     pub fn over(&self) -> Option<Target> {
         self.over
@@ -236,6 +250,7 @@ impl Pointer {
     /// A tab that was dragged out of the strip, and has not come back, is
     /// not clicked but let go of outside: that is its [`Action::TearOff`].
     pub fn released(&mut self) -> Option<Action> {
+        self.on_panel_line = false;
         let torn = std::mem::take(&mut self.torn);
         let button = self.held.take()?;
         let doubled = std::mem::take(&mut self.doubled);

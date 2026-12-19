@@ -157,6 +157,8 @@ const BINDINGS: &[(&[Mode], &str, &str)] = &[
     // has no keys: it is wanted once, and the palette has it.
     (ANY,    "f11",              "toggle_fullscreen"),
     (ANY,    "ctrl+shift+n",     "new_window"),
+    // The git panel, on the first letter of what it shows.
+    (ANY,    "ctrl+shift+g",     "toggle_git_panel"),
     // The settings, on the chord that editors and browsers have for them.
     // A comma is nothing to a shell, so the keys take nothing from it.
     (ANY,    "ctrl+,",           "open_settings"),
@@ -434,6 +436,7 @@ mod tests {
         ("f11", Command::ToggleFullscreen),
         ("ctrl+shift+n", Command::NewWindow),
         ("ctrl+,", Command::OpenSettings),
+        ("ctrl+shift+g", Command::ToggleGitPanel),
     ];
 
     /// Types a key sequence and returns the outcome of its last press, having
@@ -703,7 +706,7 @@ mod tests {
         .chain(WINDOW)
         .map(|&(key, command)| (key.parse().unwrap(), command))
         .collect();
-        assert_eq!(taken.len(), 67);
+        assert_eq!(taken.len(), 68);
 
         let named = [
             Key::Enter,
@@ -747,7 +750,7 @@ mod tests {
         // that split, which all have their Shift as a part of the chord, the
         // arrows that move the focus, which are without it, and Insert,
         // which pastes).
-        assert_eq!(commands, 47 * 2 + 3 + 4 + 4 + 4 + 4 + 1);
+        assert_eq!(commands, 48 * 2 + 3 + 4 + 4 + 4 + 4 + 1);
     }
 
     #[test]

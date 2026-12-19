@@ -68,6 +68,7 @@ mod regroup_tests;
 mod row_tests;
 
 use std::mem;
+use std::path::PathBuf;
 
 use ferterm_core::Size;
 
@@ -94,13 +95,17 @@ pub struct Tabs {
     /// The tab that was shown before the active one, by its [`Tab::id`], for
     /// [`Tabs::toggle_last_tab`] to go back to. `None` while that tab is not
     /// there any more, or none was shown before.
-    last: Option<u64>,
+    last: Option<TabId>,
     /// The [`Tab::id`] the next tab opened gets.
-    next_id: u64,
+    next_id: TabId,
     /// The tabs that have gone since [`Tabs::take_closed`] was last called,
     /// the first to go first.
     closed: Vec<Closed>,
 }
+
+/// What tells a tab from every other that the same row has held. A tab that
+/// comes from the row of another window has another one there.
+pub type TabId = u64;
 
 #[derive(Debug)]
 struct Tab {
@@ -109,7 +114,7 @@ struct Tab {
     focused: PaneId,
     /// Tells this tab from every other that the model has held. An index
     /// does not: it changes as tabs come and go and are moved.
-    id: u64,
+    id: TabId,
     /// What the user called the tab. `None` leaves it to be named after
     /// the title of the shell in its focused pane.
     name: Option<String>,
@@ -124,10 +129,13 @@ struct Tab {
     pinned: bool,
     /// What the tab is asked to tell the user of, and what it has not yet.
     watch: Watch,
+    /// The repository that the git panel beside the panes shows, if the tab
+    /// has one.
+    git_panel: Option<PathBuf>,
 }
 
 impl Tab {
-    fn new(pane: PaneId, id: u64) -> Tab {
+    fn new(pane: PaneId, id: TabId) -> Tab {
         Tab {
             splits: Splits::new(pane),
             focused: pane,
@@ -137,6 +145,7 @@ impl Tab {
             activity: false,
             pinned: false,
             watch: Watch::default(),
+            git_panel: None,
         }
     }
 }

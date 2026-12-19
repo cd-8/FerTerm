@@ -67,6 +67,7 @@ use super::super::recordings::{Bytes, Recordings};
 use super::feed::{Feed, Start, grey};
 use super::shape::Typing;
 use super::tap::Tap;
+use super::whereabouts::reporting;
 use super::{RECORDING, Wake};
 use crate::profiles::{LoginStep, Script};
 use crate::pty::{Pty, Shell};
@@ -615,7 +616,7 @@ struct Begun {
 fn begin(start: Start, size: Size, name: String, wake: &Wake) -> io::Result<Begun> {
     match start {
         Start::Shell(shell) => {
-            let (pty, reader) = Pty::spawn(&shell, size)?;
+            let (pty, reader) = Pty::spawn(&reporting(shell), size)?;
             let reading = read_in_thread(name, wake, move |queue, notify| {
                 // How the output ended is no news for a shell.
                 let _ = forward(reader, queue, notify);

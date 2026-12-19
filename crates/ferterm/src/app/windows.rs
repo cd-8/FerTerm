@@ -150,7 +150,8 @@ impl Windows {
         if let Some(window) = setup.resumed_window() {
             view.restore_place(&window);
         }
-        let grid = view.grid_size();
+        // That of a tab without a git panel, as the first one is.
+        let (grid, _) = view.grid_sizes();
 
         let started = match (setup.recording(), first.take()) {
             (Some(file), _) => starter.pane(FIRST_PANE, grid, Source::Recording(file)),
@@ -229,7 +230,7 @@ impl Windows {
             eprintln!("ferterm: {line}");
         }
         session.notify(problems);
-        let mut ui = Ui::new(view, session, setup, true);
+        let mut ui = Ui::new(view, session, setup, true, windows.proxy.clone());
         windows.watch.ensure(setup);
         // The first picture is put in the window as it comes on the screen,
         // and not left for the system to ask for: until it is there, the
@@ -279,14 +280,14 @@ impl Windows {
         let recordings = Recordings::new(setup.recordings_dir());
         let mut session = Session::empty(
             panes,
-            view.grid_size(),
+            view.grid_sizes().0,
             self.parts.keymap.clone(),
             font_px,
             setup.hint_alphabet(),
             recordings,
         );
         self.equip(&mut session, setup);
-        Ok(Ui::new(view, session, setup, false))
+        Ok(Ui::new(view, session, setup, false, self.proxy.clone()))
     }
 
     /// Opens a window on the tabs that `restored` describes, which are those
@@ -368,6 +369,13 @@ impl Windows {
             .collect();
         if let Some(at) = hotkey_target(&windows) {
             self.uis[at].hotkey_pressed();
+        }
+    }
+
+    /// A git panel has news, and which window's it is, is for each to see.
+    pub fn git_panel_news(&mut self) {
+        for ui in &mut self.uis {
+            ui.take_git_panel_news();
         }
     }
 

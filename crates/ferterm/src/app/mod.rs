@@ -213,6 +213,9 @@ enum Wake {
     /// From the thread that watches the config file: it was saved, and is
     /// to be read again.
     ConfigChanged,
+    /// From the thread that reads what the git panel of a window says: there
+    /// is news of it.
+    GitPanel,
 }
 
 /// Runs the program until its last window is closed, or its last pane
@@ -475,6 +478,7 @@ impl ApplicationHandler<Wake> for App {
             Wake::Pane(pane) => windows.woken(pane),
             Wake::Hotkey => windows.hotkey_pressed(),
             Wake::ConfigChanged => windows.config_changed(&mut self.setup, &mut self.starter),
+            Wake::GitPanel => windows.git_panel_news(),
         }
     }
 

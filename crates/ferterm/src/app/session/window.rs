@@ -20,6 +20,11 @@ pub enum WindowRequest {
     ToggleAlwaysOnTop,
     /// Have the window fill the screen it is on, or put it back.
     ToggleFullscreen,
+    /// Give the git panel of the tab on show the keyboard.
+    FocusGitPanel,
+    /// Move the line between the panes and the git panel by so many cells:
+    /// to the right, or to the left for less than 0.
+    MoveGitPanelLine(i32),
     /// Open another window of the program, with a session of its own and a
     /// new tab of the usual profile: the window is no more a part of the
     /// session than the window that is asked for is.

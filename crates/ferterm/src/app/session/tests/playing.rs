@@ -402,16 +402,16 @@ fn a_recording_of_another_size_than_the_pane_is_shown_as_far_as_it_fits() {
     assert_eq!(session.title(), format!("{PAUSED} 0:00/0:03 demo.cast"));
 
     // Larger than the pane, one way or both.
-    session.resize(Size::new(30, 3));
+    resize(&mut session, Size::new(30, 3));
     assert_eq!(shown(&mut session), [(Size::new(30, 3), Size::new(20, 4))]);
     let cut = format!("{PAUSED} 0:00/0:03 cut 20x4 demo.cast");
     assert_eq!(session.title(), cut);
-    session.resize(Size::new(12, 2));
+    resize(&mut session, Size::new(12, 2));
     assert_eq!(session.title(), cut);
 
     // A split takes room from it as a smaller window does: of 39 columns,
     // 19 are left to it.
-    session.resize(Size::new(39, 10));
+    resize(&mut session, Size::new(39, 10));
     assert_eq!(session.title(), format!("{PAUSED} 0:00/0:03 demo.cast"));
     session.execute(Command::Split(Right));
     press(&mut session, "alt+h");
