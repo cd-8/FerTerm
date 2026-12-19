@@ -40,6 +40,7 @@ mod profile_tests;
 mod replay;
 mod shape;
 mod tap;
+mod whereabouts;
 
 use std::io;
 use std::mem;

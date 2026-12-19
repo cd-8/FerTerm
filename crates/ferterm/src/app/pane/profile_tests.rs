@@ -698,3 +698,91 @@ fn a_pane_that_no_profile_started_follows_none() {
     drop(script);
     close(pane);
 }
+
+// A shell that says where it is, because it was started so.
+
+/// The Git Bash of this machine, if it has one where it is put by default.
+fn git_bash() -> Option<PathBuf> {
+    let program = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+    program.is_file().then_some(program)
+}
+
+/// A new folder with a space and a letter in its name that is not ASCII, for
+/// a shell to go to.
+fn folder_to_go_to(of: &str) -> PathBuf {
+    let name = format!("ferterm {of} \u{e9} {}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder.canonicalize().unwrap()
+}
+
+/// Types `line` in the pane and Enter after it.
+fn type_line(pane: &mut Pane, line: &str) {
+    pane.send_text(line);
+    pane.send_key(Key::Enter, NO_MODS);
+}
+
+/// Starts `profile`, has it go to a folder by what `go` makes of its path,
+/// and checks that the pane knows.
+fn check_it_says_where_it_is(of: &str, profile: &Profile, go: impl Fn(&str) -> String) {
+    let start = std::env::temp_dir();
+    let profile = Profile {
+        directory: Some(start.clone()),
+        ..profile.clone()
+    };
+    let folder = folder_to_go_to(of);
+    let path = folder.to_string_lossy().replace(r"\\?\", "");
+    let is_in = |pane: &Pane, folder: &std::path::Path| {
+        let at = pane.working_directory().and_then(|at| at.canonicalize().ok());
+        at.as_deref() == Some(folder)
+    };
+    let (mut pane, wakes) = started(&profile);
+    let said = |pane: &Pane| pane.terminal().working_directory().is_some();
+    pump_until(&mut pane, &wakes, "the first prompt", said);
+    assert!(is_in(&pane, &start.canonicalize().unwrap()));
+    type_line(&mut pane, &go(&path));
+    pump_until(&mut pane, &wakes, "the folder", |pane| is_in(pane, &folder));
+    // Nothing of it is to be seen.
+    let shown = held(&pane);
+    assert!(!shown.contains("9;9") && !shown.contains("PROMPT_COMMAND"), "{shown}");
+    drop(pane);
+    let _ = std::fs::remove_dir(&folder);
+}
+
+#[test]
+fn powershell_says_where_it_is() {
+    let args = ["-NoLogo", "-NoProfile"].map(OsString::from).to_vec();
+    let profile = Profile::program("powershell.exe", args);
+    check_it_says_where_it_is("powershell", &profile, |path| {
+        format!("Set-Location '{path}'")
+    });
+}
+
+#[test]
+fn git_bash_says_where_it_is() {
+    let Some(program) = git_bash() else {
+        return;
+    };
+    let args = ["--login", "-i"].map(OsString::from).to_vec();
+    let profile = Profile::program(program, args);
+    check_it_says_where_it_is("bash", &profile, |path| format!("cd '{path}'"));
+}
+
+#[test]
+fn a_prompt_of_the_users_own_is_kept_and_sees_how_the_last_command_went() {
+    let args = ["-NoLogo", "-NoProfile"].map(OsString::from).to_vec();
+    let (mut pane, wakes) = started(&Profile::program("powershell.exe", args));
+    let said = |pane: &Pane| pane.terminal().working_directory().is_some();
+    pump_until(&mut pane, &wakes, "the first prompt", said);
+    // As a profile would have defined it: the one that FerTerm puts around it
+    // is made again, by the same command, which is in the command line.
+    type_line(
+        &mut pane,
+        "function prompt { 'own-' + $? + '> ' }; $c = [Environment]::GetCommandLineArgs(); iex $c[-1]",
+    );
+    wait_for_line(&mut pane, &wakes, "own-True>", 1);
+    type_line(&mut pane, "cmd /c exit 7");
+    wait_for_line(&mut pane, &wakes, "own-False>", 1);
+    type_line(&mut pane, "'code ' + $LASTEXITCODE");
+    wait_for_line(&mut pane, &wakes, "code 7", 1);
+}
